@@ -2,9 +2,9 @@
 #   filename:  <stdin>
 
 from enum import StrEnum
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import AwareDatetime, BaseModel, RootModel
+from pydantic import AwareDatetime, BaseModel, Field, RootModel
 
 
 class AddMovieMethod(StrEnum):
@@ -28,23 +28,22 @@ class MediaCoverTypes(StrEnum):
     clearlogo = "clearlogo"
 
 
-class MediaInfoResource(BaseModel):
-    id: int | None = None
-    audioBitrate: int | None = None
-    audioChannels: float | None = None
-    audioCodec: str | None = None
-    audioLanguages: str | None = None
-    audioStreamCount: int | None = None
-    videoBitDepth: int | None = None
-    videoBitrate: int | None = None
-    videoCodec: str | None = None
-    videoFps: float | None = None
-    videoDynamicRange: str | None = None
-    videoDynamicRangeType: str | None = None
-    resolution: str | None = None
-    runTime: str | None = None
-    scanType: str | None = None
-    subtitles: str | None = None
+class MediaInfoAudioStreamResource(BaseModel):
+    language: str | None = None
+    codec: str | None = None
+    profile: str | None = None
+    bitrate: int | None = None
+    channels: float | None = None
+    channelPositions: str | None = None
+    title: str | None = None
+
+
+class MediaInfoSubtitleStreamResource(BaseModel):
+    language: str | None = None
+    format: str | None = None
+    title: str | None = None
+    forced: bool | None = None
+    hearingImpaired: bool | None = None
 
 
 class Modifier(StrEnum):
@@ -164,7 +163,7 @@ class AlternativeTitleResource(BaseModel):
     cleanTitle: str | None = None
 
 
-class Field(BaseModel):
+class FieldModel(BaseModel):
     order: int | None = None
     name: str | None = None
     label: str | None = None
@@ -188,6 +187,27 @@ class MediaCover(BaseModel):
     coverType: MediaCoverTypes | None = None
     url: str | None = None
     remoteUrl: str | None = None
+
+
+class MediaInfoResource(BaseModel):
+    id: int | None = None
+    audioBitrate: Annotated[int | None, Field(deprecated=True)] = None
+    audioChannels: Annotated[float | None, Field(deprecated=True)] = None
+    audioCodec: Annotated[str | None, Field(deprecated=True)] = None
+    audioLanguages: Annotated[str | None, Field(deprecated=True)] = None
+    audioStreamCount: Annotated[int | None, Field(deprecated=True)] = None
+    videoBitDepth: int | None = None
+    videoBitrate: int | None = None
+    videoCodec: str | None = None
+    videoFps: float | None = None
+    videoDynamicRange: str | None = None
+    videoDynamicRangeType: str | None = None
+    resolution: str | None = None
+    runTime: str | None = None
+    scanType: str | None = None
+    subtitles: Annotated[str | None, Field(deprecated=True)] = None
+    audioStreams: list[MediaInfoAudioStreamResource] | None = None
+    subtitleStreams: list[MediaInfoSubtitleStreamResource] | None = None
 
 
 class Quality(BaseModel):
@@ -262,7 +282,7 @@ class CustomFormatSpecificationSchema(BaseModel):
     infoLink: str | None = None
     negate: bool | None = None
     required: bool | None = None
-    fields: list[Field] | None = None
+    fields: list[FieldModel] | None = None
     presets: list[CustomFormatSpecificationSchema] | None = None
 
 
