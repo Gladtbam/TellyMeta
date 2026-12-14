@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import html
+import ipaddress
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from urllib.parse import quote, urlsplit
 
 from telethon import Button
 
@@ -30,6 +32,7 @@ from models.nginx import format_traffic_bytes
 from models.radarr_webhook import (
     CustomFormatInfoDto,
     MediaCover,
+    MediaInfoDto,
     RadarrWebhookAddedPayload,
     RadarrWebhookDownloadPayload,
     RadarrWebhookGrabPayload,
@@ -320,6 +323,523 @@ class EpisodeDetail:
     season_number: int
     episode_number: int
     title: str = ""
+    air_date: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class MediaTechSpec:
+    """跨 Sonarr / Radarr / Emby / Jellyfin 统一的音视频媒体技术规格摘要。"""
+
+    resolution: str = ""
+    video_codec: str = ""
+    dynamic_range: str = ""
+    audio_codec: str = ""
+    audio_channels: str = ""
+    audio_languages: tuple[str, ...] = ()
+    subtitles: tuple[str, ...] = ()
+    container: str = ""
+
+    @property
+    def is_empty(self) -> bool:
+        """判断是否未提取到任何有效技术规格字段。"""
+        return not any(
+            (
+                self.resolution,
+                self.video_codec,
+                self.dynamic_range,
+                self.audio_codec,
+                self.audio_channels,
+                self.audio_languages,
+                self.subtitles,
+                self.container,
+            )
+        )
+
+
+_VIDEO_CODEC_MAP: dict[str, str] = {
+    "hevc": "HEVC",
+    "h265": "HEVC",
+    "h.265": "HEVC",
+    "x265": "HEVC",
+    "h264": "H.264",
+    "h.264": "H.264",
+    "x264": "H.264",
+    "avc": "H.264",
+    "av1": "AV1",
+    "vp9": "VP9",
+    "mpeg2": "MPEG2",
+    "mpeg2video": "MPEG2",
+    "vc1": "VC-1",
+}
+
+_AUDIO_CODEC_MAP: dict[str, str] = {
+    "truehd": "TrueHD",
+    "truehd atmos": "TrueHD Atmos",
+    "eac3": "EAC3",
+    "eac3 atmos": "EAC3 Atmos",
+    "ec-3": "EAC3",
+    "dd+": "DD+",
+    "ddp": "DD+",
+    "ac3": "AC3",
+    "ac-3": "AC3",
+    "dts": "DTS",
+    "dts-hd ma": "DTS-HD MA",
+    "dts-hd": "DTS-HD",
+    "dts-x": "DTS:X",
+    "dca": "DTS",
+    "aac": "AAC",
+    "flac": "FLAC",
+    "opus": "Opus",
+    "mp3": "MP3",
+    "pcm": "PCM",
+    "vorbis": "Vorbis",
+}
+
+_HDR_LABEL_MAP: dict[str, str] = {
+    "dolbyvision": "DV",
+    "dv": "DV",
+    "dovi": "DV",
+    "hdr10plus": "HDR10+",
+    "hdr10+": "HDR10+",
+    "hdr10": "HDR10",
+    "hdr": "HDR",
+    "hlg": "HLG",
+    "hyperloggamma": "HLG",
+}
+
+_ARR_DELETE_REASON_LABELS: dict[str, str] = {
+    "upgrade": "洗版替换",
+    "manual": "手动删除",
+    "missingfromdisk": "磁盘文件缺失",
+    "nolinkedepisodes": "无关联剧集",
+    "manualoverride": "手动覆盖",
+}
+
+_ARR_ADD_METHOD_LABELS: dict[str, str] = {
+    "manual": "手动添加",
+    "list": "订阅列表",
+    "collection": "合集自动添加",
+}
+
+_SONARR_RELEASE_TYPE_LABELS: dict[str, str] = {
+    "singleepisode": "单集",
+    "multiepisode": "多集合集",
+    "seasonpack": "整季包",
+    "multiseasonpack": "多季合集",
+}
+
+_ARR_HEALTH_LEVEL_META: dict[str, tuple[str, str]] = {
+    "error": ("🔴", "错误"),
+    "warning": ("🟡", "警告"),
+    "notice": ("🔵", "提示"),
+    "ok": ("🟢", "正常"),
+}
+
+_PRIVATE_HOST_SUFFIXES = (".local", ".internal", ".lan", ".home", ".arpa", ".localhost")
+
+
+def _normalize_resolution(width: int | None, height: int | None) -> str:
+    """根据视频宽高归一化标准分辨率标签（4K / 1080p / 720p / 480p）。"""
+    w = int(width) if isinstance(width, int) and not isinstance(width, bool) else 0
+    h = int(height) if isinstance(height, int) and not isinstance(height, bool) else 0
+    if w >= 3800 or h >= 2100:
+        return "4K"
+    if w >= 2500 or h >= 1400:
+        return "1440p"
+    if w >= 1900 or h >= 1000:
+        return "1080p"
+    if w >= 1200 or h >= 700:
+        return "720p"
+    if w >= 700 or h >= 460:
+        return "480p"
+    if w > 0 and h > 0:
+        return f"{w}×{h}"
+    return ""
+
+
+def _normalize_video_codec(raw: str | None) -> str:
+    """将常见视频编码标识归一化为简洁 Notifiarr 展示名称。"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    return _VIDEO_CODEC_MAP.get(text.lower(), text.upper() if len(text) <= 5 else text)
+
+
+def _normalize_audio_codec(raw: str | None) -> str:
+    """将常见音频编码标识归一化为简洁 Notifiarr 展示名称。"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    return _AUDIO_CODEC_MAP.get(text.lower(), text.upper() if len(text) <= 5 else text)
+
+
+def _normalize_dynamic_range(*candidates: str | None) -> str:
+    """清洗并合并 HDR / 杜比视界动态范围标识，忽略 SDR/None。"""
+    for raw in candidates:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        low = text.lower()
+        if low in ("sdr", "none", "unknown", "standard"):
+            continue
+        if low in _HDR_LABEL_MAP:
+            return _HDR_LABEL_MAP[low]
+        # 兼容形如 "DV HDR10" / "HDR10/HLG" 等复合字符串
+        return text
+    return ""
+
+
+def _normalize_audio_channels(raw: float | int | str | None) -> str:
+    """将声道数格式化为 7.1 / 5.1 / 2.0 / 1.0 风格。"""
+    if raw is None or isinstance(raw, bool):
+        return ""
+    try:
+        val = float(raw)
+    except ValueError, TypeError:
+        return str(raw).strip()
+    if val <= 0:
+        return ""
+    # 兼容整数声道数（Emby/Jellyfin 常见 8/6/2/1）与小数声道数（Arr 常见 7.1/5.1/2.0）
+    int_map = {8.0: "7.1", 6.0: "5.1", 2.0: "2.0", 1.0: "1.0"}
+    if val in int_map:
+        return int_map[val]
+    return f"{val:g}"
+
+
+def _dedupe_lang_tokens(
+    raw_langs: Sequence[str] | str | None, *, limit: int = 4
+) -> tuple[str, ...]:
+    """清洗并去重音轨/字幕语言标签（保序、截断上限）。"""
+    if not raw_langs:
+        return ()
+    tokens: list[str]
+    if isinstance(raw_langs, str):
+        tokens = [p.strip() for p in re.split(r"[,，/|、;]+", raw_langs) if p.strip()]
+    else:
+        tokens = [str(x).strip() for x in raw_langs if str(x).strip()]
+    result: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        low = token.lower()
+        if low in ("und", "unknown", "none", "n/a"):
+            continue
+        if low not in seen:
+            seen.add(low)
+            result.append(token)
+            if len(result) >= limit:
+                break
+    return tuple(result)
+
+
+def extract_arr_media_spec(media_info: MediaInfoDto | None) -> MediaTechSpec | None:
+    """从 Sonarr/Radarr Webhook 的 ``MediaInfoDto`` 提取标准化媒体规格。"""
+    if media_info is None:
+        return None
+    spec = MediaTechSpec(
+        resolution=_normalize_resolution(media_info.width, media_info.height),
+        video_codec=_normalize_video_codec(media_info.videoCodec),
+        dynamic_range=_normalize_dynamic_range(
+            media_info.videoDynamicRangeType, media_info.videoDynamicRange
+        ),
+        audio_codec=_normalize_audio_codec(media_info.audioCodec),
+        audio_channels=_normalize_audio_channels(media_info.audioChannels),
+        audio_languages=_dedupe_lang_tokens(media_info.audioLanguages, limit=3),
+        subtitles=_dedupe_lang_tokens(media_info.subtitles, limit=4),
+    )
+    return None if spec.is_empty else spec
+
+
+def _stream_attr(stream: Any, *names: str) -> Any:
+    """兼容 dict 与蛇形/帕斯卡模型属性读取媒体流字段。"""
+    for name in names:
+        if isinstance(stream, Mapping):
+            val = stream.get(name)
+        else:
+            val = getattr(stream, name, None)
+        if val is not None and val != "":
+            return val
+    return None
+
+
+def extract_emby_media_spec(item: Any) -> MediaTechSpec | None:
+    """从 Emby / Jellyfin Webhook 或 REST API 媒体项模型提取标准化音视频规格。"""
+    if item is None:
+        return None
+    streams: list[Any] = []
+    raw_streams = _stream_attr(item, "media_streams", "MediaStreams")
+    if isinstance(raw_streams, list) and raw_streams:
+        streams = list(raw_streams)
+    else:
+        raw_sources = _stream_attr(item, "media_sources", "MediaSources")
+        if isinstance(raw_sources, list):
+            for src in raw_sources:
+                src_streams = _stream_attr(src, "media_streams", "MediaStreams")
+                if isinstance(src_streams, list) and src_streams:
+                    streams = list(src_streams)
+                    break
+
+    width = _stream_attr(item, "width", "Width")
+    height = _stream_attr(item, "height", "Height")
+    video_codec = ""
+    dynamic_range = ""
+    audio_codec = ""
+    audio_channels = ""
+    audio_langs: list[str] = []
+    sub_langs: list[str] = []
+
+    for st in streams:
+        st_type = str(_stream_attr(st, "type", "Type") or "").strip().lower()
+        if st_type.endswith("video"):
+            if not width:
+                width = _stream_attr(st, "width", "Width")
+            if not height:
+                height = _stream_attr(st, "height", "Height")
+            if not video_codec:
+                video_codec = _normalize_video_codec(_stream_attr(st, "codec", "Codec"))
+            if not dynamic_range:
+                ext_type = _stream_attr(
+                    st,
+                    "extended_video_type",
+                    "ExtendedVideoType",
+                    "video_range_type",
+                    "VideoRangeType",
+                    "video_range",
+                    "VideoRange",
+                )
+                ext_val = getattr(ext_type, "value", ext_type)
+                dynamic_range = _normalize_dynamic_range(str(ext_val or ""))
+        elif st_type.endswith("audio"):
+            lang = _stream_attr(st, "language", "Language")
+            if isinstance(lang, str) and lang.strip():
+                audio_langs.append(lang.strip())
+            if not audio_codec:
+                audio_codec = _normalize_audio_codec(_stream_attr(st, "codec", "Codec"))
+                audio_channels = _normalize_audio_channels(
+                    _stream_attr(st, "channels", "Channels")
+                )
+        elif st_type.endswith("subtitle"):
+            lang = _stream_attr(st, "language", "Language")
+            if isinstance(lang, str) and lang.strip():
+                sub_langs.append(lang.strip())
+
+    container = str(_stream_attr(item, "container", "Container") or "").strip().upper()
+    if not container:
+        raw_sources = _stream_attr(item, "media_sources", "MediaSources")
+        if isinstance(raw_sources, list) and raw_sources:
+            container = (
+                str(_stream_attr(raw_sources[0], "container", "Container") or "")
+                .strip()
+                .upper()
+            )
+    if container and len(container) > 10:
+        container = ""
+
+    spec = MediaTechSpec(
+        resolution=_normalize_resolution(
+            width if isinstance(width, int) else None,
+            height if isinstance(height, int) else None,
+        ),
+        video_codec=video_codec,
+        dynamic_range=dynamic_range,
+        audio_codec=audio_codec,
+        audio_channels=audio_channels,
+        audio_languages=_dedupe_lang_tokens(audio_langs, limit=3),
+        subtitles=_dedupe_lang_tokens(sub_langs, limit=4),
+        container=container,
+    )
+    return None if spec.is_empty else spec
+
+
+def extract_jellyfin_extra_media_spec(
+    extra: Mapping[str, Any] | None,
+) -> MediaTechSpec | None:
+    """从 Jellyfin Webhook 插件透传的 ``Video_0_* / Audio_0_* / Subtitle_*`` 扩展键提取音视频规格。"""
+    if not extra:
+        return None
+    ci_map = {
+        str(k).strip().lower(): v for k, v in extra.items() if v not in (None, "")
+    }
+
+    def _pick_int(*keys: str) -> int | None:
+        for k in keys:
+            raw = ci_map.get(k)
+            if raw is None or isinstance(raw, bool):
+                continue
+            try:
+                val = int(str(raw).strip())
+                if val > 0:
+                    return val
+            except ValueError:
+                continue
+        return None
+
+    width = _pick_int("video_0_width", "width")
+    height = _pick_int("video_0_height", "height")
+    video_codec = _normalize_video_codec(str(ci_map.get("video_0_codec") or ""))
+    dynamic_range = _normalize_dynamic_range(
+        str(ci_map.get("video_0_rangetype") or ""),
+        str(ci_map.get("video_0_range") or ""),
+    )
+    audio_codec = _normalize_audio_codec(str(ci_map.get("audio_0_codec") or ""))
+    audio_channels = _normalize_audio_channels(ci_map.get("audio_0_channels"))
+
+    audio_langs: list[str] = []
+    sub_langs: list[str] = []
+    for idx in range(8):
+        a_lang = ci_map.get(f"audio_{idx}_language")
+        if a_lang:
+            audio_langs.append(str(a_lang))
+        s_lang = ci_map.get(f"subtitle_{idx}_language")
+        if s_lang:
+            sub_langs.append(str(s_lang))
+
+    spec = MediaTechSpec(
+        resolution=_normalize_resolution(width, height),
+        video_codec=video_codec,
+        dynamic_range=dynamic_range,
+        audio_codec=audio_codec,
+        audio_channels=audio_channels,
+        audio_languages=_dedupe_lang_tokens(audio_langs, limit=3),
+        subtitles=_dedupe_lang_tokens(sub_langs, limit=4),
+    )
+    return None if spec.is_empty else spec
+
+
+def _format_media_spec_lines(spec: MediaTechSpec | None) -> str:
+    """将 ``MediaTechSpec`` 渲染为 Notifiarr 风格的紧凑音视频与字幕 HTML 行。"""
+    if spec is None or spec.is_empty:
+        return ""
+    video_parts = [p for p in (spec.resolution, spec.video_codec) if p]
+    video_summary = " ".join(video_parts)
+    if spec.dynamic_range:
+        video_summary = (
+            f"{video_summary} · {spec.dynamic_range}"
+            if video_summary
+            else spec.dynamic_range
+        )
+    if spec.container and not video_summary:
+        video_summary = spec.container
+
+    audio_parts = [p for p in (spec.audio_codec, spec.audio_channels) if p]
+    audio_summary = " ".join(audio_parts)
+    if spec.audio_languages:
+        lang_text = "/".join(spec.audio_languages)
+        audio_summary = f"{audio_summary} ({lang_text})" if audio_summary else lang_text
+
+    lines: list[str] = []
+    if video_summary and audio_summary:
+        lines.append(
+            TelegramMessage.render_html(
+                t"🎞️ <b>规格</b>: <code>{video_summary}</code> | 🔊 <code>{audio_summary}</code>"
+            )
+        )
+    elif video_summary:
+        lines.append(
+            TelegramMessage.render_html(t"🎞️ <b>规格</b>: <code>{video_summary}</code>")
+        )
+    elif audio_summary:
+        lines.append(
+            TelegramMessage.render_html(t"🔊 <b>音频</b>: <code>{audio_summary}</code>")
+        )
+
+    if spec.subtitles:
+        sub_text = " / ".join(spec.subtitles)
+        lines.append(
+            TelegramMessage.render_html(t"💬 <b>字幕</b>: <code>{sub_text}</code>")
+        )
+    return "\n".join(lines)
+
+
+def _format_expandable_quote(
+    text: str | None,
+    *,
+    limit: int = 200,
+    prefix: str = "",
+) -> str:
+    """将长简介或种子名安全包装为 Telegram 可折叠引用块 ``<blockquote expandable>``。"""
+    clipped = _truncate_text(text, limit)
+    if not clipped:
+        return ""
+    body = f"{prefix}{clipped}" if prefix else clipped
+    return TelegramMessage.render_html(t"<blockquote expandable>{body}</blockquote>")
+
+
+def _is_public_http_url(raw_url: str | None) -> bool:
+    """判断给定 URL 是否为非内网公网 HTTP(S) 地址，防止通知外链泄露局域网或容器地址。"""
+    if not raw_url or not isinstance(raw_url, str):
+        return False
+    cleaned = raw_url.strip()
+    if not cleaned:
+        return False
+    parsed = urlsplit(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        return False
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith(_PRIVATE_HOST_SUFFIXES):
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        # 域名必须包含点号（排除如 emby / jellyfin 等 Docker 内部短主机名）
+        return "." in host
+    return bool(
+        ip_obj.is_global
+        and not (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_reserved
+            or ip_obj.is_multicast
+            or ip_obj.is_unspecified
+        )
+    )
+
+
+def _build_public_media_server_item_url(
+    server_url: str | None,
+    *,
+    server_type: Literal["emby", "jellyfin"],
+    item_id: str | None,
+    media_server_id: str | None = None,
+) -> str | None:
+    """仅当媒体服务器 URL 为公网地址且具备有效 ``item_id`` 时，构造 Emby/Jellyfin 直达播放链接。"""
+    if not item_id or not str(item_id).strip() or not _is_public_http_url(server_url):
+        return None
+    assert server_url is not None
+    base = server_url.strip().rstrip("/")
+    encoded_item = quote(str(item_id).strip(), safe="")
+    route = "item" if server_type == "emby" else "details"
+    url = f"{base}/web/index.html#!/{route}?id={encoded_item}"
+    if media_server_id and str(media_server_id).strip():
+        encoded_sid = quote(str(media_server_id).strip(), safe="")
+        url = f"{url}&serverId={encoded_sid}"
+    return url
+
+
+def _format_arr_delete_reason(reason: str) -> str:
+    """将 Sonarr/Radarr 删除原因枚举格式化为中文说明并保留英文原值。"""
+    cleaned = reason.strip()
+    if not cleaned:
+        return ""
+    cn = _ARR_DELETE_REASON_LABELS.get(cleaned.lower())
+    return f"{cn} ({cleaned})" if cn else cleaned
+
+
+def _format_arr_add_method(method: str) -> str:
+    """将 Radarr 添加方式枚举格式化为中文说明并保留英文原值。"""
+    cleaned = method.strip()
+    if not cleaned:
+        return ""
+    cn = _ARR_ADD_METHOD_LABELS.get(cleaned.lower())
+    return f"{cn} ({cleaned})" if cn else cleaned
+
+
+def _format_sonarr_release_type(release_type: str) -> str:
+    """将 Sonarr 发布包类型映射为简洁中文徽章。"""
+    cleaned = release_type.strip().lower()
+    if not cleaned or cleaned == "unknown":
+        return ""
+    return _SONARR_RELEASE_TYPE_LABELS.get(cleaned, release_type.strip())
 
 
 def _normalize_episodes(
@@ -336,9 +856,11 @@ def _normalize_episodes(
                     season_number=ep.seasonNumber,
                     episode_number=ep.episodeNumber,
                     title=ep.title or "",
+                    air_date=ep.airDate.isoformat() if ep.airDate else "",
                 )
             )
         else:
+            raw_air = ep.get("air_date") or ep.get("airDate") or ""
             normalized.append(
                 EpisodeDetail(
                     season_number=int(
@@ -348,6 +870,7 @@ def _normalize_episodes(
                         ep.get("episode_number") or ep.get("episodeNumber") or 0
                     ),
                     title=str(ep.get("title") or ""),
+                    air_date=str(raw_air) if raw_air else "",
                 )
             )
     return normalized
@@ -376,39 +899,83 @@ def _format_year_part(year: int | str | None) -> str:
 
 
 def _format_episodes_html(episodes: list[EpisodeDetail], *, max_items: int = 8) -> str:
-    """安全渲染剧集单集列表 HTML 片段，超过上限时附带汇总提示。"""
+    """按紧凑 Notifiarr 风格安全渲染剧集单集列表，超过 3 集自动折叠为可展开引用块。"""
     if not episodes:
         return ""
+    if len(episodes) == 1:
+        ep = episodes[0]
+        code = f"S{ep.season_number:02d}E{ep.episode_number:02d}"
+        air_part = f" ({ep.air_date})" if ep.air_date else ""
+        if ep.title.strip():
+            return TelegramMessage.render_html(
+                t"🎬 <b>单集</b>: <code>{code}</code> · {ep.title}{air_part}"
+            )
+        return TelegramMessage.render_html(
+            t"🎬 <b>单集</b>: <code>{code}</code>{air_part}"
+        )
+
     lines: list[str] = []
     for ep in episodes[:max_items]:
         code = f"S{ep.season_number:02d}E{ep.episode_number:02d}"
         if ep.title.strip():
             lines.append(
-                TelegramMessage.render_html(t"单集: <code>{code}</code> - {ep.title}")
+                TelegramMessage.render_html(t"• <code>{code}</code> · {ep.title}")
             )
         else:
-            lines.append(TelegramMessage.render_html(t"单集: <code>{code}</code>"))
+            lines.append(TelegramMessage.render_html(t"• <code>{code}</code>"))
     if len(episodes) > max_items:
         lines.append(
             TelegramMessage.render_html(
-                t"其余 {len(episodes) - max_items} 集已省略（共 {len(episodes)} 集）"
+                t"… 其余 {len(episodes) - max_items} 集已省略（共 {len(episodes)} 集）"
             )
         )
-    return "\n".join(lines)
+    joined = "\n".join(lines)
+    if len(episodes) > 3:
+        header = TelegramMessage.render_html(
+            t"🎬 <b>单集</b>: 共 <code>{len(episodes)}</code> 集"
+        )
+        return f"{header}\n<blockquote expandable>{joined}</blockquote>"
+    return joined
 
 
 def _render_custom_format_html(score: int | None, formats: Sequence[str]) -> str:
-    """将 Arr 自定义格式评分与命中名称安全渲染为 HTML 片段。"""
-    lines: list[str] = []
-    if score is not None and score != 0:
-        lines.append(TelegramMessage.render_html(t"格式评分: <b>{score}</b>"))
+    """将 Arr 自定义格式评分与命中标签渲染为紧凑 Notifiarr 单行 HTML 片段。"""
     cleaned = [str(f).strip() for f in formats if str(f).strip()]
+    has_score = score is not None and score != 0
+    if not has_score and not cleaned:
+        return ""
+    parts: list[str] = []
+    if has_score:
+        assert score is not None
+        sign = "+" if score > 0 else ""
+        parts.append(TelegramMessage.render_html(t"<b>{sign}{score}</b>"))
     if cleaned:
         chips = " ".join(
-            TelegramMessage.render_html(t"<code>{name}</code>") for name in cleaned
+            TelegramMessage.render_html(t"<code>{name}</code>") for name in cleaned[:6]
         )
-        lines.append(f"命中格式: {chips}")
-    return "\n".join(lines)
+        if len(cleaned) > 6:
+            chips = f"{chips} <code>+{len(cleaned) - 6}</code>"
+        parts.append(chips)
+    return f"🎯 <b>格式</b>: {' · '.join(parts)}"
+
+
+def _build_arr_links_line(
+    item_type: str,
+    *,
+    tmdb_id: int | str | None = None,
+    tvdb_id: int | str | None = None,
+    imdb_id: str | None = None,
+) -> str:
+    """为 Sonarr/Radarr 卡片渲染紧凑的 TMDB / TVDB / IMDb 外链直达行。"""
+    links = _build_library_external_links(
+        item_type,
+        tmdb_id=str(tmdb_id) if tmdb_id else None,
+        tvdb_id=str(tvdb_id) if tvdb_id else None,
+        imdb_id=imdb_id,
+    )
+    if not links:
+        return ""
+    return f"🔗 <b>链接</b>: {' · '.join(links)}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -426,6 +993,15 @@ class SonarrDownloadPayload:
     is_upgrade: bool = False
     size_bytes: int | None = None
     release_group: str = ""
+    year: int | None = None
+    genres: Sequence[str] = ()
+    tvdb_id: int | None = None
+    tmdb_id: int | None = None
+    imdb_id: str | None = None
+    download_client: str = ""
+    media_spec: MediaTechSpec | None = None
+    previous_quality: str = ""
+    previous_size_bytes: int | None = None
     images: Sequence[MediaCover] = ()
     image: Any = None
     action_url: str | None = None
@@ -445,20 +1021,57 @@ class SonarrDownloadPayload:
         total_size = (
             sum(f.size for f in payload.episodeFiles)
             if payload.episodeFiles
-            else (primary_file.size if primary_file is not None else None)
+            else (
+                getattr(primary_file, "size", None)
+                if primary_file is not None
+                else None
+            )
         )
-        cf_score, cf_names = _extract_custom_format_fields(payload.customFormatInfo)
+        deleted_files = getattr(payload, "deletedFiles", None) or ()
+        prev_quality = getattr(deleted_files[0], "quality", "") if deleted_files else ""
+        prev_size = (
+            sum(getattr(f, "size", 0) or 0 for f in deleted_files)
+            if deleted_files
+            else None
+        )
+        cf_score, cf_names = _extract_custom_format_fields(
+            getattr(payload, "customFormatInfo", None)
+        )
+        series = payload.series
         return cls(
-            server_name=server_name or payload.instanceName or "Sonarr",
-            series_title=payload.series.title,
+            server_name=server_name
+            or getattr(payload, "instanceName", None)
+            or "Sonarr",
+            series_title=series.title,
             episodes=payload.episodes,
-            quality=primary_file.quality if primary_file is not None else "",
+            quality=(
+                getattr(primary_file, "quality", "") or ""
+                if primary_file is not None
+                else ""
+            ),
             custom_format_score=cf_score,
             custom_formats=cf_names,
-            is_upgrade=bool(payload.isUpgrade),
+            is_upgrade=bool(getattr(payload, "isUpgrade", False)),
             size_bytes=total_size,
-            release_group=(primary_file.releaseGroup or "") if primary_file else "",
-            images=payload.series.images,
+            release_group=(
+                (getattr(primary_file, "releaseGroup", None) or "")
+                if primary_file is not None
+                else ""
+            ),
+            year=getattr(series, "year", None) or None,
+            genres=getattr(series, "genres", ()) or (),
+            tvdb_id=getattr(series, "tvdbId", None) or None,
+            tmdb_id=getattr(series, "tmdbId", None) or None,
+            imdb_id=getattr(series, "imdbId", None) or None,
+            download_client=getattr(payload, "downloadClient", None) or "",
+            media_spec=extract_arr_media_spec(
+                getattr(primary_file, "mediaInfo", None)
+                if primary_file is not None
+                else None
+            ),
+            previous_quality=prev_quality,
+            previous_size_bytes=prev_size,
+            images=getattr(series, "images", ()) or (),
             image=image,
         )
 
@@ -475,6 +1088,9 @@ class SonarrSeriesAddPayload:
     genres: Sequence[str] = ()
     path: str = ""
     tvdb_id: int | None = None
+    tmdb_id: int | None = None
+    imdb_id: str | None = None
+    tags: Sequence[str] = ()
     overview: str | None = None
     images: Sequence[MediaCover] = ()
     image: Any = None
@@ -496,6 +1112,9 @@ class SonarrSeriesAddPayload:
             genres=payload.series.genres,
             path=payload.series.path,
             tvdb_id=payload.series.tvdbId or None,
+            tmdb_id=payload.series.tmdbId or None,
+            imdb_id=payload.series.imdbId or None,
+            tags=payload.series.tags,
             overview=payload.series.overview,
             images=payload.series.images,
             image=image,
@@ -516,6 +1135,13 @@ class SonarrGrabPayload:
     indexer: str = ""
     size_bytes: int | None = None
     download_client: str = ""
+    release_group: str = ""
+    release_type: str = ""
+    indexer_flags: Sequence[str] = ()
+    year: int | None = None
+    tvdb_id: int | None = None
+    tmdb_id: int | None = None
+    imdb_id: str | None = None
     custom_format_score: int | None = None
     custom_formats: Sequence[str] = ()
     images: Sequence[MediaCover] = ()
@@ -541,6 +1167,13 @@ class SonarrGrabPayload:
             indexer=payload.release.indexer or "",
             size_bytes=payload.release.size,
             download_client=payload.downloadClient or "",
+            release_group=payload.release.releaseGroup or "",
+            release_type=payload.release.releaseType or "",
+            indexer_flags=tuple(payload.release.indexerFlags),
+            year=payload.series.year or None,
+            tvdb_id=payload.series.tvdbId or None,
+            tmdb_id=payload.series.tmdbId or None,
+            imdb_id=payload.series.imdbId or None,
             custom_format_score=cf_score
             if cf_score is not None
             else payload.release.customFormatScore,
@@ -558,8 +1191,13 @@ class SonarrRenamePayload:
 
     server_name: str
     series_title: str
+    year: int | None = None
+    tvdb_id: int | None = None
+    tmdb_id: int | None = None
+    imdb_id: str | None = None
     renamed_count: int = 0
     renamed_files: Sequence[str] = ()
+    rename_pairs: Sequence[tuple[str, str]] = ()
     images: Sequence[MediaCover] = ()
     image: Any = None
     action_url: str | None = None
@@ -574,11 +1212,20 @@ class SonarrRenamePayload:
     ) -> SonarrRenamePayload:
         """从 ``SonarrWebhookRenamePayload`` 构造强类型渲染载荷。"""
         files = [f.relativePath for f in payload.renamedEpisodeFiles]
+        pairs = [
+            (f.previousRelativePath, f.relativePath)
+            for f in payload.renamedEpisodeFiles
+        ]
         return cls(
             server_name=server_name or payload.instanceName or "Sonarr",
             series_title=payload.series.title,
+            year=payload.series.year or None,
+            tvdb_id=payload.series.tvdbId or None,
+            tmdb_id=payload.series.tmdbId or None,
+            imdb_id=payload.series.imdbId or None,
             renamed_count=len(files),
             renamed_files=files,
+            rename_pairs=pairs,
             images=payload.series.images,
             image=image,
         )
@@ -592,9 +1239,15 @@ class SonarrDeletePayload:
 
     server_name: str
     series_title: str
+    year: int | None = None
+    tvdb_id: int | None = None
+    tmdb_id: int | None = None
+    imdb_id: str | None = None
     delete_scope: Literal["series", "episode_file"] = "series"
     episodes: Sequence[SonarrEpisode | EpisodeDetail | Mapping[str, Any]] = ()
     file_path: str = ""
+    quality: str = ""
+    size_bytes: int | None = None
     delete_reason: str = ""
     deleted_files: bool = False
     images: Sequence[MediaCover] = ()
@@ -615,9 +1268,15 @@ class SonarrDeletePayload:
             return cls(
                 server_name=base_server,
                 series_title=payload.series.title,
+                year=payload.series.year or None,
+                tvdb_id=payload.series.tvdbId or None,
+                tmdb_id=payload.series.tmdbId or None,
+                imdb_id=payload.series.imdbId or None,
                 delete_scope="episode_file",
                 episodes=payload.episodes,
                 file_path=payload.episodeFile.relativePath or payload.episodeFile.path,
+                quality=payload.episodeFile.quality or "",
+                size_bytes=payload.episodeFile.size,
                 delete_reason=payload.deleteReason,
                 deleted_files=True,
                 images=payload.series.images,
@@ -626,6 +1285,10 @@ class SonarrDeletePayload:
         return cls(
             server_name=base_server,
             series_title=payload.series.title,
+            year=payload.series.year or None,
+            tvdb_id=payload.series.tvdbId or None,
+            tmdb_id=payload.series.tmdbId or None,
+            imdb_id=payload.series.imdbId or None,
             delete_scope="series",
             deleted_files=payload.deletedFiles,
             images=payload.series.images,
@@ -649,6 +1312,13 @@ class RadarrDownloadPayload:
     is_upgrade: bool = False
     overview: str | None = None
     tmdb_id: int | None = None
+    imdb_id: str | None = None
+    genres: Sequence[str] = ()
+    release_group: str = ""
+    download_client: str = ""
+    media_spec: MediaTechSpec | None = None
+    previous_quality: str = ""
+    previous_size_bytes: int | None = None
     images: Sequence[MediaCover] = ()
     image: Any = None
     action_url: str | None = None
@@ -662,19 +1332,39 @@ class RadarrDownloadPayload:
         image: Any = None,
     ) -> RadarrDownloadPayload:
         """从 ``RadarrWebhookDownloadPayload`` 构造强类型渲染载荷。"""
-        cf_score, cf_names = _extract_custom_format_fields(payload.customFormatInfo)
+        cf_score, cf_names = _extract_custom_format_fields(
+            getattr(payload, "customFormatInfo", None)
+        )
+        deleted_files = getattr(payload, "deletedFiles", None) or ()
+        prev_quality = getattr(deleted_files[0], "quality", "") if deleted_files else ""
+        prev_size = (
+            sum(getattr(f, "size", 0) or 0 for f in deleted_files)
+            if deleted_files
+            else None
+        )
+        movie = payload.movie
+        movie_file = payload.movieFile
         return cls(
-            server_name=server_name or payload.instanceName or "Radarr",
-            title=payload.movie.title,
-            year=payload.movie.year or None,
-            quality=payload.movieFile.quality,
-            size_bytes=payload.movieFile.size,
+            server_name=server_name
+            or getattr(payload, "instanceName", None)
+            or "Radarr",
+            title=movie.title,
+            year=getattr(movie, "year", None) or None,
+            quality=getattr(movie_file, "quality", "") or "",
+            size_bytes=getattr(movie_file, "size", None),
             custom_format_score=cf_score,
             custom_formats=cf_names,
-            is_upgrade=bool(payload.isUpgrade),
-            overview=payload.movie.overview,
-            tmdb_id=payload.movie.tmdbId or None,
-            images=payload.movie.images,
+            is_upgrade=bool(getattr(payload, "isUpgrade", False)),
+            overview=getattr(movie, "overview", None),
+            tmdb_id=getattr(movie, "tmdbId", None) or None,
+            imdb_id=getattr(movie, "imdbId", None) or None,
+            genres=getattr(movie, "genres", ()) or (),
+            release_group=getattr(movie_file, "releaseGroup", None) or "",
+            download_client=getattr(payload, "downloadClient", None) or "",
+            media_spec=extract_arr_media_spec(getattr(movie_file, "mediaInfo", None)),
+            previous_quality=prev_quality,
+            previous_size_bytes=prev_size,
+            images=getattr(movie, "images", ()) or (),
             image=image,
         )
 
@@ -691,6 +1381,9 @@ class RadarrMovieAddPayload:
     genres: Sequence[str] = ()
     overview: str | None = None
     tmdb_id: int | None = None
+    imdb_id: str | None = None
+    tags: Sequence[str] = ()
+    folder_path: str = ""
     add_method: str = ""
     images: Sequence[MediaCover] = ()
     image: Any = None
@@ -712,6 +1405,9 @@ class RadarrMovieAddPayload:
             genres=payload.movie.genres,
             overview=payload.movie.overview,
             tmdb_id=payload.movie.tmdbId or None,
+            imdb_id=payload.movie.imdbId or None,
+            tags=payload.movie.tags,
+            folder_path=payload.movie.folderPath,
             add_method=payload.addMethod,
             images=payload.movie.images,
             image=image,
@@ -732,6 +1428,10 @@ class RadarrGrabPayload:
     indexer: str = ""
     size_bytes: int | None = None
     download_client: str = ""
+    release_group: str = ""
+    indexer_flags: Sequence[str] = ()
+    tmdb_id: int | None = None
+    imdb_id: str | None = None
     custom_format_score: int | None = None
     custom_formats: Sequence[str] = ()
     images: Sequence[MediaCover] = ()
@@ -757,6 +1457,10 @@ class RadarrGrabPayload:
             indexer=payload.release.indexer or "",
             size_bytes=payload.release.size,
             download_client=payload.downloadClient or "",
+            release_group=payload.release.releaseGroup or "",
+            indexer_flags=tuple(payload.release.indexerFlags),
+            tmdb_id=payload.movie.tmdbId or payload.remoteMovie.tmdbId or None,
+            imdb_id=payload.movie.imdbId or payload.remoteMovie.imdbId or None,
             custom_format_score=cf_score
             if cf_score is not None
             else payload.release.customFormatScore,
@@ -775,8 +1479,11 @@ class RadarrRenamePayload:
     server_name: str
     title: str
     year: int | None = None
+    tmdb_id: int | None = None
+    imdb_id: str | None = None
     renamed_count: int = 0
     renamed_files: Sequence[str] = ()
+    rename_pairs: Sequence[tuple[str, str]] = ()
     images: Sequence[MediaCover] = ()
     image: Any = None
     action_url: str | None = None
@@ -791,12 +1498,18 @@ class RadarrRenamePayload:
     ) -> RadarrRenamePayload:
         """从 ``RadarrWebhookRenamePayload`` 构造强类型渲染载荷。"""
         files = [f.relativePath for f in payload.renamedMovieFiles]
+        pairs = [
+            (f.previousRelativePath, f.relativePath) for f in payload.renamedMovieFiles
+        ]
         return cls(
             server_name=server_name or payload.instanceName or "Radarr",
             title=payload.movie.title,
             year=payload.movie.year or None,
+            tmdb_id=payload.movie.tmdbId or None,
+            imdb_id=payload.movie.imdbId or None,
             renamed_count=len(files),
             renamed_files=files,
+            rename_pairs=pairs,
             images=payload.movie.images,
             image=image,
         )
@@ -811,8 +1524,12 @@ class RadarrDeletePayload:
     server_name: str
     title: str
     year: int | None = None
+    tmdb_id: int | None = None
+    imdb_id: str | None = None
     delete_scope: Literal["movie", "movie_file"] = "movie"
     file_path: str = ""
+    quality: str = ""
+    size_bytes: int | None = None
     delete_reason: str = ""
     deleted_files: bool = False
     images: Sequence[MediaCover] = ()
@@ -834,8 +1551,12 @@ class RadarrDeletePayload:
                 server_name=base_server,
                 title=payload.movie.title,
                 year=payload.movie.year or None,
+                tmdb_id=payload.movie.tmdbId or None,
+                imdb_id=payload.movie.imdbId or None,
                 delete_scope="movie_file",
                 file_path=payload.movieFile.relativePath or payload.movieFile.path,
+                quality=payload.movieFile.quality or "",
+                size_bytes=payload.movieFile.size,
                 delete_reason=payload.deleteReason,
                 deleted_files=True,
                 images=payload.movie.images,
@@ -845,7 +1566,10 @@ class RadarrDeletePayload:
             server_name=base_server,
             title=payload.movie.title,
             year=payload.movie.year or None,
+            tmdb_id=payload.movie.tmdbId or None,
+            imdb_id=payload.movie.imdbId or None,
             delete_scope="movie",
+            size_bytes=payload.movieFolderSize,
             deleted_files=payload.deletedFiles,
             images=payload.movie.images,
             image=image,
@@ -870,10 +1594,17 @@ class EmbyLibraryNewPayload:
     run_time_ticks: int | None = None
     run_time: str | None = None
     community_rating: float | None = None
+    critic_rating: float | None = None
+    official_rating: str | None = None
     genres: Sequence[str] = ()
+    media_spec: MediaTechSpec | None = None
+    size_bytes: int | None = None
     tmdb_id: str | None = None
     tvdb_id: str | None = None
     imdb_id: str | None = None
+    server_url: str | None = None
+    item_id: str | None = None
+    media_server_id: str | None = None
     image: Any = None
     action_url: str | None = None
 
@@ -896,10 +1627,17 @@ class JellyfinLibraryNewPayload:
     run_time_ticks: int | None = None
     run_time: str | None = None
     community_rating: float | None = None
+    critic_rating: float | None = None
+    official_rating: str | None = None
     genres: Sequence[str] = ()
+    media_spec: MediaTechSpec | None = None
+    size_bytes: int | None = None
     tmdb_id: str | None = None
     tvdb_id: str | None = None
     imdb_id: str | None = None
+    server_url: str | None = None
+    item_id: str | None = None
+    media_server_id: str | None = None
     image: Any = None
     action_url: str | None = None
 
@@ -916,6 +1654,8 @@ class MediaLibraryDeletedPayload:
     year: int | None = None
     item_type: str = ""
     item_id: str | None = None
+    season_number: int | None = None
+    episode_number: int | None = None
     action_url: str | None = None
 
 
@@ -1858,46 +2598,141 @@ NotificationPayload = (
 )
 
 
+def _format_arr_download_quality_lines(
+    *,
+    is_upgrade: bool,
+    quality: str,
+    size_bytes: int | None,
+    previous_quality: str = "",
+    previous_size_bytes: int | None = None,
+    release_group: str = "",
+    download_client: str = "",
+) -> str:
+    """渲染 Sonarr/Radarr 下载或洗版卡片的紧凑画质、体积、洗版对比与发布组/下载器信息行。"""
+    lines: list[str] = []
+    size_str = format_traffic_bytes(size_bytes) if size_bytes and size_bytes > 0 else ""
+    if is_upgrade:
+        if previous_quality or (previous_size_bytes and previous_size_bytes > 0):
+            prev_parts = []
+            if previous_quality:
+                prev_parts.append(
+                    TelegramMessage.render_html(t"<code>{previous_quality}</code>")
+                )
+            if previous_size_bytes and previous_size_bytes > 0:
+                prev_parts.append(
+                    TelegramMessage.render_html(
+                        t"({format_traffic_bytes(previous_size_bytes)})"
+                    )
+                )
+            new_parts = []
+            if quality:
+                new_parts.append(TelegramMessage.render_html(t"<code>{quality}</code>"))
+            if size_str:
+                new_parts.append(TelegramMessage.render_html(t"({size_str})"))
+            prev_text = " ".join(prev_parts) or "旧版"
+            new_text = " ".join(new_parts) or "新版"
+            lines.append(f"✨ <b>画质洗版升级</b>: {prev_text} ➔ {new_text}")
+        else:
+            lines.append("✨ <b>画质洗版升级</b>")
+            q_parts: list[str] = []
+            if quality:
+                q_parts.append(
+                    TelegramMessage.render_html(
+                        t"📀 <b>质量</b>: <code>{quality}</code>"
+                    )
+                )
+            if size_str:
+                q_parts.append(
+                    TelegramMessage.render_html(t"📦 <code>{size_str}</code>")
+                )
+            if q_parts:
+                lines.append(" · ".join(q_parts))
+    else:
+        q_parts = []
+        if quality:
+            q_parts.append(
+                TelegramMessage.render_html(t"📀 <b>质量</b>: <code>{quality}</code>")
+            )
+        if size_str:
+            q_parts.append(TelegramMessage.render_html(t"📦 <code>{size_str}</code>"))
+        if q_parts:
+            lines.append(" · ".join(q_parts))
+
+    meta_parts: list[str] = []
+    if release_group:
+        meta_parts.append(
+            TelegramMessage.render_html(
+                t"🏷️ <b>发布组</b>: <code>{release_group}</code>"
+            )
+        )
+    if download_client:
+        meta_parts.append(
+            TelegramMessage.render_html(
+                t"⚙️ <b>下载器</b>: <code>{download_client}</code>"
+            )
+        )
+    if meta_parts:
+        lines.append(" · ".join(meta_parts))
+    return "\n".join(lines)
+
+
+def _join_card_sections(
+    header_html: str,
+    body_lines: Sequence[str],
+    footer_html: str,
+) -> str:
+    """将 Notifiarr 风格卡片的标题、非空正文字段行与页脚组装为无多余空行的紧凑 HTML。"""
+    cleaned_body = "\n".join(line for line in body_lines if line and line.strip())
+    sections = [s for s in (header_html, cleaned_body, footer_html) if s and s.strip()]
+    return TelegramMessage.collapse_blank_lines("\n\n".join(sections))
+
+
 def _render_sonarr_download(payload: SonarrDownloadPayload) -> RenderedNotification:
-    """渲染 SONARR_DOWNLOAD 剧集下载完成通知。"""
+    """按 Notifiarr 紧凑卡片风格渲染 SONARR_DOWNLOAD 剧集下载/洗版通知。"""
+    year_part = _format_year_part(payload.year)
     episodes = _normalize_episodes(payload.episodes)
     ep_block = _format_episodes_html(episodes)
-    quality_line = (
-        TelegramMessage.render_html(t"质量: <code>{payload.quality}</code>")
-        if payload.quality
-        else ""
+    quality_block = _format_arr_download_quality_lines(
+        is_upgrade=payload.is_upgrade,
+        quality=payload.quality,
+        size_bytes=payload.size_bytes,
+        previous_quality=payload.previous_quality,
+        previous_size_bytes=payload.previous_size_bytes,
+        release_group=payload.release_group,
+        download_client=payload.download_client,
     )
-    size_line = (
-        TelegramMessage.render_html(
-            t"大小: <code>{format_traffic_bytes(payload.size_bytes)}</code>"
-        )
-        if payload.size_bytes and payload.size_bytes > 0
-        else ""
-    )
+    spec_block = _format_media_spec_lines(payload.media_spec)
     cf_block = _render_custom_format_html(
         payload.custom_format_score, payload.custom_formats
     )
-    upgrade_line = "✨ <b>画质洗版升级</b>" if payload.is_upgrade else ""
-    html_text = TelegramMessage.render_html(
-        t"""\
-        📥 <b>剧集下载完成</b>
-
-        剧集: <b>{payload.series_title}</b>
-        {ep_block:raw}
-        {quality_line:raw}
-        {size_line:raw}
-
-        {cf_block:raw}
-
-        {upgrade_line:raw}
-        来源: <code>{payload.server_name}</code>
-
-        #Sonarr #下载完成""",
-        collapse_blank_lines=True,
+    links_line = _build_arr_links_line(
+        "series",
+        tmdb_id=payload.tmdb_id,
+        tvdb_id=payload.tvdb_id,
+        imdb_id=payload.imdb_id,
+    )
+    header_emoji = "⬆️" if payload.is_upgrade else "📥"
+    header_text = "剧集洗版升级" if payload.is_upgrade else "剧集下载完成"
+    tag_suffix = "#洗版升级" if payload.is_upgrade else "#下载完成"
+    html_text = _join_card_sections(
+        TelegramMessage.render_html(t"{header_emoji} <b>{header_text}</b>"),
+        [
+            TelegramMessage.render_html(
+                t"📺 <b>剧集</b>: <b>{payload.series_title}</b>{year_part}"
+            ),
+            ep_block,
+            quality_block,
+            spec_block,
+            cf_block,
+            links_line,
+        ],
+        TelegramMessage.render_html(
+            t"🖥️ <code>{payload.server_name}</code> · #Sonarr {tag_suffix}"
+        ),
     )
     return _make_rendered(
         NotificationEvent.SONARR_DOWNLOAD,
-        title=f"剧集下载完成：{payload.series_title}",
+        title=f"{header_text}：{payload.series_title}{year_part}",
         telegram_html=html_text,
         image=payload.image or extract_arr_poster_url(payload.images),
         action_url=payload.action_url,
@@ -1907,41 +2742,46 @@ def _render_sonarr_download(payload: SonarrDownloadPayload) -> RenderedNotificat
 def _render_sonarr_series_add(
     payload: SonarrSeriesAddPayload,
 ) -> RenderedNotification:
-    """渲染 SONARR_SERIES_ADD 新增订阅剧集通知。"""
+    """按 Notifiarr 紧凑卡片风格渲染 SONARR_SERIES_ADD 新增订阅剧集通知。"""
     year_part = _format_year_part(payload.year)
-    genres_text = ", ".join(str(g) for g in payload.genres if str(g).strip())
-    genres_line = (
-        TelegramMessage.render_html(t"类型: {genres_text}") if genres_text else ""
+    genres_text = " / ".join(_normalize_genres(payload.genres))
+    tags_text = " ".join(
+        TelegramMessage.render_html(t"<code>{str(tg).strip()}</code>")
+        for tg in payload.tags
+        if str(tg).strip()
     )
+    genre_parts: list[str] = []
+    if genres_text:
+        genre_parts.append(TelegramMessage.render_html(t"🏷️ <b>类型</b>: {genres_text}"))
+    if tags_text:
+        genre_parts.append(f"🔖 {tags_text}")
+    genres_line = " · ".join(genre_parts)
     path_line = (
-        TelegramMessage.render_html(t"路径: <code>{payload.path}</code>")
+        TelegramMessage.render_html(t"📁 <b>路径</b>: <code>{payload.path}</code>")
         if payload.path
         else ""
     )
-    tvdb_line = _format_media_id_line(
-        "tvdb",
-        payload.tvdb_id,
-        bold_label=False,
-        include_emoji=False,
-        label_suffix=" ID",
+    overview_block = _format_expandable_quote(payload.overview, limit=200, prefix="📝 ")
+    links_line = _build_arr_links_line(
+        "series",
+        tmdb_id=payload.tmdb_id,
+        tvdb_id=payload.tvdb_id,
+        imdb_id=payload.imdb_id,
     )
-    overview_short = _truncate_text(payload.overview, 100)
-    overview_line = (
-        TelegramMessage.render_html(t"简介: {overview_short}") if overview_short else ""
-    )
-    html_text = TelegramMessage.render_html(
-        t"""\
-        📺 <b>新增订阅剧集</b>
-
-        标题: <b>{payload.title}</b>{year_part}
-        {genres_line:raw}
-        {overview_line:raw}
-        {path_line:raw}
-        {tvdb_line:raw}
-        来源: <code>{payload.server_name}</code>
-
-        #Sonarr #新订阅""",
-        collapse_blank_lines=True,
+    html_text = _join_card_sections(
+        "📺 <b>新增订阅剧集</b>",
+        [
+            TelegramMessage.render_html(
+                t"🎬 <b>标题</b>: <b>{payload.title}</b>{year_part}"
+            ),
+            genres_line,
+            path_line,
+            links_line,
+            overview_block,
+        ],
+        TelegramMessage.render_html(
+            t"🖥️ <code>{payload.server_name}</code> · #Sonarr #新订阅"
+        ),
     )
     return _make_rendered(
         NotificationEvent.SONARR_SERIES_ADD,
@@ -1956,68 +2796,89 @@ def _render_arr_grab_card(
     event: NotificationEvent,
     *,
     header: str,
+    title_emoji: str,
     title_label: str,
     subject_title: str,
     year_part: str,
     server_name: str,
     hashtag: str,
+    item_type: str,
     episodes: list[EpisodeDetail] | None = None,
     release_title: str = "",
     quality: str = "",
     indexer: str = "",
     size_bytes: int | None = None,
     download_client: str = "",
+    release_group: str = "",
+    release_type: str = "",
+    indexer_flags: Sequence[str] = (),
+    tmdb_id: int | None = None,
+    tvdb_id: int | None = None,
+    imdb_id: str | None = None,
     cf_score: int | None = None,
     cf_formats: Sequence[str] = (),
     image: Any = None,
     action_url: str | None = None,
 ) -> RenderedNotification:
-    """共享渲染 Sonarr/Radarr 资源抓取通知卡片。"""
+    """按 Notifiarr 紧凑卡片风格共享渲染 Sonarr/Radarr 资源抓取通知卡片。"""
     ep_block = _format_episodes_html(episodes) if episodes else ""
-    release_line = (
-        TelegramMessage.render_html(
-            t"种子: <code>{_truncate_text(release_title, 140)}</code>"
+    release_type_badge = _format_sonarr_release_type(release_type)
+    header_full = f"{header} · {release_type_badge}" if release_type_badge else header
+
+    q_parts: list[str] = []
+    if quality:
+        q_parts.append(
+            TelegramMessage.render_html(t"📀 <b>质量</b>: <code>{quality}</code>")
         )
-        if release_title
-        else ""
-    )
-    quality_line = (
-        TelegramMessage.render_html(t"质量: <code>{quality}</code>") if quality else ""
-    )
-    indexer_line = (
-        TelegramMessage.render_html(t"站点: <code>{indexer}</code>") if indexer else ""
-    )
-    size_line = (
-        TelegramMessage.render_html(
-            t"大小: <code>{format_traffic_bytes(size_bytes)}</code>"
+    if size_bytes and size_bytes > 0:
+        q_parts.append(
+            TelegramMessage.render_html(
+                t"📦 <code>{format_traffic_bytes(size_bytes)}</code>"
+            )
         )
-        if size_bytes and size_bytes > 0
-        else ""
-    )
-    client_line = (
-        TelegramMessage.render_html(t"下载器: <code>{download_client}</code>")
-        if download_client
-        else ""
-    )
+    if release_group:
+        q_parts.append(TelegramMessage.render_html(t"🏷️ <code>{release_group}</code>"))
+    quality_line = " · ".join(q_parts)
+
+    src_parts: list[str] = []
+    if indexer:
+        src_parts.append(
+            TelegramMessage.render_html(t"🌐 <b>站点</b>: <code>{indexer}</code>")
+        )
+    if download_client:
+        src_parts.append(
+            TelegramMessage.render_html(
+                t"⚙️ <b>下载器</b>: <code>{download_client}</code>"
+            )
+        )
+    clean_flags = [str(fl).strip() for fl in indexer_flags if str(fl).strip()]
+    if clean_flags:
+        flags_str = " ".join(
+            TelegramMessage.render_html(t"<code>{fl}</code>") for fl in clean_flags[:3]
+        )
+        src_parts.append(f"🚩 {flags_str}")
+    source_line = " · ".join(src_parts)
+
     cf_block = _render_custom_format_html(cf_score, cf_formats)
-    html_text = TelegramMessage.render_html(
-        t"""\
-        🧲 <b>{header}</b>
+    links_line = _build_arr_links_line(
+        item_type, tmdb_id=tmdb_id, tvdb_id=tvdb_id, imdb_id=imdb_id
+    )
+    release_block = _format_expandable_quote(release_title, limit=180, prefix="📄 ")
 
-        {title_label}: <b>{subject_title}</b>{year_part}
-        {ep_block:raw}
-        {release_line:raw}
-        {quality_line:raw}
-        {indexer_line:raw}
-        {size_line:raw}
-        {client_line:raw}
-
-        {cf_block:raw}
-
-        来源: <code>{server_name}</code>
-
-        {hashtag}""",
-        collapse_blank_lines=True,
+    html_text = _join_card_sections(
+        TelegramMessage.render_html(t"🧲 <b>{header_full}</b>"),
+        [
+            TelegramMessage.render_html(
+                t"{title_emoji} <b>{title_label}</b>: <b>{subject_title}</b>{year_part}"
+            ),
+            ep_block,
+            quality_line,
+            source_line,
+            cf_block,
+            links_line,
+            release_block,
+        ],
+        TelegramMessage.render_html(t"🖥️ <code>{server_name}</code> · {hashtag}"),
     )
     return _make_rendered(
         event,
@@ -2031,40 +2892,73 @@ def _render_arr_grab_card(
 def _render_arr_rename_card(
     event: NotificationEvent,
     *,
+    subject_emoji: str,
     subject_label: str,
     subject_title: str,
     year_part: str,
     renamed_count: int,
     renamed_files: Sequence[str],
+    rename_pairs: Sequence[tuple[str, str]],
     server_name: str,
     hashtag: str,
+    item_type: str,
+    tmdb_id: int | None = None,
+    tvdb_id: int | None = None,
+    imdb_id: str | None = None,
     image: Any = None,
     action_url: str | None = None,
 ) -> RenderedNotification:
-    """共享渲染 Sonarr/Radarr 文件重命名通知卡片。"""
-    preview = [
-        TelegramMessage.render_html(t"• <code>{_truncate_text(f, 120)}</code>")
-        for f in list(renamed_files)[:5]
-        if str(f).strip()
-    ]
-    if len(renamed_files) > 5:
+    """按 Notifiarr 紧凑卡片风格共享渲染 Sonarr/Radarr 文件重命名通知卡片。"""
+    preview: list[str] = []
+    if rename_pairs:
+        for old_p, new_p in list(rename_pairs)[:5]:
+            old_name = _truncate_text(old_p, 70)
+            new_name = _truncate_text(new_p, 70)
+            if old_name and new_name:
+                preview.append(
+                    TelegramMessage.render_html(
+                        t"• <code>{old_name}</code> ➔ <code>{new_name}</code>"
+                    )
+                )
+            elif new_name:
+                preview.append(
+                    TelegramMessage.render_html(t"• <code>{new_name}</code>")
+                )
+        total_items = len(rename_pairs)
+    else:
+        for f in list(renamed_files)[:5]:
+            if str(f).strip():
+                preview.append(
+                    TelegramMessage.render_html(
+                        t"• <code>{_truncate_text(f, 120)}</code>"
+                    )
+                )
+        total_items = len(renamed_files)
+
+    if total_items > 5:
         preview.append(
-            TelegramMessage.render_html(t"其余 {len(renamed_files) - 5} 个文件已省略")
+            TelegramMessage.render_html(t"… 其余 {total_items - 5} 个文件已省略")
         )
-    files_block = "\n".join(preview)
-    count_value = renamed_count or len(renamed_files)
-    html_text = TelegramMessage.render_html(
-        t"""\
-        ✏️ <b>媒体文件已重命名</b>
-
-        {subject_label}: <b>{subject_title}</b>{year_part}
-        变更文件数: <code>{count_value}</code>
-        {files_block:raw}
-
-        来源: <code>{server_name}</code>
-
-        {hashtag}""",
-        collapse_blank_lines=True,
+    files_block = (
+        f"<blockquote expandable>{'\n'.join(preview)}</blockquote>" if preview else ""
+    )
+    count_value = renamed_count or total_items
+    links_line = _build_arr_links_line(
+        item_type, tmdb_id=tmdb_id, tvdb_id=tvdb_id, imdb_id=imdb_id
+    )
+    html_text = _join_card_sections(
+        "✏️ <b>媒体文件已重命名</b>",
+        [
+            TelegramMessage.render_html(
+                t"{subject_emoji} <b>{subject_label}</b>: <b>{subject_title}</b>{year_part}"
+            ),
+            TelegramMessage.render_html(
+                t"📄 <b>变更文件</b>: <code>{count_value}</code> 个"
+            ),
+            files_block,
+            links_line,
+        ],
+        TelegramMessage.render_html(t"🖥️ <code>{server_name}</code> · {hashtag}"),
     )
     return _make_rendered(
         event,
@@ -2079,50 +2973,72 @@ def _render_arr_delete_card(
     event: NotificationEvent,
     *,
     header: str,
+    subject_emoji: str,
     subject_label: str,
     subject_title: str,
     year_part: str,
     server_name: str,
     hashtag: str,
+    item_type: str,
     episodes: list[EpisodeDetail] | None = None,
     file_path: str = "",
+    quality: str = "",
+    size_bytes: int | None = None,
     delete_reason: str = "",
     deleted_files: bool = False,
+    tmdb_id: int | None = None,
+    tvdb_id: int | None = None,
+    imdb_id: str | None = None,
     image: Any = None,
     action_url: str | None = None,
 ) -> RenderedNotification:
-    """共享渲染 Sonarr/Radarr 媒体或文件删除通知卡片。"""
+    """按 Notifiarr 紧凑卡片风格共享渲染 Sonarr/Radarr 媒体或文件删除通知卡片。"""
     ep_block = _format_episodes_html(episodes) if episodes else ""
+
+    meta_parts: list[str] = []
+    if quality:
+        meta_parts.append(
+            TelegramMessage.render_html(t"📀 <b>质量</b>: <code>{quality}</code>")
+        )
+    if size_bytes and size_bytes > 0:
+        meta_parts.append(
+            TelegramMessage.render_html(
+                t"📦 <code>{format_traffic_bytes(size_bytes)}</code>"
+            )
+        )
+    disk_text = "已同步删除" if deleted_files else "保留磁盘文件"
+    meta_parts.append(TelegramMessage.render_html(t"💾 <code>{disk_text}</code>"))
+    meta_line = " · ".join(meta_parts)
+
+    reason_text = _format_arr_delete_reason(delete_reason)
+    reason_line = (
+        TelegramMessage.render_html(t"📌 <b>原因</b>: <code>{reason_text}</code>")
+        if reason_text
+        else ""
+    )
     path_line = (
         TelegramMessage.render_html(
-            t"文件: <code>{_truncate_text(file_path, 160)}</code>"
+            t"📁 <b>文件</b>: <code>{_truncate_text(file_path, 160)}</code>"
         )
         if file_path
         else ""
     )
-    reason_line = (
-        TelegramMessage.render_html(t"原因: <code>{delete_reason}</code>")
-        if delete_reason
-        else ""
+    links_line = _build_arr_links_line(
+        item_type, tmdb_id=tmdb_id, tvdb_id=tvdb_id, imdb_id=imdb_id
     )
-    disk_line = (
-        "磁盘文件: <code>已同步删除</code>"
-        if deleted_files
-        else "磁盘文件: <code>保留磁盘文件</code>"
-    )
-    html_text = TelegramMessage.render_html(
-        t"""\
-        🗑️ <b>{header}</b>
-
-        {subject_label}: <b>{subject_title}</b>{year_part}
-        {ep_block:raw}
-        {path_line:raw}
-        {reason_line:raw}
-        {disk_line:raw}
-        来源: <code>{server_name}</code>
-
-        {hashtag}""",
-        collapse_blank_lines=True,
+    html_text = _join_card_sections(
+        TelegramMessage.render_html(t"🗑️ <b>{header}</b>"),
+        [
+            TelegramMessage.render_html(
+                t"{subject_emoji} <b>{subject_label}</b>: <b>{subject_title}</b>{year_part}"
+            ),
+            ep_block,
+            meta_line,
+            reason_line,
+            path_line,
+            links_line,
+        ],
+        TelegramMessage.render_html(t"🖥️ <code>{server_name}</code> · {hashtag}"),
     )
     return _make_rendered(
         event,
@@ -2138,17 +3054,25 @@ def _render_sonarr_grab(payload: SonarrGrabPayload) -> RenderedNotification:
     return _render_arr_grab_card(
         NotificationEvent.SONARR_GRAB,
         header="剧集资源已抓取",
+        title_emoji="📺",
         title_label="剧集",
         subject_title=payload.series_title,
-        year_part="",
+        year_part=_format_year_part(payload.year),
         server_name=payload.server_name,
         hashtag="#Sonarr #抓取",
+        item_type="series",
         episodes=_normalize_episodes(payload.episodes),
         release_title=payload.release_title,
         quality=payload.quality,
         indexer=payload.indexer,
         size_bytes=payload.size_bytes,
         download_client=payload.download_client,
+        release_group=payload.release_group,
+        release_type=payload.release_type,
+        indexer_flags=payload.indexer_flags,
+        tmdb_id=payload.tmdb_id,
+        tvdb_id=payload.tvdb_id,
+        imdb_id=payload.imdb_id,
         cf_score=payload.custom_format_score,
         cf_formats=payload.custom_formats,
         image=payload.image or extract_arr_poster_url(payload.images),
@@ -2160,13 +3084,19 @@ def _render_sonarr_rename(payload: SonarrRenamePayload) -> RenderedNotification:
     """渲染 SONARR_RENAME 剧集重命名通知。"""
     return _render_arr_rename_card(
         NotificationEvent.SONARR_RENAME,
+        subject_emoji="📺",
         subject_label="剧集",
         subject_title=payload.series_title,
-        year_part="",
+        year_part=_format_year_part(payload.year),
         renamed_count=payload.renamed_count,
         renamed_files=payload.renamed_files,
+        rename_pairs=payload.rename_pairs,
         server_name=payload.server_name,
         hashtag="#Sonarr #重命名",
+        item_type="series",
+        tmdb_id=payload.tmdb_id,
+        tvdb_id=payload.tvdb_id,
+        imdb_id=payload.imdb_id,
         image=payload.image or extract_arr_poster_url(payload.images),
         action_url=payload.action_url,
     )
@@ -2180,63 +3110,76 @@ def _render_sonarr_delete(payload: SonarrDeletePayload) -> RenderedNotification:
     return _render_arr_delete_card(
         NotificationEvent.SONARR_DELETE,
         header=header,
+        subject_emoji="📺",
         subject_label="剧集",
         subject_title=payload.series_title,
-        year_part="",
+        year_part=_format_year_part(payload.year),
         server_name=payload.server_name,
         hashtag="#Sonarr #删除",
+        item_type="series",
         episodes=_normalize_episodes(payload.episodes),
         file_path=payload.file_path,
+        quality=payload.quality,
+        size_bytes=payload.size_bytes,
         delete_reason=payload.delete_reason,
         deleted_files=payload.deleted_files,
+        tmdb_id=payload.tmdb_id,
+        tvdb_id=payload.tvdb_id,
+        imdb_id=payload.imdb_id,
         image=payload.image or extract_arr_poster_url(payload.images),
         action_url=payload.action_url,
     )
 
 
 def _render_radarr_download(payload: RadarrDownloadPayload) -> RenderedNotification:
-    """渲染 RADARR_DOWNLOAD 电影下载完成通知。"""
+    """按 Notifiarr 紧凑卡片风格渲染 RADARR_DOWNLOAD 电影下载/洗版通知。"""
     year_part = _format_year_part(payload.year)
-    quality_line = (
-        TelegramMessage.render_html(t"质量: <code>{payload.quality}</code>")
-        if payload.quality
+    genres_text = " / ".join(_normalize_genres(payload.genres))
+    genres_line = (
+        TelegramMessage.render_html(t"🏷️ <b>类型</b>: {genres_text}")
+        if genres_text
         else ""
     )
-    size_line = (
-        TelegramMessage.render_html(
-            t"大小: <code>{format_traffic_bytes(payload.size_bytes)}</code>"
-        )
-        if payload.size_bytes and payload.size_bytes > 0
-        else ""
+    quality_block = _format_arr_download_quality_lines(
+        is_upgrade=payload.is_upgrade,
+        quality=payload.quality,
+        size_bytes=payload.size_bytes,
+        previous_quality=payload.previous_quality,
+        previous_size_bytes=payload.previous_size_bytes,
+        release_group=payload.release_group,
+        download_client=payload.download_client,
     )
+    spec_block = _format_media_spec_lines(payload.media_spec)
     cf_block = _render_custom_format_html(
         payload.custom_format_score, payload.custom_formats
     )
-    upgrade_line = "✨ <b>画质洗版升级</b>" if payload.is_upgrade else ""
-    overview_short = _truncate_text(payload.overview, 80)
-    overview_line = (
-        TelegramMessage.render_html(t"简介: {overview_short}") if overview_short else ""
+    links_line = _build_arr_links_line(
+        "movie", tmdb_id=payload.tmdb_id, imdb_id=payload.imdb_id
     )
-    html_text = TelegramMessage.render_html(
-        t"""\
-        📥 <b>电影下载完成</b>
-
-        标题: <b>{payload.title}</b>{year_part}
-        {quality_line:raw}
-        {size_line:raw}
-
-        {cf_block:raw}
-
-        {upgrade_line:raw}
-        {overview_line:raw}
-        来源: <code>{payload.server_name}</code>
-
-        #Radarr #下载完成""",
-        collapse_blank_lines=True,
+    overview_block = _format_expandable_quote(payload.overview, limit=180, prefix="📝 ")
+    header_emoji = "⬆️" if payload.is_upgrade else "📥"
+    header_text = "电影洗版升级" if payload.is_upgrade else "电影下载完成"
+    tag_suffix = "#洗版升级" if payload.is_upgrade else "#下载完成"
+    html_text = _join_card_sections(
+        TelegramMessage.render_html(t"{header_emoji} <b>{header_text}</b>"),
+        [
+            TelegramMessage.render_html(
+                t"🎬 <b>标题</b>: <b>{payload.title}</b>{year_part}"
+            ),
+            genres_line,
+            quality_block,
+            spec_block,
+            cf_block,
+            links_line,
+            overview_block,
+        ],
+        TelegramMessage.render_html(
+            t"🖥️ <code>{payload.server_name}</code> · #Radarr {tag_suffix}"
+        ),
     )
     return _make_rendered(
         NotificationEvent.RADARR_DOWNLOAD,
-        title=f"电影下载完成：{payload.title}{year_part}",
+        title=f"{header_text}：{payload.title}{year_part}",
         telegram_html=html_text,
         image=payload.image or extract_arr_poster_url(payload.images),
         action_url=payload.action_url,
@@ -2244,41 +3187,53 @@ def _render_radarr_download(payload: RadarrDownloadPayload) -> RenderedNotificat
 
 
 def _render_radarr_movie_add(payload: RadarrMovieAddPayload) -> RenderedNotification:
-    """渲染 RADARR_MOVIE_ADD 新增订阅电影通知。"""
+    """按 Notifiarr 紧凑卡片风格渲染 RADARR_MOVIE_ADD 新增订阅电影通知。"""
     year_part = _format_year_part(payload.year)
-    genres_text = ", ".join(str(g) for g in payload.genres if str(g).strip())
-    genres_line = (
-        TelegramMessage.render_html(t"类型: {genres_text}") if genres_text else ""
+    genres_text = " / ".join(_normalize_genres(payload.genres))
+    tags_text = " ".join(
+        TelegramMessage.render_html(t"<code>{str(tg).strip()}</code>")
+        for tg in payload.tags
+        if str(tg).strip()
     )
-    overview_short = _truncate_text(payload.overview, 100)
-    overview_line = (
-        TelegramMessage.render_html(t"简介: {overview_short}") if overview_short else ""
-    )
-    tmdb_line = _format_media_id_line(
-        "tmdb",
-        payload.tmdb_id,
-        bold_label=False,
-        include_emoji=False,
-        label_suffix=" ID",
-    )
+    genre_parts: list[str] = []
+    if genres_text:
+        genre_parts.append(TelegramMessage.render_html(t"🏷️ <b>类型</b>: {genres_text}"))
+    if tags_text:
+        genre_parts.append(f"🔖 {tags_text}")
+    genres_line = " · ".join(genre_parts)
+
+    method_text = _format_arr_add_method(payload.add_method)
     method_line = (
-        TelegramMessage.render_html(t"添加方式: <code>{payload.add_method}</code>")
-        if payload.add_method
+        TelegramMessage.render_html(t"➕ <b>添加方式</b>: <code>{method_text}</code>")
+        if method_text
         else ""
     )
-    html_text = TelegramMessage.render_html(
-        t"""\
-        🎬 <b>新增订阅电影</b>
-
-        标题: <b>{payload.title}</b>{year_part}
-        {genres_line:raw}
-        {overview_line:raw}
-        {tmdb_line:raw}
-        {method_line:raw}
-        来源: <code>{payload.server_name}</code>
-
-        #Radarr #新增订阅""",
-        collapse_blank_lines=True,
+    path_line = (
+        TelegramMessage.render_html(
+            t"📁 <b>路径</b>: <code>{payload.folder_path}</code>"
+        )
+        if payload.folder_path
+        else ""
+    )
+    links_line = _build_arr_links_line(
+        "movie", tmdb_id=payload.tmdb_id, imdb_id=payload.imdb_id
+    )
+    overview_block = _format_expandable_quote(payload.overview, limit=200, prefix="📝 ")
+    html_text = _join_card_sections(
+        "🎬 <b>新增订阅电影</b>",
+        [
+            TelegramMessage.render_html(
+                t"🎬 <b>标题</b>: <b>{payload.title}</b>{year_part}"
+            ),
+            genres_line,
+            method_line,
+            path_line,
+            links_line,
+            overview_block,
+        ],
+        TelegramMessage.render_html(
+            t"🖥️ <code>{payload.server_name}</code> · #Radarr #新增订阅"
+        ),
     )
     return _make_rendered(
         NotificationEvent.RADARR_MOVIE_ADD,
@@ -2295,16 +3250,22 @@ def _render_radarr_grab(payload: RadarrGrabPayload) -> RenderedNotification:
     return _render_arr_grab_card(
         NotificationEvent.RADARR_GRAB,
         header="电影资源已抓取",
+        title_emoji="🎬",
         title_label="标题",
         subject_title=payload.title,
         year_part=year_part,
         server_name=payload.server_name,
         hashtag="#Radarr #抓取",
+        item_type="movie",
         release_title=payload.release_title,
         quality=payload.quality,
         indexer=payload.indexer,
         size_bytes=payload.size_bytes,
         download_client=payload.download_client,
+        release_group=payload.release_group,
+        indexer_flags=payload.indexer_flags,
+        tmdb_id=payload.tmdb_id,
+        imdb_id=payload.imdb_id,
         cf_score=payload.custom_format_score,
         cf_formats=payload.custom_formats,
         image=payload.image or extract_arr_poster_url(payload.images),
@@ -2316,13 +3277,18 @@ def _render_radarr_rename(payload: RadarrRenamePayload) -> RenderedNotification:
     """渲染 RADARR_RENAME 电影重命名通知。"""
     return _render_arr_rename_card(
         NotificationEvent.RADARR_RENAME,
+        subject_emoji="🎬",
         subject_label="电影",
         subject_title=payload.title,
         year_part=_format_year_part(payload.year),
         renamed_count=payload.renamed_count,
         renamed_files=payload.renamed_files,
+        rename_pairs=payload.rename_pairs,
         server_name=payload.server_name,
         hashtag="#Radarr #重命名",
+        item_type="movie",
+        tmdb_id=payload.tmdb_id,
+        imdb_id=payload.imdb_id,
         image=payload.image or extract_arr_poster_url(payload.images),
         action_url=payload.action_url,
     )
@@ -2336,14 +3302,20 @@ def _render_radarr_delete(payload: RadarrDeletePayload) -> RenderedNotification:
     return _render_arr_delete_card(
         NotificationEvent.RADARR_DELETE,
         header=header,
+        subject_emoji="🎬",
         subject_label="电影",
         subject_title=payload.title,
         year_part=_format_year_part(payload.year),
         server_name=payload.server_name,
         hashtag="#Radarr #删除",
+        item_type="movie",
         file_path=payload.file_path,
+        quality=payload.quality,
+        size_bytes=payload.size_bytes,
         delete_reason=payload.delete_reason,
         deleted_files=payload.deleted_files,
+        tmdb_id=payload.tmdb_id,
+        imdb_id=payload.imdb_id,
         image=payload.image or extract_arr_poster_url(payload.images),
         action_url=payload.action_url,
     )
@@ -2458,6 +3430,7 @@ def _render_library_new_card(
     event: NotificationEvent,
     *,
     server_name: str,
+    server_type: Literal["emby", "jellyfin"],
     series_name: str | None,
     name: str,
     year: int | None,
@@ -2468,14 +3441,21 @@ def _render_library_new_card(
     run_time_ticks: int | None = None,
     run_time: str | None = None,
     community_rating: float | None = None,
+    critic_rating: float | None = None,
+    official_rating: str | None = None,
     genres: Sequence[str] | str | None = None,
+    media_spec: MediaTechSpec | None = None,
+    size_bytes: int | None = None,
     tmdb_id: str | None = None,
     tvdb_id: str | None = None,
     imdb_id: str | None = None,
+    server_url: str | None = None,
+    item_id: str | None = None,
+    media_server_id: str | None = None,
     image: Any = None,
     action_url: str | None = None,
 ) -> RenderedNotification:
-    """共享渲染 Emby / Jellyfin 媒体库新入库卡片（含海报、片长、评分+链接与中文类型）。"""
+    """按 Notifiarr 紧凑卡片风格共享渲染 Emby / Jellyfin 媒体库新入库卡片。"""
     series_line = (
         TelegramMessage.render_html(t"📺 <b>剧集</b>: <b>{series_name}</b>")
         if series_name
@@ -2507,12 +3487,26 @@ def _render_library_new_card(
     else:
         type_line = ""
 
+    runtime_parts: list[str] = []
     runtime_text = _format_runtime(run_time_ticks, run_time)
-    runtime_line = (
-        TelegramMessage.render_html(t"⏱️ <b>片长</b>: <code>{runtime_text}</code>")
-        if runtime_text
-        else ""
-    )
+    if runtime_text:
+        runtime_parts.append(
+            TelegramMessage.render_html(t"⏱️ <b>片长</b>: <code>{runtime_text}</code>")
+        )
+    clean_official = str(official_rating or "").strip()
+    if clean_official:
+        runtime_parts.append(
+            TelegramMessage.render_html(t"🛡️ <code>{clean_official}</code>")
+        )
+    if size_bytes and size_bytes > 0:
+        runtime_parts.append(
+            TelegramMessage.render_html(
+                t"📦 <code>{format_traffic_bytes(size_bytes)}</code>"
+            )
+        )
+    runtime_line = " · ".join(runtime_parts)
+
+    spec_block = _format_media_spec_lines(media_spec)
 
     rating_str = (
         f"{float(community_rating):.1f}"
@@ -2521,49 +3515,67 @@ def _render_library_new_card(
         and float(community_rating) > 0
         else ""
     )
+    critic_str = (
+        f"{round(float(critic_rating))}%"
+        if isinstance(critic_rating, (int, float))
+        and not isinstance(critic_rating, bool)
+        and float(critic_rating) > 0
+        else ""
+    )
     external_links = _build_library_external_links(
         item_type,
         tmdb_id=tmdb_id,
         tvdb_id=tvdb_id,
         imdb_id=imdb_id,
     )
+    deep_url = _build_public_media_server_item_url(
+        server_url,
+        server_type=server_type,
+        item_id=item_id,
+        media_server_id=media_server_id,
+    )
+    if deep_url is not None:
+        server_label = "Emby" if server_type == "emby" else "Jellyfin"
+        external_links.append(
+            TelegramMessage.render_html(t'<a href="{deep_url}">{server_label}</a>')
+        )
     links_html = " · ".join(external_links)
-    if rating_str and links_html:
-        rating_link_line = TelegramMessage.render_html(
-            t"⭐ <b>评分</b>: <code>{rating_str}</code>  🔗 {links_html:raw}"
+
+    rating_parts: list[str] = []
+    if rating_str:
+        rating_parts.append(
+            TelegramMessage.render_html(t"⭐ <b>评分</b>: <code>{rating_str}</code>")
         )
-    elif rating_str:
-        rating_link_line = TelegramMessage.render_html(
-            t"⭐ <b>评分</b>: <code>{rating_str}</code>"
+    if critic_str:
+        rating_parts.append(
+            TelegramMessage.render_html(t"🍅 <code>{critic_str}</code>")
         )
+    rating_prefix = " · ".join(rating_parts)
+
+    if rating_prefix and links_html:
+        rating_link_line = f"{rating_prefix}  🔗 {links_html}"
+    elif rating_prefix:
+        rating_link_line = rating_prefix
     elif links_html:
-        rating_link_line = TelegramMessage.render_html(
-            t"🔗 <b>链接</b>: {links_html:raw}"
-        )
+        rating_link_line = f"🔗 <b>链接</b>: {links_html}"
     else:
         rating_link_line = ""
 
-    overview_short = _truncate_text(overview, 120)
-    overview_block = (
-        TelegramMessage.render_html(t"📝 <b>简介</b>: {overview_short}")
-        if overview_short
-        else ""
-    )
-    html_text = TelegramMessage.render_html(
-        t"""\
-        🆕 <b>媒体库更新</b>
-
-        {series_line:raw}
-        {title_line:raw}
-        {type_line:raw}
-        {runtime_line:raw}
-        {rating_link_line:raw}
-        {overview_block:raw}
-
-        🖥️ <b>来源</b>: <code>{server_name}</code>
-
-        #入库""",
-        collapse_blank_lines=True,
+    overview_block = _format_expandable_quote(overview, limit=200, prefix="📝 ")
+    html_text = _join_card_sections(
+        "🆕 <b>媒体库更新</b>",
+        [
+            series_line,
+            title_line,
+            type_line,
+            runtime_line,
+            spec_block,
+            rating_link_line,
+            overview_block,
+        ],
+        TelegramMessage.render_html(
+            t"🖥️ <b>来源</b>: <code>{server_name}</code> · #入库"
+        ),
     )
     summary_title = (
         f"{series_name} - {ep_code}{display_name}{year_part}"
@@ -2579,6 +3591,30 @@ def _render_library_new_card(
     )
 
 
+def _extract_item_size_bytes(item: Any) -> int | None:
+    """从 Emby / Jellyfin Webhook 或 REST API 模型提取媒体文件字节大小。"""
+    if item is None:
+        return None
+    direct_size = _stream_attr(item, "size", "Size")
+    if (
+        isinstance(direct_size, int)
+        and not isinstance(direct_size, bool)
+        and direct_size > 0
+    ):
+        return direct_size
+    raw_sources = _stream_attr(item, "media_sources", "MediaSources")
+    if isinstance(raw_sources, list):
+        for src in raw_sources:
+            src_size = _stream_attr(src, "size", "Size")
+            if (
+                isinstance(src_size, int)
+                and not isinstance(src_size, bool)
+                and src_size > 0
+            ):
+                return src_size
+    return None
+
+
 def _render_emby_library_new(payload: EmbyLibraryNewPayload) -> RenderedNotification:
     """渲染 EMBY_LIBRARY_NEW 入库通知（兼容 Webhook 与 REST API Item 模型）。"""
     item = payload.item
@@ -2591,10 +3627,16 @@ def _render_emby_library_new(payload: EmbyLibraryNewPayload) -> RenderedNotifica
     episode_num = payload.episode_number
     run_time_ticks = payload.run_time_ticks
     community_rating = payload.community_rating
+    critic_rating = payload.critic_rating
+    official_rating = payload.official_rating
     genres: Sequence[str] = payload.genres
+    media_spec = payload.media_spec
+    size_bytes = payload.size_bytes
     tmdb_id = payload.tmdb_id
     tvdb_id = payload.tvdb_id
     imdb_id = payload.imdb_id
+    item_id = payload.item_id
+    media_server_id = payload.media_server_id
 
     if isinstance(item, EmbyWebhookBaseItemDto):
         name = name or item.name
@@ -2610,10 +3652,20 @@ def _render_emby_library_new(payload: EmbyLibraryNewPayload) -> RenderedNotifica
         community_rating = (
             community_rating if community_rating is not None else item.community_rating
         )
+        critic_rating = (
+            critic_rating if critic_rating is not None else item.critic_rating
+        )
+        official_rating = official_rating or item.official_rating
         genres = genres or item.genres
+        media_spec = media_spec or extract_emby_media_spec(item)
+        size_bytes = (
+            size_bytes if size_bytes is not None else _extract_item_size_bytes(item)
+        )
         tmdb_id = tmdb_id or _extract_provider_id_ci(item.provider_ids, "tmdb")
         tvdb_id = tvdb_id or _extract_provider_id_ci(item.provider_ids, "tvdb")
         imdb_id = imdb_id or _extract_provider_id_ci(item.provider_ids, "imdb")
+        item_id = item_id or item.id
+        media_server_id = media_server_id or item.server_id
     elif isinstance(item, EmbyApiBaseItemDto):
         name = name or (item.Name or "")
         series_name = series_name or item.SeriesName
@@ -2628,14 +3680,25 @@ def _render_emby_library_new(payload: EmbyLibraryNewPayload) -> RenderedNotifica
         community_rating = (
             community_rating if community_rating is not None else item.CommunityRating
         )
+        critic_rating = (
+            critic_rating if critic_rating is not None else item.CriticRating
+        )
+        official_rating = official_rating or item.OfficialRating
         genres = genres or (item.Genres or ())
+        media_spec = media_spec or extract_emby_media_spec(item)
+        size_bytes = (
+            size_bytes if size_bytes is not None else _extract_item_size_bytes(item)
+        )
         tmdb_id = tmdb_id or _extract_provider_id_ci(item.ProviderIds, "tmdb")
         tvdb_id = tvdb_id or _extract_provider_id_ci(item.ProviderIds, "tvdb")
         imdb_id = imdb_id or _extract_provider_id_ci(item.ProviderIds, "imdb")
+        item_id = item_id or item.Id
+        media_server_id = media_server_id or item.ServerId
 
     return _render_library_new_card(
         NotificationEvent.EMBY_LIBRARY_NEW,
         server_name=payload.server_name,
+        server_type="emby",
         series_name=series_name,
         name=name,
         year=year,
@@ -2646,10 +3709,17 @@ def _render_emby_library_new(payload: EmbyLibraryNewPayload) -> RenderedNotifica
         run_time_ticks=run_time_ticks,
         run_time=payload.run_time,
         community_rating=community_rating,
+        critic_rating=critic_rating,
+        official_rating=official_rating,
         genres=genres,
+        media_spec=media_spec,
+        size_bytes=size_bytes,
         tmdb_id=tmdb_id,
         tvdb_id=tvdb_id,
         imdb_id=imdb_id,
+        server_url=payload.server_url,
+        item_id=item_id,
+        media_server_id=media_server_id,
         image=payload.image,
         action_url=payload.action_url,
     )
@@ -2668,9 +3738,16 @@ def _render_jellyfin_library_new(
     genres: Sequence[str] | str | None = payload.genres or (
         item.genres if item is not None else None
     )
+    media_spec = payload.media_spec or extract_jellyfin_extra_media_spec(extra_map)
+    server_url = payload.server_url or (item.server_url if item is not None else None)
+    item_id = payload.item_id or (item.item_id if item is not None else None)
+    media_server_id = payload.media_server_id or (
+        item.server_id if item is not None else None
+    )
     return _render_library_new_card(
         NotificationEvent.JELLYFIN_LIBRARY_NEW,
         server_name=server_name or "Jellyfin",
+        server_type="jellyfin",
         series_name=payload.series_name
         or (item.series_name if item is not None else None),
         name=payload.name or (item.name if item is not None else ""),
@@ -2694,10 +3771,17 @@ def _render_jellyfin_library_new(
         if payload.run_time is not None
         else (item.run_time if item is not None else None),
         community_rating=payload.community_rating,
+        critic_rating=payload.critic_rating,
+        official_rating=payload.official_rating,
         genres=genres,
+        media_spec=media_spec,
+        size_bytes=payload.size_bytes,
         tmdb_id=tmdb_id,
         tvdb_id=tvdb_id,
         imdb_id=imdb_id,
+        server_url=server_url,
+        item_id=item_id,
+        media_server_id=media_server_id,
         image=payload.image,
         action_url=payload.action_url,
     )
@@ -2706,36 +3790,42 @@ def _render_jellyfin_library_new(
 def _render_media_library_deleted(
     payload: MediaLibraryDeletedPayload,
 ) -> RenderedNotification:
-    """渲染 MEDIA_LIBRARY_DELETED 媒体项删除通知。"""
+    """按 Notifiarr 紧凑卡片风格渲染 MEDIA_LIBRARY_DELETED 媒体项删除通知。"""
     series_line = (
-        TelegramMessage.render_html(t"剧集: <b>{payload.series_name}</b>")
+        TelegramMessage.render_html(t"📺 <b>剧集</b>: <b>{payload.series_name}</b>")
         if payload.series_name
         else ""
     )
+    ep_code = (
+        f"S{payload.season_number:02d}E{payload.episode_number:02d} "
+        if payload.season_number is not None and payload.episode_number is not None
+        else ""
+    )
     year_part = _format_year_part(payload.year)
-    type_line = (
-        TelegramMessage.render_html(t"类型: <code>{payload.item_type}</code>")
-        if payload.item_type
-        else ""
-    )
-    item_id_line = (
-        TelegramMessage.render_html(t"媒体项 ID: <code>{payload.item_id}</code>")
-        if payload.item_id
-        else ""
-    )
-    html_text = TelegramMessage.render_html(
-        t"""\
-        🗑️ <b>媒体库内容已移除</b>
-
-        {series_line:raw}
-        标题: <b>{payload.name}</b>{year_part}
-        {type_line:raw}
-        {item_id_line:raw}
-
-        来源: <code>{payload.server_name}</code>
-
-        #媒体库 #删除""",
-        collapse_blank_lines=True,
+    meta_parts: list[str] = []
+    if payload.item_type:
+        meta_parts.append(
+            TelegramMessage.render_html(
+                t"🏷️ <b>类型</b>: <code>{payload.item_type}</code>"
+            )
+        )
+    if payload.item_id:
+        meta_parts.append(
+            TelegramMessage.render_html(t"🆔 <code>{payload.item_id}</code>")
+        )
+    meta_line = " · ".join(meta_parts)
+    html_text = _join_card_sections(
+        "🗑️ <b>媒体库内容已移除</b>",
+        [
+            series_line,
+            TelegramMessage.render_html(
+                t"🎬 <b>标题</b>: <b>{ep_code}{payload.name}</b>{year_part}"
+            ),
+            meta_line,
+        ],
+        TelegramMessage.render_html(
+            t"🖥️ <code>{payload.server_name}</code> · #媒体库 #删除"
+        ),
     )
     return _make_rendered(
         NotificationEvent.MEDIA_LIBRARY_DELETED,
@@ -4128,25 +5218,57 @@ def _render_ops_card(
 def _render_arr_manual_interaction(
     payload: ArrManualInteractionPayload,
 ) -> RenderedNotification:
-    """渲染 ARR_MANUAL_INTERACTION 告警。"""
-    msg_block = _format_bullet_preview(payload.messages, label="状态明细")
-    return _render_ops_card(
+    """按 Notifiarr 紧凑运维卡片风格渲染 ARR_MANUAL_INTERACTION 告警。"""
+    app_label = payload.app_type.upper()
+    media_line = (
+        TelegramMessage.render_html(t"🎬 <b>媒体</b>: <b>{payload.media_title}</b>")
+        if payload.media_title
+        else ""
+    )
+    meta_parts: list[str] = []
+    if payload.download_client:
+        meta_parts.append(
+            TelegramMessage.render_html(
+                t"⚙️ <b>下载器</b>: <code>{payload.download_client}</code>"
+            )
+        )
+    if payload.download_status:
+        meta_parts.append(
+            TelegramMessage.render_html(
+                t"📌 <b>状态</b>: <code>{payload.download_status}</code>"
+            )
+        )
+    meta_line = " · ".join(meta_parts)
+    task_block = _format_expandable_quote(
+        payload.download_title, limit=180, prefix="📦 任务: "
+    )
+    msg_items = [
+        TelegramMessage.render_html(t"• {_truncate_text(m, 160)}")
+        for m in list(payload.messages)[:5]
+        if str(m).strip()
+    ]
+    if len(payload.messages) > 5:
+        msg_items.append(
+            TelegramMessage.render_html(t"… 其余 {len(payload.messages) - 5} 条已省略")
+        )
+    detail_block = (
+        f"<blockquote expandable>{'\n'.join(msg_items)}</blockquote>"
+        if msg_items
+        else ""
+    )
+    html_text = _join_card_sections(
+        TelegramMessage.render_html(t"🛠️ <b>{app_label} 需要人工干预</b>"),
+        [media_line, meta_line, task_block, detail_block],
+        TelegramMessage.render_html(
+            t"🖥️ <code>{payload.server_name}</code> · #运维告警 #Arr"
+        ),
+    )
+    return _make_rendered(
         NotificationEvent.ARR_MANUAL_INTERACTION,
-        emoji="🛠️",
-        header="Arr 需要人工干预",
         title=f"Arr 人工干预：{payload.server_name}",
-        fields=[
-            ("来源", payload.server_name),
-            ("组件", payload.app_type.upper()),
-            ("关联媒体", payload.media_title),
-            ("任务标题", _truncate_text(payload.download_title, 140)),
-            ("下载器", payload.download_client),
-            ("状态", payload.download_status),
-        ],
-        blocks=[msg_block],
-        hashtag="#运维告警 #Arr",
-        dedupe_hint=f"arr_manual:{payload.server_name}:{payload.download_title or payload.media_title}",
+        telegram_html=html_text,
         action_url=payload.action_url,
+        dedupe_hint=f"arr_manual:{payload.server_name}:{payload.download_title or payload.media_title}",
     )
 
 
@@ -4157,43 +5279,59 @@ def _render_arr_health_card(
     emoji: str,
     header: str,
 ) -> RenderedNotification:
-    """共享渲染 Arr 健康检查异常或恢复通知。"""
+    """按 Notifiarr 紧凑运维卡片风格共享渲染 Arr 健康检查异常或恢复通知。"""
+    app_label = payload.app_type.upper()
+    lvl_key = (payload.level or "").strip().lower()
+    lvl_emoji, lvl_cn = _ARR_HEALTH_LEVEL_META.get(
+        lvl_key, ("⚪", payload.level or "未知")
+    )
+    lvl_display = f"{lvl_emoji} {lvl_cn} ({payload.level})" if payload.level else lvl_cn
+
+    meta_parts = [
+        TelegramMessage.render_html(t"📊 <b>级别</b>: <code>{lvl_display}</code>")
+    ]
+    if payload.check_type:
+        meta_parts.append(
+            TelegramMessage.render_html(
+                t"🔍 <b>检查项</b>: <code>{payload.check_type}</code>"
+            )
+        )
+    meta_line = " · ".join(meta_parts)
+
+    msg_block = _format_expandable_quote(payload.message, limit=360, prefix="📝 ")
     safe_wiki = _safe_http_url(payload.wiki_url)
-    wiki_block = (
-        TelegramMessage.render_html(t'参考文档: <a href="{safe_wiki}">Wiki 说明</a>')
+    wiki_line = (
+        TelegramMessage.render_html(
+            t'🔗 <b>文档</b>: <a href="{safe_wiki}">Wiki 说明</a>'
+        )
         if safe_wiki
         else ""
     )
-    msg_block = (
-        TelegramMessage.render_html(t"详情: {_truncate_text(payload.message, 400)}")
-        if payload.message.strip()
-        else ""
+    html_text = _join_card_sections(
+        TelegramMessage.render_html(t"{emoji} <b>{app_label} {header}</b>"),
+        [meta_line, msg_block, wiki_line],
+        TelegramMessage.render_html(
+            t"🖥️ <code>{payload.server_name}</code> · #运维告警 #ArrHealth"
+        ),
     )
-    return _render_ops_card(
+    return _make_rendered(
         event,
-        emoji=emoji,
-        header=header,
         title=f"{header}：{payload.server_name} ({payload.check_type or payload.level})",
-        fields=[
-            ("来源", payload.server_name),
-            ("组件", payload.app_type.upper()),
-            ("级别", payload.level),
-            ("检查项", payload.check_type),
-        ],
-        blocks=[msg_block, wiki_block],
-        hashtag="#运维告警 #ArrHealth",
-        dedupe_hint=f"arr_health:{payload.server_name}:{payload.check_type}",
+        telegram_html=html_text,
         action_url=payload.action_url,
+        dedupe_hint=f"arr_health:{payload.server_name}:{payload.check_type}",
     )
 
 
 def _render_arr_health_issue(payload: ArrHealthIssuePayload) -> RenderedNotification:
     """渲染 ARR_HEALTH_ISSUE 告警。"""
+    lvl_key = (payload.level or "").strip().lower()
+    emoji = "🚨" if lvl_key == "error" else "🩺"
     return _render_arr_health_card(
         NotificationEvent.ARR_HEALTH_ISSUE,
         payload=payload,
-        emoji="🩺",
-        header="Arr 健康检查告警",
+        emoji=emoji,
+        header="健康检查告警",
     )
 
 
@@ -4205,138 +5343,207 @@ def _render_arr_health_restored(
         NotificationEvent.ARR_HEALTH_RESTORED,
         payload=payload,
         emoji="💚",
-        header="Arr 健康检查已恢复",
+        header="健康检查已恢复",
     )
 
 
 def _render_arr_test(payload: ArrTestPayload) -> RenderedNotification:
-    """渲染 ARR_TEST Webhook 测试事件。"""
-    msg_block = (
-        TelegramMessage.render_html(t"说明: {_truncate_text(payload.message, 200)}")
-        if payload.message.strip()
+    """按 Notifiarr 紧凑运维卡片风格渲染 ARR_TEST Webhook 测试事件。"""
+    app_label = payload.app_type.upper()
+    inst_line = (
+        TelegramMessage.render_html(
+            t"🏷️ <b>实例</b>: <code>{payload.instance_name}</code>"
+        )
+        if payload.instance_name
         else ""
     )
-    return _render_ops_card(
+    msg_block = _format_expandable_quote(payload.message, limit=200, prefix="📝 ")
+    html_text = _join_card_sections(
+        TelegramMessage.render_html(t"🧪 <b>{app_label} Webhook 测试通知</b>"),
+        [inst_line, msg_block],
+        TelegramMessage.render_html(
+            t"🖥️ <code>{payload.server_name}</code> · #运维测试 #Arr"
+        ),
+    )
+    return _make_rendered(
         NotificationEvent.ARR_TEST,
-        emoji="🧪",
-        header="Arr Webhook 测试通知",
         title=f"Arr 测试：{payload.server_name}",
-        fields=[
-            ("来源", payload.server_name),
-            ("组件", payload.app_type.upper()),
-            ("实例名", payload.instance_name),
-        ],
-        blocks=[msg_block],
-        hashtag="#运维测试 #Arr",
-        dedupe_hint=f"arr_test:{payload.server_name}",
+        telegram_html=html_text,
         action_url=payload.action_url,
+        dedupe_hint=f"arr_test:{payload.server_name}",
     )
 
 
 def _render_media_auth_risk(payload: MediaAuthRiskPayload) -> RenderedNotification:
-    """渲染 MEDIA_AUTH_RISK 登录认证风险告警。"""
-    return _render_ops_card(
-        NotificationEvent.MEDIA_AUTH_RISK,
-        emoji="🔐",
-        header="媒体服登录异常风控告警",
-        title=f"认证风控告警：{payload.server_name}",
-        fields=[
-            ("服务器", payload.server_name),
-            ("尝试账号", payload.username or "未知"),
-            (
-                "失败次数",
-                f"{max(1, payload.failure_count)} 次 / {max(1, payload.window_minutes)} 分钟",
+    """按 Notifiarr 紧凑运维卡片风格渲染 MEDIA_AUTH_RISK 登录认证风险告警。"""
+    user_display = payload.username or "未知"
+    fail_str = (
+        f"{max(1, payload.failure_count)} 次 / {max(1, payload.window_minutes)} 分钟"
+    )
+    net_parts: list[str] = []
+    if payload.remote_ip:
+        net_parts.append(
+            TelegramMessage.render_html(
+                t"🌐 <b>IP</b>: <code>{payload.remote_ip}</code>"
+            )
+        )
+    if payload.client_name:
+        net_parts.append(
+            TelegramMessage.render_html(
+                t"📱 <b>客户端</b>: <code>{payload.client_name}</code>"
+            )
+        )
+    if payload.device_name:
+        net_parts.append(
+            TelegramMessage.render_html(
+                t"💻 <b>设备</b>: <code>{payload.device_name}</code>"
+            )
+        )
+    net_line = " · ".join(net_parts)
+    html_text = _join_card_sections(
+        "🔐 <b>媒体服登录异常风控告警</b>",
+        [
+            TelegramMessage.render_html(
+                t"👤 <b>尝试账号</b>: <code>{user_display}</code> · ⚠️ <code>{fail_str}</code>"
             ),
-            ("来源 IP", payload.remote_ip),
-            ("客户端", payload.client_name),
-            ("设备", payload.device_name),
+            net_line,
         ],
-        hashtag="#运维告警 #安全风控",
-        dedupe_hint=f"media_auth_risk:{payload.server_name}:{payload.remote_ip or payload.username}",
+        TelegramMessage.render_html(
+            t"🖥️ <code>{payload.server_name}</code> · #运维告警 #安全风控"
+        ),
+    )
+    return _make_rendered(
+        NotificationEvent.MEDIA_AUTH_RISK,
+        title=f"认证风控告警：{payload.server_name}",
+        telegram_html=html_text,
         action_url=payload.action_url,
+        dedupe_hint=f"media_auth_risk:{payload.server_name}:{payload.remote_ip or payload.username}",
     )
 
 
 def _render_media_user_locked_out(
     payload: MediaUserLockedOutPayload,
 ) -> RenderedNotification:
-    """渲染 MEDIA_USER_LOCKED_OUT 媒体服用户锁定告警。"""
-    return _render_ops_card(
+    """按 Notifiarr 紧凑运维卡片风格渲染 MEDIA_USER_LOCKED_OUT 媒体服用户锁定告警。"""
+    id_part = (
+        TelegramMessage.render_html(t" · 🆔 <code>{payload.media_user_id}</code>")
+        if payload.media_user_id
+        else ""
+    )
+    html_text = TelegramMessage.render_html(
+        t"""\
+        🔒 <b>媒体账号已被服务器锁定</b>
+
+        👤 <b>媒体账号</b>: <code>{payload.media_user_name}</code>{id_part:raw}
+
+        🖥️ <code>{payload.server_name}</code> · #运维告警 #账号锁定""",
+        collapse_blank_lines=True,
+    )
+    return _make_rendered(
         NotificationEvent.MEDIA_USER_LOCKED_OUT,
-        emoji="🔒",
-        header="媒体账号已被服务器锁定",
         title=f"账号锁定告警：{payload.server_name} / {payload.media_user_name}",
-        fields=[
-            ("服务器", payload.server_name),
-            ("媒体账号", payload.media_user_name),
-            ("外部 ID", payload.media_user_id),
-        ],
-        hashtag="#运维告警 #账号锁定",
-        dedupe_hint=f"media_lockout:{payload.server_name}:{payload.media_user_name}",
+        telegram_html=html_text,
         action_url=payload.action_url,
+        dedupe_hint=f"media_lockout:{payload.server_name}:{payload.media_user_name}",
     )
 
 
 def _render_media_task_failed(payload: MediaTaskFailedPayload) -> RenderedNotification:
-    """渲染 MEDIA_TASK_FAILED 媒体服计划任务失败告警。"""
-    return _render_ops_card(
-        NotificationEvent.MEDIA_TASK_FAILED,
-        emoji="⚠️",
-        header="媒体服计划任务执行失败",
-        title=f"任务失败：{payload.server_name} / {payload.task_name}",
-        fields=[
-            ("服务器", payload.server_name),
-            ("任务名称", payload.task_name),
-            ("状态", payload.task_state),
+    """按 Notifiarr 紧凑运维卡片风格渲染 MEDIA_TASK_FAILED 媒体服计划任务失败告警。"""
+    state_part = (
+        TelegramMessage.render_html(t" · 📊 <code>{payload.task_state}</code>")
+        if payload.task_state
+        else ""
+    )
+    err_block = _format_expandable_quote(payload.error_message, limit=360, prefix="📝 ")
+    html_text = _join_card_sections(
+        "⚠️ <b>媒体服计划任务执行失败</b>",
+        [
+            TelegramMessage.render_html(
+                t"⚙️ <b>任务</b>: <code>{payload.task_name}</code>{state_part:raw}"
+            ),
+            err_block,
         ],
-        blocks=[_render_labeled_text_block("错误详情", payload.error_message)],
-        hashtag="#运维告警 #媒体服任务",
-        dedupe_hint=f"media_task_failed:{payload.server_name}:{payload.task_name}",
+        TelegramMessage.render_html(
+            t"🖥️ <code>{payload.server_name}</code> · #运维告警 #媒体服任务"
+        ),
+    )
+    return _make_rendered(
+        NotificationEvent.MEDIA_TASK_FAILED,
+        title=f"任务失败：{payload.server_name} / {payload.task_name}",
+        telegram_html=html_text,
         action_url=payload.action_url,
+        dedupe_hint=f"media_task_failed:{payload.server_name}:{payload.task_name}",
     )
 
 
 def _render_media_subtitle_failed(
     payload: MediaSubtitleFailedPayload,
 ) -> RenderedNotification:
-    """渲染 MEDIA_SUBTITLE_FAILED 字幕下载失败告警。"""
-    return _render_ops_card(
+    """按 Notifiarr 紧凑运维卡片风格渲染 MEDIA_SUBTITLE_FAILED 字幕下载失败告警。"""
+    series_line = (
+        TelegramMessage.render_html(t"📺 <b>剧集</b>: <b>{payload.series_name}</b>")
+        if payload.series_name
+        else ""
+    )
+    meta_parts: list[str] = []
+    if payload.item_type:
+        meta_parts.append(
+            TelegramMessage.render_html(
+                t"🏷️ <b>类型</b>: <code>{payload.item_type}</code>"
+            )
+        )
+    if payload.language:
+        meta_parts.append(
+            TelegramMessage.render_html(
+                t"🌐 <b>语言</b>: <code>{payload.language}</code>"
+            )
+        )
+    meta_line = " · ".join(meta_parts)
+    err_block = _format_expandable_quote(payload.error_message, limit=320, prefix="📝 ")
+    html_text = _join_card_sections(
+        "💬 <b>媒体字幕自动下载失败</b>",
+        [
+            series_line,
+            TelegramMessage.render_html(t"🎬 <b>媒体</b>: <b>{payload.item_name}</b>"),
+            meta_line,
+            err_block,
+        ],
+        TelegramMessage.render_html(
+            t"🖥️ <code>{payload.server_name}</code> · #运维告警 #字幕"
+        ),
+    )
+    return _make_rendered(
         NotificationEvent.MEDIA_SUBTITLE_FAILED,
-        emoji="💬",
-        header="媒体字幕自动下载失败",
         title=f"字幕下载失败：{payload.item_name}",
-        fields=[
-            ("服务器", payload.server_name),
-            ("剧集", payload.series_name),
-            ("媒体项", payload.item_name),
-            ("类型", payload.item_type),
-            ("语言", payload.language),
-        ],
-        blocks=[
-            _render_labeled_text_block("失败原因", payload.error_message, limit=320)
-        ],
-        hashtag="#运维告警 #字幕",
-        dedupe_hint=f"media_sub_failed:{payload.server_name}:{payload.item_name}",
+        telegram_html=html_text,
         action_url=payload.action_url,
+        dedupe_hint=f"media_sub_failed:{payload.server_name}:{payload.item_name}",
     )
 
 
 def _render_media_system_test(payload: MediaSystemTestPayload) -> RenderedNotification:
-    """渲染 MEDIA_SYSTEM_TEST 媒体服 Webhook 测试通知。"""
-    return _render_ops_card(
+    """按 Notifiarr 紧凑运维卡片风格渲染 MEDIA_SYSTEM_TEST 媒体服 Webhook 测试通知。"""
+    type_label = payload.server_type.capitalize() if payload.server_type else "媒体服"
+    title_line = (
+        TelegramMessage.render_html(t"📌 <b>标题</b>: <code>{payload.title}</code>")
+        if payload.title
+        else ""
+    )
+    desc_block = _format_expandable_quote(payload.description, limit=300, prefix="📝 ")
+    html_text = _join_card_sections(
+        TelegramMessage.render_html(t"🧪 <b>{type_label} Webhook 测试通知</b>"),
+        [title_line, desc_block],
+        TelegramMessage.render_html(
+            t"🖥️ <code>{payload.server_name}</code> · #运维测试 #媒体服"
+        ),
+    )
+    return _make_rendered(
         NotificationEvent.MEDIA_SYSTEM_TEST,
-        emoji="🧪",
-        header="媒体服 Webhook 测试通知",
         title=f"媒体服测试：{payload.server_name}",
-        fields=[
-            ("服务器", payload.server_name),
-            ("类型", payload.server_type),
-            ("标题", payload.title),
-        ],
-        blocks=[_render_labeled_text_block("内容", payload.description, limit=300)],
-        hashtag="#运维测试 #媒体服",
-        dedupe_hint=f"media_test:{payload.server_name}",
+        telegram_html=html_text,
         action_url=payload.action_url,
+        dedupe_hint=f"media_test:{payload.server_name}",
     )
 
 

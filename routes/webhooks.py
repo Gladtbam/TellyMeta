@@ -99,6 +99,7 @@ from services.notification_renderer import (
     MediaSubtitleFailedPayload,
     MediaSystemTestPayload,
     MediaTaskFailedPayload,
+    MediaTechSpec,
     MediaUserLockedOutPayload,
     MkvPathUnmappedPayload,
     NotificationPayload,
@@ -114,6 +115,8 @@ from services.notification_renderer import (
     SonarrGrabPayload,
     SonarrRenamePayload,
     SonarrSeriesAddPayload,
+    extract_emby_media_spec,
+    extract_jellyfin_extra_media_spec,
 )
 from services.notification_service import NotificationService
 from services.request_service import sync_request_topic_card_status
@@ -269,8 +272,12 @@ async def _safe_get_item_details(client: Any, item_id: str) -> Any:
         for attr in (
             "RunTimeTicks",
             "CommunityRating",
+            "CriticRating",
+            "OfficialRating",
             "Genres",
             "ProviderIds",
+            "MediaStreams",
+            "MediaSources",
             "Name",
             "run_time_ticks",
             "community_rating",
@@ -325,14 +332,22 @@ async def _enrich_library_new_metadata(
     initial_genres: list[str],
     initial_providers: Mapping[str, Any] | None,
     jellyfin_extra: bool,
+    initial_critic_rating: float | None = None,
+    initial_official_rating: str | None = None,
+    initial_media_spec: MediaTechSpec | None = None,
+    initial_size_bytes: int | None = None,
 ) -> dict[str, Any]:
-    """仅当目标服务器开启入库通知路由时，非致命补齐片长、评分、流派、外链与海报字节。"""
+    """仅当目标服务器开启入库通知路由时，非致命补齐片长、评分、分级、音视频规格、外链与海报字节。"""
     tmdb_id, tvdb_id, imdb_id = _extract_str_provider_ids(
         initial_providers, jellyfin_extra=jellyfin_extra
     )
     run_time_ticks = initial_run_time_ticks
     community_rating = initial_community_rating
+    critic_rating = initial_critic_rating
+    official_rating = initial_official_rating
     genres = list(initial_genres)
+    media_spec = initial_media_spec
+    size_bytes = initial_size_bytes
     image: bytes | None = None
 
     has_targets = False
@@ -345,7 +360,11 @@ async def _enrich_library_new_metadata(
         return {
             "run_time_ticks": run_time_ticks,
             "community_rating": community_rating,
+            "critic_rating": critic_rating,
+            "official_rating": official_rating,
             "genres": tuple(genres),
+            "media_spec": media_spec,
+            "size_bytes": size_bytes,
             "tmdb_id": tmdb_id,
             "tvdb_id": tvdb_id,
             "imdb_id": imdb_id,
@@ -357,8 +376,10 @@ async def _enrich_library_new_metadata(
         *,
         prefer_providers: bool = False,
         include_runtime: bool = True,
+        include_media_spec: bool = True,
     ) -> None:
-        nonlocal run_time_ticks, community_rating, genres, tmdb_id, tvdb_id, imdb_id
+        nonlocal run_time_ticks, community_rating, critic_rating, official_rating
+        nonlocal genres, media_spec, size_bytes, tmdb_id, tvdb_id, imdb_id
         if info is None:
             return
         if include_runtime and run_time_ticks is None:
@@ -369,10 +390,42 @@ async def _enrich_library_new_metadata(
             cr = getattr(info, "CommunityRating", None)
             if isinstance(cr, (int, float)) and not isinstance(cr, bool) and cr > 0:
                 community_rating = float(cr)
+        if critic_rating is None:
+            ct = getattr(info, "CriticRating", None)
+            if isinstance(ct, (int, float)) and not isinstance(ct, bool) and ct > 0:
+                critic_rating = float(ct)
+        if not official_rating:
+            off = getattr(info, "OfficialRating", None)
+            if isinstance(off, str) and off.strip():
+                official_rating = off.strip()
         if not genres:
             raw_g = getattr(info, "Genres", None)
             if isinstance(raw_g, list):
                 genres = [str(g).strip() for g in raw_g if str(g).strip()]
+        if include_media_spec and media_spec is None:
+            extracted_spec = extract_emby_media_spec(info)
+            if extracted_spec is not None:
+                media_spec = extracted_spec
+        if include_media_spec and size_bytes is None:
+            raw_size = getattr(info, "Size", None)
+            if (
+                isinstance(raw_size, int)
+                and not isinstance(raw_size, bool)
+                and raw_size > 0
+            ):
+                size_bytes = raw_size
+            else:
+                raw_sources = getattr(info, "MediaSources", None)
+                if isinstance(raw_sources, list):
+                    for src in raw_sources:
+                        src_size = getattr(src, "Size", None)
+                        if (
+                            isinstance(src_size, int)
+                            and not isinstance(src_size, bool)
+                            and src_size > 0
+                        ):
+                            size_bytes = src_size
+                            break
         prov = getattr(info, "ProviderIds", None)
         if isinstance(prov, Mapping):
             p_tmdb, p_tvdb, p_imdb = _extract_str_provider_ids(prov)
@@ -387,20 +440,26 @@ async def _enrich_library_new_metadata(
 
     lower_type = item_type.strip().lower()
     is_child_tv = lower_type in ("episode", "season")
-    # 剧集单集/季优先回查父级 Series 补齐流派、剧集评分与剧集级 TMDB/TVDB/IMDb 链接（片长保留由单集自身提供）
+    # 剧集单集/季优先回查父级 Series 补齐流派、剧集评分、分级与剧集级外链（片长与音视频规格保留由单集自身提供）
     if is_child_tv and series_id:
         series_info = await _safe_get_item_details(client, str(series_id))
-        _merge_info(series_info, prefer_providers=True, include_runtime=False)
+        _merge_info(
+            series_info,
+            prefer_providers=True,
+            include_runtime=False,
+            include_media_spec=False,
+        )
 
     need_item_info = (
         run_time_ticks is None
         or community_rating is None
         or not genres
+        or media_spec is None
         or (tmdb_id is None and tvdb_id is None and imdb_id is None)
     )
     if need_item_info and item_id:
         item_info = await _safe_get_item_details(client, str(item_id))
-        _merge_info(item_info, prefer_providers=False)
+        _merge_info(item_info, prefer_providers=False, include_media_spec=True)
 
     image = await _safe_get_item_image(
         client,
@@ -410,7 +469,11 @@ async def _enrich_library_new_metadata(
     return {
         "run_time_ticks": run_time_ticks,
         "community_rating": community_rating,
+        "critic_rating": critic_rating,
+        "official_rating": official_rating,
         "genres": tuple(genres),
+        "media_spec": media_spec,
+        "size_bytes": size_bytes,
         "tmdb_id": tmdb_id,
         "tvdb_id": tvdb_id,
         "imdb_id": imdb_id,
@@ -1259,7 +1322,11 @@ async def emby_webhook(
             series_id=payload.item.series_id,
             initial_run_time_ticks=payload.item.run_time_ticks,
             initial_community_rating=payload.item.community_rating,
+            initial_critic_rating=payload.item.critic_rating,
+            initial_official_rating=payload.item.official_rating,
             initial_genres=list(payload.item.genres),
+            initial_media_spec=extract_emby_media_spec(payload.item),
+            initial_size_bytes=payload.item.size,
             initial_providers=payload.item.provider_ids,
             jellyfin_extra=False,
         )
@@ -1270,10 +1337,17 @@ async def emby_webhook(
                 item=payload.item,
                 run_time_ticks=enriched["run_time_ticks"],
                 community_rating=enriched["community_rating"],
+                critic_rating=enriched["critic_rating"],
+                official_rating=enriched["official_rating"],
                 genres=enriched["genres"],
+                media_spec=enriched["media_spec"],
+                size_bytes=enriched["size_bytes"],
                 tmdb_id=enriched["tmdb_id"] or payload.item.tmdb_id,
                 tvdb_id=enriched["tvdb_id"],
                 imdb_id=enriched["imdb_id"],
+                server_url=server_instance.url,
+                item_id=payload.item.id,
+                media_server_id=payload.item.server_id,
                 image=enriched["image"],
             ),
             server_id=server_instance.id,
@@ -1306,6 +1380,8 @@ async def emby_webhook(
                 year=payload.item.production_year,
                 item_type=payload.item.type,
                 item_id=payload.item.id,
+                season_number=payload.item.parent_index_number,
+                episode_number=payload.item.index_number,
             ),
             server_id=server_instance.id,
             session=session,
@@ -1431,6 +1507,7 @@ async def jellyfin(
             initial_run_time_ticks=payload.run_time_ticks,
             initial_community_rating=None,
             initial_genres=initial_jf_genres,
+            initial_media_spec=extract_jellyfin_extra_media_spec(payload.model_extra),
             initial_providers=payload.model_extra,
             jellyfin_extra=True,
         )
@@ -1441,10 +1518,17 @@ async def jellyfin(
                 item=payload,
                 run_time_ticks=enriched["run_time_ticks"],
                 community_rating=enriched["community_rating"],
+                critic_rating=enriched["critic_rating"],
+                official_rating=enriched["official_rating"],
                 genres=enriched["genres"],
+                media_spec=enriched["media_spec"],
+                size_bytes=enriched["size_bytes"],
                 tmdb_id=enriched["tmdb_id"],
                 tvdb_id=enriched["tvdb_id"],
                 imdb_id=enriched["imdb_id"],
+                server_url=server_instance.url or payload.server_url,
+                item_id=payload.item_id,
+                media_server_id=payload.server_id,
                 image=enriched["image"],
             ),
             server_id=server_instance.id,
@@ -1479,6 +1563,8 @@ async def jellyfin(
                 year=payload.year,
                 item_type=payload.item_type,
                 item_id=payload.item_id,
+                season_number=payload.season_number,
+                episode_number=payload.episode_number,
             ),
             server_id=server_instance.id,
             session=session,
