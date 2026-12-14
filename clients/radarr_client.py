@@ -133,9 +133,10 @@ class RadarrClient(AuthenticatedClient):
             searchForMovie=True,
             addMethod=AddMovieMethod.manual,
         )
+
         return await self.post(
             url,
-            json=movie_resource.model_dump(exclude_unset=True),
+            json=movie_resource.model_dump(exclude_unset=True, mode="json"),
             response_model=MovieResource,
         )
 

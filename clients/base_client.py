@@ -244,8 +244,13 @@ class BaseClient:
                     or "just a moment" in e.response.text.lower()
                 )
                 if not is_cf_block:
+                    # 折叠多行错误响应体中的空白字符，避免日志检索时仅截获首行 "{"
+                    response_preview = " ".join(e.response.text.split())[:500]
                     logger.error(
-                        "HTTP 错误：{} -{}", e.response.status_code, e.response.text
+                        "HTTP 错误（{}）：{} - {}",
+                        operation,
+                        e.response.status_code,
+                        response_preview,
                     )
                 await self._notify_http_exception(
                     operation,
@@ -255,11 +260,11 @@ class BaseClient:
                 )
                 raise
             except httpx2.RequestError as e:
-                logger.error("请求错误：{}", e)
+                logger.error("请求错误（{}）：{}", operation, e)
                 await self._notify_http_exception(operation, e)
                 raise
             except Exception as e:  # pylint: disable=broad-exception-caught
-                logger.error("未知错误：{}", e)
+                logger.error("未知错误（{}）：{}", operation, e)
                 raise
 
         return None

@@ -150,9 +150,10 @@ class SonarrClient(AuthenticatedClient):
         )
         series_resource.monitored = True
         series_resource.seasonFolder = True
+
         return await self.post(
             url,
-            json=series_resource.model_dump(exclude_unset=True),
+            json=series_resource.model_dump(exclude_unset=True, mode="json"),
             response_model=SeriesResource,
         )
 

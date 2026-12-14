@@ -1098,7 +1098,11 @@ class RequestService:
                 results.append(item)
                 if len(results) >= 20:  # Limit for API
                     break
-        except (HTTPError, ValueError, KeyError, TypeError) as e:
+        except HTTPError as e:
+            logger.error("API Search failed: {}", e)
+            # 向上抛给接口层映射为 502/503 错误提示，避免前端误显示“未找到相关结果”
+            raise
+        except (ValueError, KeyError, TypeError) as e:
             logger.error("API Search failed: {}", e)
             return []
 

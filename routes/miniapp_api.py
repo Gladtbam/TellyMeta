@@ -6,6 +6,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import httpx2
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1265,7 +1266,21 @@ async def search_media(
     await _require_requestable_server(request, session, server_id)
 
     service = RequestService(request.app, session)
-    return await service.search_media_items(server_id, library, query)
+    try:
+        return await service.search_media_items(server_id, library, query)
+    except httpx2.HTTPStatusError as exc:
+        status_code = 503 if exc.response.status_code == 503 else 502
+        raise ApiError(
+            status_code,
+            "REQUEST_SEARCH_UPSTREAM_ERROR",
+            f"搜索服务暂时不可用（上游返回 HTTP {exc.response.status_code}），请稍后重试",
+        ) from exc
+    except httpx2.HTTPError as exc:
+        raise ApiError(
+            503,
+            "REQUEST_SEARCH_UPSTREAM_ERROR",
+            "搜索服务连接异常，请稍后重试",
+        ) from exc
 
 
 @router.post("/tools/{server_id}/request/submit", response_model=ToggleResponse)

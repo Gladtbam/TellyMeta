@@ -100,7 +100,7 @@ class QbittorrentClient(AuthenticatedClient):
 
     async def app_set_preferences(self, preferences: Preference) -> None:
         """设置 qBittorrent 的首选项"""
-        payload = preferences.model_dump(exclude_unset=True)
+        payload = preferences.model_dump(exclude_unset=True, mode="json")
         if not payload:
             raise ValueError("无设置首选项设置")
         data = {"json": json.dumps(payload)}
