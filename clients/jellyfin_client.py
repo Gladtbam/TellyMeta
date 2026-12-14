@@ -196,6 +196,40 @@ class JellyfinClient(
         return response.Items[0]
 
     @override
+    async def get_item_image(
+        self, item_id: str, image_type: str = "Primary"
+    ) -> bytes | None:
+        """获取 Jellyfin 媒体项的海报或封面图片字节流（404 或异常时静默返回 None）。
+
+        Args:
+            item_id: Jellyfin 媒体项 ID。
+            image_type: 图像类型，默认 ``"Primary"``。
+
+        Returns:
+            图片字节内容；获取失败或无图时返回 ``None``。
+        """
+        if not item_id or self._client is None:
+            return None
+        headers = await self._apply_auth()
+        headers["accept"] = "image/*"
+        headers.pop("Content-Type", None)
+        try:
+            response = await self._client.get(
+                f"/Items/{item_id}/Images/{image_type}",
+                params={"maxWidth": 1000, "quality": 90},
+                headers=headers,
+            )
+            if response.status_code != 200 or not response.content:
+                return None
+            content_type = (response.headers.get("content-type") or "").lower()
+            if content_type and not content_type.startswith("image/"):
+                return None
+            return response.content
+        except (httpx2.HTTPError, OSError) as exc:
+            logger.debug("获取 Jellyfin 媒体项 {} 图片失败: {}", item_id, exc)
+            return None
+
+    @override
     async def post_item_info(self, item_id: str, item_info: BaseItem) -> None:
         """更新媒体项信息。
         Args:

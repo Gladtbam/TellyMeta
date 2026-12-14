@@ -49,6 +49,61 @@ from services.user_service import Result
 settings = get_settings()
 
 
+async def resolve_request_applicant_name(
+    app_or_client: Any,
+    session: AsyncSession | None,
+    user_id: int,
+    media_server_id: int | None = None,
+) -> str:
+    """解析求片申请人展示名：优先 Telegram username，其次该服媒体用户名，再回退昵称与用户 ID。
+
+    Args:
+        app_or_client: FastAPI 应用实例或 Telethon 客户端包装器。
+        session: 可选异步数据库会话（用于回查本地媒体账号用户名）。
+        user_id: 申请人 Telegram 用户 ID。
+        media_server_id: 目标媒体服务器 ID（可选）。
+
+    Returns:
+        非空申请人展示名称字符串。
+    """
+    if "get_user_name" in getattr(app_or_client, "__dict__", {}) or callable(
+        getattr(type(app_or_client), "get_user_name", None)
+    ):
+        client = app_or_client
+    else:
+        state = getattr(app_or_client, "state", None)
+        client = (
+            getattr(state, "telethon_client", None)
+            if state is not None
+            else app_or_client
+        )
+    getter = getattr(client, "get_user_name", None) if client is not None else None
+    if callable(getter):
+        try:
+            res = getter(user_id, need_username=True)
+            if inspect.isawaitable(res):
+                res = await res
+            if isinstance(res, str) and res.strip():
+                return res.strip()
+        except TypeError:
+            # 兼容仅接受单位置参数的测试桩，后续回退至默认展示名解析
+            pass
+        except Exception:  # pylint: disable=broad-exception-caught
+            pass
+    if session is not None and media_server_id is not None:
+        with contextlib.suppress(Exception):
+            media_user = await MediaRepository(session).get_by_id(
+                user_id, media_server_id
+            )
+            media_name = getattr(media_user, "media_name", None)
+            if isinstance(media_name, str) and media_name.strip():
+                return media_name.strip()
+    fallback_name = await resolve_tg_display_name(app_or_client, user_id)
+    if fallback_name:
+        return fallback_name
+    return str(user_id)
+
+
 async def sync_request_topic_card_status(
     notification_service: Any,
     req: MediaRequest,
@@ -74,7 +129,7 @@ async def sync_request_topic_card_status(
         media_title: 展示用的媒体标题。
         economy: ADR-0004 有效经济开关快照。
         session: 可选异步数据库会话。
-        user_name: 可选申请人展示名。
+        user_name: 可选申请人展示名（未传时自动按 username -> 媒体用户名解析）。
         approver_name: 可选审核管理员展示名。
         detail_text: 可选失败/拒绝/超时详情说明。
     """
@@ -83,6 +138,14 @@ async def sync_request_topic_card_status(
     edit_fn = getattr(notification_service, "edit_route_message", None)
     if not callable(edit_fn):
         return
+    resolved_user_name = (user_name or "").strip()
+    if not resolved_user_name:
+        resolved_user_name = await resolve_request_applicant_name(
+            getattr(notification_service, "app", None),
+            session,
+            req.user_id,
+            req.media_server_id,
+        )
     card_html = render_request_topic_card_status(
         stage=stage,
         request_id=req.id,
@@ -91,10 +154,11 @@ async def sync_request_topic_card_status(
         media_title=media_title,
         media_type=req.media_type,
         media_id=req.media_id,
+        library_name=req.library_name,
         reserved_cost=req.reserved_cost,
         approver_name=approver_name,
         detail_text=detail_text,
-        user_name=user_name,
+        user_name=resolved_user_name,
         economy=economy,
     )
     with contextlib.suppress(errors.RPCError, ValueError, TypeError, OSError):
@@ -326,11 +390,11 @@ class RequestService:
 
         title, overview, poster = await self._get_media_content(selected_media, client)
         media_server_name = getattr(media_server, "name", "未知")
-        raw_user_name = await self.client.get_user_name(user_id)
-        user_name = (
-            raw_user_name
-            if isinstance(raw_user_name, str) and raw_user_name
-            else str(user_id)
+        user_name = await resolve_request_applicant_name(
+            self.client,
+            self.request_repo.session,
+            user_id,
+            media_server_id,
         )
         economy = EffectiveEconomyContext.from_cache(media_server)
 
@@ -379,6 +443,7 @@ class RequestService:
             user_id=user_id,
             user_name=user_name,
             media_title=title,
+            library_name=library_name,
             media_year=media_year_raw if media_year_raw else None,
             media_type=prefix.upper(),
             media_id=media_id,
@@ -522,9 +587,16 @@ class RequestService:
         server_name = server.name if server else f"#{media_server_id}"
         return server_name, EffectiveEconomyContext.from_cache(server)
 
-    async def _safe_get_user_name(self, user_id: int) -> str | None:
-        """非致命读取申请人展示名称，供编辑原审核卡片时显示。"""
-        name = await resolve_tg_display_name(self.client, user_id)
+    async def _safe_get_user_name(
+        self, user_id: int, media_server_id: int | None = None
+    ) -> str | None:
+        """非致命解析申请人 username（优先 Telegram username，其次媒体用户名），供编辑原审核卡片时显示。"""
+        name = await resolve_request_applicant_name(
+            self.client,
+            self.request_repo.session,
+            user_id,
+            media_server_id,
+        )
         return name or None
 
     async def _sync_topic_card_status(
@@ -542,7 +614,7 @@ class RequestService:
         """若请求记录存在 topic_message_id，非致命更新群内原审核卡片文本并移除过期内联按钮。"""
         if not req.topic_message_id:
             return
-        user_name = await self._safe_get_user_name(req.user_id)
+        user_name = await self._safe_get_user_name(req.user_id, req.media_server_id)
         await sync_request_topic_card_status(
             self.notification_service,
             req,
@@ -637,6 +709,7 @@ class RequestService:
                     RequestExpiredPayload(
                         server_name=server_name,
                         media_title=expired_req.title or str(expired_req.media_id),
+                        library_name=expired_req.library_name,
                         expire_days=req_days,
                         reserved_cost=expired_req.reserved_cost,
                         request_id=expired_req.id,
@@ -703,6 +776,7 @@ class RequestService:
                 RequestApprovedPayload(
                     server_name=server_name,
                     media_title=claimed.title or msg,
+                    library_name=claimed.library_name,
                     approver_name=approver_name,
                     reserved_cost=claimed.reserved_cost,
                     request_id=request_id,
@@ -763,6 +837,7 @@ class RequestService:
             RequestArrFailedPayload(
                 server_name=server_name,
                 media_title=claimed.title or str(claimed.media_id),
+                library_name=claimed.library_name,
                 fail_reason=msg,
                 approver_name=approver_name,
                 reserved_cost=claimed.reserved_cost,
@@ -832,6 +907,7 @@ class RequestService:
             RequestRejectedPayload(
                 server_name=server_name,
                 media_title=updated.title or f"#{request_id}",
+                library_name=updated.library_name,
                 reason=reason_text,
                 approver_name=approver_name,
                 reserved_cost=updated.reserved_cost,
@@ -959,6 +1035,7 @@ class RequestService:
                 RequestExpiredPayload(
                     server_name=server_name,
                     media_title=updated.title or str(updated.media_id),
+                    library_name=updated.library_name,
                     expire_days=req_days,
                     reserved_cost=updated.reserved_cost,
                     request_id=updated.id,

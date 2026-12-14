@@ -74,6 +74,20 @@ class MediaService[
         """获取媒体项信息"""
         raise NotImplementedError
 
+    async def get_item_image(
+        self, item_id: str, image_type: str = "Primary"
+    ) -> bytes | None:
+        """获取指定媒体项的海报/封面图片字节流（默认返回 None，由具体客户端按需覆写）。
+
+        Args:
+            item_id: 媒体项唯一 ID。
+            image_type: 图像类型（如 ``"Primary"``、``"Backdrop"``）。
+
+        Returns:
+            图片二进制字节内容；不存在或不支持时返回 ``None``。
+        """
+        return None
+
     @abstractmethod
     async def post_item_info(self, item_id: str, item_info: BaseItem) -> None:
         """更新媒体项信息"""

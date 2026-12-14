@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import io
 import json
 import sys
 import time
@@ -84,25 +85,71 @@ def resolve_active_app() -> Any | None:
     return app
 
 
-async def resolve_tg_display_name(app_or_client: Any, user_id: int | None) -> str:
+def _prepare_upload_file(file: Any) -> Any:
+    """将内存图片字节包装为带合法扩展名的全新 BytesIO，保证重试安全且按图片发送。"""
+    if isinstance(file, (bytes, bytearray)):
+        raw = bytes(file)
+        if not raw:
+            return None
+        buf = io.BytesIO(raw)
+        if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            buf.name = "poster.png"
+        elif raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
+            buf.name = "poster.webp"
+        else:
+            buf.name = "poster.jpg"
+        return buf
+    return file
+
+
+def _extract_telethon_client(app_or_client: Any) -> Any:
+    """从 FastAPI 应用、state 容器或客户端实例中安全提取 Telethon 客户端。"""
+    if app_or_client is None:
+        return None
+    if "get_user_name" in getattr(app_or_client, "__dict__", {}) or callable(
+        getattr(type(app_or_client), "get_user_name", None)
+    ):
+        return app_or_client
+    state = getattr(app_or_client, "state", None)
+    if state is not None:
+        return getattr(state, "telethon_client", None)
+    return app_or_client
+
+
+async def resolve_tg_display_name(
+    app_or_client: Any,
+    user_id: int | None,
+    *,
+    prefer_username: bool = False,
+) -> str:
     """安全解析 Telegram 用户展示名称（兼容 app / client / 同步或异步 mock）。
 
     Args:
         app_or_client: FastAPI 应用实例、state 替身或 Telethon 客户端包装器。
         user_id: 目标 Telegram 用户 ID；为 ``None`` 时直接返回空字符串。
+        prefer_username: 为 ``True`` 时优先查询 Telegram ``username``，不存在时回退至昵称。
 
     Returns:
         去除首尾空白的展示名；无法解析时返回空字符串。
     """
     if user_id is None:
         return ""
-    state = getattr(app_or_client, "state", None)
-    client = (
-        getattr(state, "telethon_client", None) if state is not None else app_or_client
-    )
+    client = _extract_telethon_client(app_or_client)
     getter = getattr(client, "get_user_name", None) if client is not None else None
     if not callable(getter):
         return ""
+    if prefer_username:
+        try:
+            res = getter(user_id, need_username=True)
+            if inspect.isawaitable(res):
+                res = await res
+            if isinstance(res, str) and res.strip():
+                return res.strip()
+        except TypeError:
+            # 兼容仅接收单位置参数的测试桩函数，回退至默认调用签名
+            pass
+        except Exception:  # pylint: disable=broad-exception-caught
+            return ""
     try:
         res = getter(user_id)
         if inspect.isawaitable(res):
@@ -590,7 +637,7 @@ class NotificationRuntime:
                 return await client.send_message(
                     chat_id=chat_id,
                     message=message,
-                    file=file,
+                    file=_prepare_upload_file(file),
                     buttons=buttons,
                     reply_to=reply_to,
                     parse_mode=parse_mode,

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from telethon import Button
 
+from core.config import genre_mapping
 from core.economy_policy import (
     evaluate_traffic_pack_access,
     is_traffic_auto_suspend_effective,
@@ -866,7 +867,13 @@ class EmbyLibraryNewPayload:
     overview: str | None = None
     season_number: int | None = None
     episode_number: int | None = None
+    run_time_ticks: int | None = None
+    run_time: str | None = None
+    community_rating: float | None = None
+    genres: Sequence[str] = ()
     tmdb_id: str | None = None
+    tvdb_id: str | None = None
+    imdb_id: str | None = None
     image: Any = None
     action_url: str | None = None
 
@@ -886,6 +893,13 @@ class JellyfinLibraryNewPayload:
     overview: str | None = None
     season_number: int | None = None
     episode_number: int | None = None
+    run_time_ticks: int | None = None
+    run_time: str | None = None
+    community_rating: float | None = None
+    genres: Sequence[str] = ()
+    tmdb_id: str | None = None
+    tvdb_id: str | None = None
+    imdb_id: str | None = None
     image: Any = None
     action_url: str | None = None
 
@@ -915,6 +929,7 @@ class RequestSubmitPayload:
     user_id: int
     user_name: str
     media_title: str
+    library_name: str = ""
     media_year: int | str | None = None
     media_type: str = "TMDB"
     media_id: int | str = ""
@@ -936,6 +951,7 @@ class RequestApprovedPayload:
 
     server_name: str
     media_title: str
+    library_name: str | None = None
     media_year: int | str | None = None
     approver_name: str | None = None
     reserved_cost: int = 0
@@ -952,6 +968,7 @@ class RequestRejectedPayload:
 
     server_name: str
     media_title: str
+    library_name: str | None = None
     media_year: int | str | None = None
     reason: str = ""
     approver_name: str | None = None
@@ -969,6 +986,7 @@ class RequestCompletedPayload:
 
     server_name: str
     media_title: str
+    library_name: str | None = None
     media_year: int | str | None = None
     item_type: str | None = None
     reserved_cost: int = 0
@@ -985,6 +1003,7 @@ class RequestArrFailedPayload:
 
     server_name: str
     media_title: str
+    library_name: str | None = None
     media_year: int | str | None = None
     fail_reason: str = ""
     approver_name: str | None = None
@@ -1002,6 +1021,7 @@ class RequestExpiredPayload:
 
     server_name: str
     media_title: str
+    library_name: str | None = None
     media_year: int | str | None = None
     expire_days: int = 7
     reserved_cost: int = 0
@@ -1898,10 +1918,12 @@ def _render_sonarr_series_add(
         if payload.path
         else ""
     )
-    tvdb_line = (
-        TelegramMessage.render_html(t"TVDB ID: <code>{payload.tvdb_id}</code>")
-        if payload.tvdb_id
-        else ""
+    tvdb_line = _format_media_id_line(
+        "tvdb",
+        payload.tvdb_id,
+        bold_label=False,
+        include_emoji=False,
+        label_suffix=" ID",
     )
     overview_short = _truncate_text(payload.overview, 100)
     overview_line = (
@@ -2232,10 +2254,12 @@ def _render_radarr_movie_add(payload: RadarrMovieAddPayload) -> RenderedNotifica
     overview_line = (
         TelegramMessage.render_html(t"简介: {overview_short}") if overview_short else ""
     )
-    tmdb_line = (
-        TelegramMessage.render_html(t"TMDB ID: <code>{payload.tmdb_id}</code>")
-        if payload.tmdb_id
-        else ""
+    tmdb_line = _format_media_id_line(
+        "tmdb",
+        payload.tmdb_id,
+        bold_label=False,
+        include_emoji=False,
+        label_suffix=" ID",
     )
     method_line = (
         TelegramMessage.render_html(t"添加方式: <code>{payload.add_method}</code>")
@@ -2325,6 +2349,111 @@ def _render_radarr_delete(payload: RadarrDeletePayload) -> RenderedNotification:
     )
 
 
+_IMDB_ID_RE = re.compile(r"^tt\d+$", re.IGNORECASE)
+_HMS_RUNTIME_RE = re.compile(r"^(\d+):(\d{1,2})(?::(\d{1,2}))?$")
+
+
+def _extract_provider_id_ci(
+    mapping: Mapping[str, Any] | None, *keys: str
+) -> str | None:
+    """大小写不敏感从外部标识字典中提取首个非空 ID 字符串。"""
+    if not mapping:
+        return None
+    normalized_keys = {k.strip().lower() for k in keys}
+    for raw_k, raw_v in mapping.items():
+        if str(raw_k).strip().lower() in normalized_keys and raw_v is not None:
+            text = str(raw_v).strip()
+            if text:
+                return text
+    return None
+
+
+def _normalize_genres(
+    raw_genres: Sequence[str] | str | None, *, limit: int = 5
+) -> list[str]:
+    """解析并按内置中文类型映射表转换媒体流派列表（去重且保序）。"""
+    if not raw_genres:
+        return []
+    tokens: list[str]
+    if isinstance(raw_genres, str):
+        tokens = [
+            part.strip() for part in re.split(r"[,，/|、]+", raw_genres) if part.strip()
+        ]
+    else:
+        tokens = [str(g).strip() for g in raw_genres if str(g).strip()]
+    result: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        mapped = str(genre_mapping.get(token, token)).strip()
+        if mapped and mapped not in seen:
+            seen.add(mapped)
+            result.append(mapped)
+            if len(result) >= limit:
+                break
+    return result
+
+
+def _format_runtime(
+    run_time_ticks: int | None = None,
+    run_time: str | None = None,
+) -> str:
+    """将 Emby/Jellyfin 的 RunTimeTicks（1 秒 = 1e7 ticks）或 HH:MM:SS 格式化为中文片长。"""
+    total_minutes: int | None = None
+    if (
+        isinstance(run_time_ticks, int)
+        and not isinstance(run_time_ticks, bool)
+        and run_time_ticks > 0
+    ):
+        total_minutes = max(1, round(run_time_ticks / 600_000_000))
+    elif isinstance(run_time, str) and run_time.strip():
+        cleaned = run_time.strip()
+        match = _HMS_RUNTIME_RE.match(cleaned)
+        if match:
+            hours = int(match.group(1))
+            mins = int(match.group(2))
+            secs = int(match.group(3) or 0)
+            calc_mins = hours * 60 + mins + (1 if secs >= 30 else 0)
+            if calc_mins > 0:
+                total_minutes = calc_mins
+        else:
+            return cleaned
+    if total_minutes is None or total_minutes <= 0:
+        return ""
+    hours, mins = divmod(total_minutes, 60)
+    if hours > 0 and mins > 0:
+        return f"{hours}小时{mins}分钟"
+    if hours > 0:
+        return f"{hours}小时"
+    return f"{mins}分钟"
+
+
+def _build_library_external_links(
+    item_type: str,
+    *,
+    tmdb_id: str | None = None,
+    tvdb_id: str | None = None,
+    imdb_id: str | None = None,
+) -> list[str]:
+    """按媒体类型构造 TMDB / TVDB / IMDb 外链 HTML 锚点列表（严格校验 ID 格式防注入）。"""
+    is_tv = item_type.strip().lower() in ("series", "season", "episode")
+    links: list[str] = []
+    clean_tmdb = str(tmdb_id).strip() if tmdb_id is not None else ""
+    if clean_tmdb.isdigit():
+        tmdb_kind = "tv" if is_tv else "movie"
+        tmdb_url = f"https://www.themoviedb.org/{tmdb_kind}/{clean_tmdb}"
+        links.append(TelegramMessage.render_html(t'<a href="{tmdb_url}">TMDB</a>'))
+    clean_tvdb = str(tvdb_id).strip() if tvdb_id is not None else ""
+    if clean_tvdb.isdigit():
+        tvdb_kind = "series" if is_tv else "movie"
+        tvdb_url = f"https://www.thetvdb.com/dereferrer/{tvdb_kind}/{clean_tvdb}"
+        links.append(TelegramMessage.render_html(t'<a href="{tvdb_url}">TVDB</a>'))
+    clean_imdb = str(imdb_id).strip() if imdb_id is not None else ""
+    if _IMDB_ID_RE.match(clean_imdb):
+        imdb_url = f"https://www.imdb.com/title/{clean_imdb}/"
+        links.append(TelegramMessage.render_html(t'<a href="{imdb_url}">IMDb</a>'))
+    return links
+
+
 def _render_library_new_card(
     event: NotificationEvent,
     *,
@@ -2336,12 +2465,19 @@ def _render_library_new_card(
     overview: str | None,
     season_number: int | None = None,
     episode_number: int | None = None,
+    run_time_ticks: int | None = None,
+    run_time: str | None = None,
+    community_rating: float | None = None,
+    genres: Sequence[str] | str | None = None,
+    tmdb_id: str | None = None,
+    tvdb_id: str | None = None,
+    imdb_id: str | None = None,
     image: Any = None,
     action_url: str | None = None,
 ) -> RenderedNotification:
-    """共享渲染 Emby / Jellyfin 媒体库新入库卡片。"""
+    """共享渲染 Emby / Jellyfin 媒体库新入库卡片（含海报、片长、评分+链接与中文类型）。"""
     series_line = (
-        TelegramMessage.render_html(t"剧集: <b>{series_name}</b>")
+        TelegramMessage.render_html(t"📺 <b>剧集</b>: <b>{series_name}</b>")
         if series_name
         else ""
     )
@@ -2353,16 +2489,65 @@ def _render_library_new_card(
     year_part = _format_year_part(year)
     display_name = name or series_name or "未命名媒体"
     title_line = TelegramMessage.render_html(
-        t"标题: <b>{ep_code}{display_name}</b>{year_part}"
+        t"🎬 <b>标题</b>: <b>{ep_code}{display_name}</b>{year_part}"
     )
-    type_line = (
-        TelegramMessage.render_html(t"类型: <code>{item_type}</code>")
-        if item_type
+
+    normalized_genres = _normalize_genres(genres)
+    genres_text = " / ".join(normalized_genres)
+    if item_type and genres_text:
+        type_line = TelegramMessage.render_html(
+            t"🏷️ <b>类型</b>: <code>{item_type}</code> · {genres_text}"
+        )
+    elif item_type:
+        type_line = TelegramMessage.render_html(
+            t"🏷️ <b>类型</b>: <code>{item_type}</code>"
+        )
+    elif genres_text:
+        type_line = TelegramMessage.render_html(t"🏷️ <b>类型</b>: {genres_text}")
+    else:
+        type_line = ""
+
+    runtime_text = _format_runtime(run_time_ticks, run_time)
+    runtime_line = (
+        TelegramMessage.render_html(t"⏱️ <b>片长</b>: <code>{runtime_text}</code>")
+        if runtime_text
         else ""
     )
+
+    rating_str = (
+        f"{float(community_rating):.1f}"
+        if isinstance(community_rating, (int, float))
+        and not isinstance(community_rating, bool)
+        and float(community_rating) > 0
+        else ""
+    )
+    external_links = _build_library_external_links(
+        item_type,
+        tmdb_id=tmdb_id,
+        tvdb_id=tvdb_id,
+        imdb_id=imdb_id,
+    )
+    links_html = " · ".join(external_links)
+    if rating_str and links_html:
+        rating_link_line = TelegramMessage.render_html(
+            t"⭐ <b>评分</b>: <code>{rating_str}</code>  🔗 {links_html:raw}"
+        )
+    elif rating_str:
+        rating_link_line = TelegramMessage.render_html(
+            t"⭐ <b>评分</b>: <code>{rating_str}</code>"
+        )
+    elif links_html:
+        rating_link_line = TelegramMessage.render_html(
+            t"🔗 <b>链接</b>: {links_html:raw}"
+        )
+    else:
+        rating_link_line = ""
+
     overview_short = _truncate_text(overview, 120)
     overview_block = (
-        TelegramMessage.render_html(t"简介: {overview_short}") if overview_short else ""
+        TelegramMessage.render_html(t"📝 <b>简介</b>: {overview_short}")
+        if overview_short
+        else ""
     )
     html_text = TelegramMessage.render_html(
         t"""\
@@ -2371,9 +2556,11 @@ def _render_library_new_card(
         {series_line:raw}
         {title_line:raw}
         {type_line:raw}
+        {runtime_line:raw}
+        {rating_link_line:raw}
         {overview_block:raw}
 
-        来源: <code>{server_name}</code>
+        🖥️ <b>来源</b>: <code>{server_name}</code>
 
         #入库""",
         collapse_blank_lines=True,
@@ -2402,6 +2589,12 @@ def _render_emby_library_new(payload: EmbyLibraryNewPayload) -> RenderedNotifica
     overview = payload.overview
     season_num = payload.season_number
     episode_num = payload.episode_number
+    run_time_ticks = payload.run_time_ticks
+    community_rating = payload.community_rating
+    genres: Sequence[str] = payload.genres
+    tmdb_id = payload.tmdb_id
+    tvdb_id = payload.tvdb_id
+    imdb_id = payload.imdb_id
 
     if isinstance(item, EmbyWebhookBaseItemDto):
         name = name or item.name
@@ -2411,6 +2604,16 @@ def _render_emby_library_new(payload: EmbyLibraryNewPayload) -> RenderedNotifica
         overview = overview if overview is not None else item.overview
         season_num = season_num if season_num is not None else item.parent_index_number
         episode_num = episode_num if episode_num is not None else item.index_number
+        run_time_ticks = (
+            run_time_ticks if run_time_ticks is not None else item.run_time_ticks
+        )
+        community_rating = (
+            community_rating if community_rating is not None else item.community_rating
+        )
+        genres = genres or item.genres
+        tmdb_id = tmdb_id or _extract_provider_id_ci(item.provider_ids, "tmdb")
+        tvdb_id = tvdb_id or _extract_provider_id_ci(item.provider_ids, "tvdb")
+        imdb_id = imdb_id or _extract_provider_id_ci(item.provider_ids, "imdb")
     elif isinstance(item, EmbyApiBaseItemDto):
         name = name or (item.Name or "")
         series_name = series_name or item.SeriesName
@@ -2419,6 +2622,16 @@ def _render_emby_library_new(payload: EmbyLibraryNewPayload) -> RenderedNotifica
         overview = overview if overview is not None else item.Overview
         season_num = season_num if season_num is not None else item.ParentIndexNumber
         episode_num = episode_num if episode_num is not None else item.IndexNumber
+        run_time_ticks = (
+            run_time_ticks if run_time_ticks is not None else item.RunTimeTicks
+        )
+        community_rating = (
+            community_rating if community_rating is not None else item.CommunityRating
+        )
+        genres = genres or (item.Genres or ())
+        tmdb_id = tmdb_id or _extract_provider_id_ci(item.ProviderIds, "tmdb")
+        tvdb_id = tvdb_id or _extract_provider_id_ci(item.ProviderIds, "tvdb")
+        imdb_id = imdb_id or _extract_provider_id_ci(item.ProviderIds, "imdb")
 
     return _render_library_new_card(
         NotificationEvent.EMBY_LIBRARY_NEW,
@@ -2430,6 +2643,13 @@ def _render_emby_library_new(payload: EmbyLibraryNewPayload) -> RenderedNotifica
         overview=overview,
         season_number=season_num,
         episode_number=episode_num,
+        run_time_ticks=run_time_ticks,
+        run_time=payload.run_time,
+        community_rating=community_rating,
+        genres=genres,
+        tmdb_id=tmdb_id,
+        tvdb_id=tvdb_id,
+        imdb_id=imdb_id,
         image=payload.image,
         action_url=payload.action_url,
     )
@@ -2441,6 +2661,13 @@ def _render_jellyfin_library_new(
     """渲染 JELLYFIN_LIBRARY_NEW 入库通知，完整消费 Jellyfin ``ItemEvent``。"""
     item = payload.item
     server_name = payload.server_name or (item.server_name if item is not None else "")
+    extra_map = item.model_extra if item is not None else None
+    tmdb_id = payload.tmdb_id or _extract_provider_id_ci(extra_map, "provider_tmdb")
+    tvdb_id = payload.tvdb_id or _extract_provider_id_ci(extra_map, "provider_tvdb")
+    imdb_id = payload.imdb_id or _extract_provider_id_ci(extra_map, "provider_imdb")
+    genres: Sequence[str] | str | None = payload.genres or (
+        item.genres if item is not None else None
+    )
     return _render_library_new_card(
         NotificationEvent.JELLYFIN_LIBRARY_NEW,
         server_name=server_name or "Jellyfin",
@@ -2460,6 +2687,17 @@ def _render_jellyfin_library_new(
         episode_number=payload.episode_number
         if payload.episode_number is not None
         else (item.episode_number if item is not None else None),
+        run_time_ticks=payload.run_time_ticks
+        if payload.run_time_ticks is not None
+        else (item.run_time_ticks if item is not None else None),
+        run_time=payload.run_time
+        if payload.run_time is not None
+        else (item.run_time if item is not None else None),
+        community_rating=payload.community_rating,
+        genres=genres,
+        tmdb_id=tmdb_id,
+        tvdb_id=tvdb_id,
+        imdb_id=imdb_id,
         image=payload.image,
         action_url=payload.action_url,
     )
@@ -2507,24 +2745,109 @@ def _render_media_library_deleted(
     )
 
 
+def _build_media_external_url(media_type: str, media_id: int | str) -> str | None:
+    """按数据源类型与纯数字 ID 构造外部详情页直达链接（非纯数字 ID 返回 None 以防链接注入）。
+
+    Args:
+        media_type: 媒体数据源标识（如 ``"tvdb"``、``"tmdb"``）。
+        media_id: 媒体条目的数字 ID。
+
+    Returns:
+        合法的外部详情页链接；不支持的类型或非纯数字 ID 返回 ``None``。
+    """
+    clean_id = str(media_id).strip()
+    if not clean_id.isdigit():
+        return None
+    normalized_type = media_type.strip().lower()
+    if normalized_type == "tvdb":
+        return f"https://www.thetvdb.com/dereferrer/series/{clean_id}"
+    if normalized_type == "tmdb":
+        return f"https://www.themoviedb.org/movie/{clean_id}"
+    return None
+
+
+def _format_media_id_line(
+    media_type: str,
+    media_id: int | str | None,
+    *,
+    bold_label: bool = True,
+    include_emoji: bool = True,
+    label_suffix: str = "",
+) -> str:
+    """渲染媒体 ID 行：TVDB/TMDB 纯数字 ID 自动拼接可点击外链，其余回退为等宽代码展示。
+
+    Args:
+        media_type: 媒体数据源标识（如 ``"tvdb"``、``"tmdb"``）。
+        media_id: 媒体 ID（为空或 ``None`` 时返回空串）。
+        bold_label: 为 ``True`` 时使用 ``<b>`` 加粗标签。
+        include_emoji: 为 ``True`` 时在行首添加 ``🔗 `` 图标。
+        label_suffix: 标签后缀（如 ``" ID"``）。
+
+    Returns:
+        格式化后的 Telegram HTML 单行文本；无有效 ID 时返回空串。
+    """
+    if media_id is None:
+        return ""
+    clean_id = str(media_id).strip()
+    if not clean_id:
+        return ""
+    label = f"{media_type.strip().upper()}{label_suffix}"
+    prefix = "🔗 " if include_emoji else ""
+    url = _build_media_external_url(media_type, clean_id)
+    if url is not None:
+        if bold_label:
+            return TelegramMessage.render_html(
+                t'{prefix}<b>{label}</b>: <a href="{url}">{clean_id}</a>'
+            )
+        return TelegramMessage.render_html(
+            t'{prefix}{label}: <a href="{url}">{clean_id}</a>'
+        )
+    if bold_label:
+        return TelegramMessage.render_html(
+            t"{prefix}<b>{label}</b>: <code>{clean_id}</code>"
+        )
+    return TelegramMessage.render_html(t"{prefix}{label}: <code>{clean_id}</code>")
+
+
 def _format_request_cost_line(
     label: str,
     reserved_cost: int,
     economy: EffectiveEconomyContext,
+    *,
+    prefix: str = "",
+    bold_label: bool = False,
 ) -> str:
-    """按 ADR-0004 条件格式化求片积分行；0 分免费或关闭积分求片时返回空串。"""
+    """按 ADR-0004 条件格式化求片积分行；0 分免费或关闭积分求片时返回空串。
+
+    Args:
+        label: 纯文本积分标签（禁止拼入原始 HTML 标签，由内部模板统一加粗并转义）。
+        reserved_cost: 预留/结算/退还的积分数额。
+        economy: ADR-0004 有效经济开关快照。
+        prefix: 可选前缀符号（如 ``"💰"``）。
+        bold_label: 为 ``True`` 时使用 ``<b>`` 加粗标签文本。
+
+    Returns:
+        格式化后的 Telegram HTML 单行文本；不展示积分时返回空串。
+    """
     if reserved_cost <= 0 or not economy.effective_points_request:
         return ""
-    return TelegramMessage.render_html(t"{label}: <code>{reserved_cost}</code> 积分")
+    prefix_part = f"{prefix} " if prefix else ""
+    if bold_label:
+        return TelegramMessage.render_html(
+            t"{prefix_part}<b>{label}</b>: <code>{reserved_cost}</code> 积分"
+        )
+    return TelegramMessage.render_html(
+        t"{prefix_part}{label}: <code>{reserved_cost}</code> 积分"
+    )
 
 
 _REQUEST_TOPIC_STAGE_META: dict[str, tuple[str, str, str, str]] = {
-    "approved": ("✅", "求片已批准", "💰 <b>已结算</b>", "#已批准"),
-    "rejected": ("❌", "求片已拒绝", "💰 <b>已退还</b>", "#已拒绝"),
-    "failed": ("❌", "求片添加失败", "💰 <b>已退还</b>", "#添加失败"),
-    "expired": ("⏰", "求片已超时自动取消", "💰 <b>已退还</b>", "#已超时"),
-    "canceled": ("🚫", "求片已由申请人撤销", "💰 <b>已退还</b>", "#已撤销"),
-    "completed": ("🎉", "求片已入库就绪", "💰 <b>已结算</b>", "#已入库"),
+    "approved": ("✅", "求片已批准", "已结算", "#已批准"),
+    "rejected": ("❌", "求片已拒绝", "已退还", "#已拒绝"),
+    "failed": ("❌", "求片添加失败", "已退还", "#添加失败"),
+    "expired": ("⏰", "求片已超时自动取消", "已退还", "#已超时"),
+    "canceled": ("🚫", "求片已由申请人撤销", "已退还", "#已撤销"),
+    "completed": ("🎉", "求片已入库就绪", "已结算", "#已入库"),
 }
 
 
@@ -2539,6 +2862,7 @@ def render_request_topic_card_status(
     media_title: str,
     media_type: str,
     media_id: int | str,
+    library_name: str | None = None,
     reserved_cost: int = 0,
     approver_name: str | None = None,
     detail_text: str | None = None,
@@ -2555,10 +2879,11 @@ def render_request_topic_card_status(
         media_title: 媒体标题。
         media_type: 媒体外部标识类型（如 ``tmdb`` / ``tvdb``）。
         media_id: 媒体外部标识 ID。
+        library_name: 可选目标媒体库名称。
         reserved_cost: 提交时预留积分数量。
         approver_name: 可选审核管理员名称。
         detail_text: 可选失败/拒绝/超时说明详情。
-        user_name: 可选申请人展示名称，默认使用用户 ID 字符串。
+        user_name: 可选申请人展示名称（优先为 username），默认回退用户 ID 字符串。
         economy: 遵循 ADR-0004 的有效经济开关快照。
 
     Returns:
@@ -2567,11 +2892,14 @@ def render_request_topic_card_status(
     emoji, header, cost_label, tag = _REQUEST_TOPIC_STAGE_META[stage]
     effective_economy = economy or EffectiveEconomyContext()
     display_user = (user_name or "").strip() or str(user_id)
-    id_line = (
-        TelegramMessage.render_html(t"{media_type.upper()}: <code>{media_id}</code>")
-        if str(media_id).strip()
+    library_line = (
+        TelegramMessage.render_html(
+            t"📂 <b>媒体库</b>: <code>{library_name.strip()}</code>"
+        )
+        if library_name and library_name.strip()
         else ""
     )
+    id_line = _format_media_id_line(media_type, media_id)
     approver_line = (
         TelegramMessage.render_html(t"👮 <b>审核人</b>: <code>{approver_name}</code>")
         if approver_name and approver_name.strip()
@@ -2585,7 +2913,11 @@ def render_request_topic_card_status(
         else ""
     )
     cost_line = _format_request_cost_line(
-        cost_label, max(0, int(reserved_cost)), effective_economy
+        cost_label,
+        max(0, int(reserved_cost)),
+        effective_economy,
+        prefix="💰",
+        bold_label=True,
     )
     return TelegramMessage.render_html(
         t"""\
@@ -2594,6 +2926,7 @@ def render_request_topic_card_status(
         👤 <b>申请人</b>: <a href="tg://user?id={user_id}">{display_user}</a>
         🎬 <b>标题</b>: <b>{media_title}</b>
         🖥️ <b>服务器</b>: <code>{server_name}</code>
+        {library_line:raw}
         {id_line:raw}
         {approver_line:raw}
         {detail_line:raw}
@@ -2607,21 +2940,26 @@ def render_request_topic_card_status(
 def _render_request_submit(payload: RequestSubmitPayload) -> RenderedNotification:
     """渲染 REQUEST_SUBMIT 审核卡片并按需自动构造批准/拒绝内联按钮。"""
     year_part = _format_year_part(payload.media_year)
+    library_line = (
+        TelegramMessage.render_html(
+            t"📂 <b>媒体库</b>: <code>{payload.library_name.strip()}</code>"
+        )
+        if payload.library_name and payload.library_name.strip()
+        else ""
+    )
     overview_short = _truncate_text(payload.overview, 100)
     overview_line = (
         TelegramMessage.render_html(t"📝 <b>简介</b>: {overview_short}")
         if overview_short
         else ""
     )
-    id_line = (
-        TelegramMessage.render_html(
-            t"{payload.media_type.upper()}: <code>{payload.media_id}</code>"
-        )
-        if str(payload.media_id).strip()
-        else ""
-    )
+    id_line = _format_media_id_line(payload.media_type, payload.media_id)
     cost_line = _format_request_cost_line(
-        "💰 <b>预留</b>", payload.reserved_cost, payload.economy
+        "预留",
+        payload.reserved_cost,
+        payload.economy,
+        prefix="💰",
+        bold_label=True,
     )
     buttons = payload.buttons
     if buttons is None and payload.request_id is not None:
@@ -2641,6 +2979,7 @@ def _render_request_submit(payload: RequestSubmitPayload) -> RenderedNotificatio
         👤 <b>申请人</b>: <a href="tg://user?id={payload.user_id}">{payload.user_name}</a>
         🎬 <b>标题</b>: <b>{payload.media_title}</b>{year_part}
         🖥️ <b>服务器</b>: <code>{payload.server_name}</code>
+        {library_line:raw}
         {overview_line:raw}
         {id_line:raw}
         {cost_line:raw}
@@ -2672,6 +3011,7 @@ def _render_request_dm_card(
     media_title: str,
     media_year: int | str | None,
     server_name: str,
+    library_name: str | None = None,
     approver_name: str | None = None,
     detail_label: str = "",
     detail_text: str = "",
@@ -2684,6 +3024,11 @@ def _render_request_dm_card(
 ) -> RenderedNotification:
     """共享渲染求片状态变更私聊回执卡片（批准/拒绝/入库/失败/超时）。"""
     year_part = _format_year_part(media_year)
+    library_line = (
+        TelegramMessage.render_html(t"媒体库: <code>{library_name.strip()}</code>")
+        if library_name and library_name.strip()
+        else ""
+    )
     approver_line = (
         TelegramMessage.render_html(t"审核人: <code>{approver_name}</code>")
         if approver_name
@@ -2703,6 +3048,7 @@ def _render_request_dm_card(
 
         片名: <b>{media_title}</b>{year_part}
         服务器: <code>{server_name}</code>
+        {library_line:raw}
         {approver_line:raw}
         {detail_line:raw}
         {cost_line:raw}
@@ -2729,6 +3075,7 @@ def _render_request_approved(payload: RequestApprovedPayload) -> RenderedNotific
         media_title=payload.media_title,
         media_year=payload.media_year,
         server_name=payload.server_name,
+        library_name=payload.library_name,
         approver_name=payload.approver_name,
         cost_label="结算",
         reserved_cost=payload.reserved_cost,
@@ -2749,6 +3096,7 @@ def _render_request_rejected(payload: RequestRejectedPayload) -> RenderedNotific
         media_title=payload.media_title,
         media_year=payload.media_year,
         server_name=payload.server_name,
+        library_name=payload.library_name,
         approver_name=payload.approver_name,
         detail_label="拒绝原因",
         detail_text=payload.reason or "未通过审核",
@@ -2772,6 +3120,7 @@ def _render_request_completed(payload: RequestCompletedPayload) -> RenderedNotif
         media_title=payload.media_title,
         media_year=payload.media_year,
         server_name=payload.server_name,
+        library_name=payload.library_name,
         detail_label="详情" if type_detail else "",
         detail_text=type_detail,
         cost_label="已结算",
@@ -2795,6 +3144,7 @@ def _render_request_arr_failed(
         media_title=payload.media_title,
         media_year=payload.media_year,
         server_name=payload.server_name,
+        library_name=payload.library_name,
         approver_name=payload.approver_name,
         detail_label="失败原因",
         detail_text=payload.fail_reason or "外部媒体下载服务调用失败",
@@ -2817,6 +3167,7 @@ def _render_request_expired(payload: RequestExpiredPayload) -> RenderedNotificat
         media_title=payload.media_title,
         media_year=payload.media_year,
         server_name=payload.server_name,
+        library_name=payload.library_name,
         detail_label="说明",
         detail_text=f"待审核已满 {max(1, int(payload.expire_days))} 天未处理，系统已自动取消",
         cost_label="已全额释放预留",

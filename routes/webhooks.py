@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import inspect
 from collections import deque
 from collections.abc import Mapping
@@ -46,6 +47,7 @@ from models.emby_webhook import (
     UserAuthenticationFailedEvent,
     UserLockedOutEvent,
 )
+from models.events import NotificationEvent
 from models.jellyfin_webhook import (
     AuthenticationEvent,
     GenericEvent,
@@ -215,6 +217,207 @@ def _extract_provider_ids_from_mapping(
     return tmdb_id, tvdb_id
 
 
+async def _safe_get_item_image(
+    client: Any,
+    item_id: str,
+    *,
+    fallback_item_id: str | None = None,
+) -> bytes | None:
+    """非致命抓取媒体项海报图片字节；主项无图时自动回退至父级剧集海报。"""
+    getter = getattr(client, "get_item_image", None)
+    if not callable(getter):
+        return None
+    candidates = [cid for cid in (item_id, fallback_item_id) if cid]
+    seen: set[str] = set()
+    for cid in candidates:
+        if cid in seen:
+            continue
+        seen.add(cid)
+        try:
+            res = getter(cid, "Primary")
+            if inspect.isawaitable(res):
+                res = await res
+            if isinstance(res, (bytes, bytearray)) and res:
+                return bytes(res)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.debug("回查媒体项 {} 图片异常（已降级无图发送）: {}", cid, exc)
+    return None
+
+
+async def _safe_get_item_details(client: Any, item_id: str) -> Any:
+    """非致命回查媒体项完整详情，供补齐片长、评分、流派与外部链接。"""
+    getter = getattr(client, "get_item_info", None)
+    if not callable(getter) or not item_id:
+        return None
+    try:
+        info = getter(item_id)
+        if inspect.isawaitable(info):
+            info = await info
+    except (HTTPError, ValueError, TypeError, AttributeError, OSError) as exc:
+        logger.debug(
+            "回查媒体项详情以补齐通知元数据失败 (item_id={}): {}", item_id, exc
+        )
+        return None
+    if info is None:
+        return None
+    # 过滤未显式配置的 MagicMock 返回值，避免误读假属性
+    if not any(
+        isinstance(
+            getattr(info, attr, None),
+            (int, float, str, list, dict),
+        )
+        for attr in (
+            "RunTimeTicks",
+            "CommunityRating",
+            "Genres",
+            "ProviderIds",
+            "Name",
+            "run_time_ticks",
+            "community_rating",
+            "genres",
+            "provider_ids",
+        )
+    ):
+        return None
+    return info
+
+
+def _extract_str_provider_ids(
+    mapping: Mapping[str, Any] | None, *, jellyfin_extra: bool = False
+) -> tuple[str | None, str | None, str | None]:
+    """大小写不敏感提取 TMDB / TVDB / IMDb 字符串标识。"""
+    if not mapping:
+        return None, None, None
+    tmdb_keys = {"provider_tmdb"} if jellyfin_extra else {"tmdb"}
+    tvdb_keys = {"provider_tvdb"} if jellyfin_extra else {"tvdb"}
+    imdb_keys = {"provider_imdb"} if jellyfin_extra else {"imdb"}
+    tmdb_id: str | None = None
+    tvdb_id: str | None = None
+    imdb_id: str | None = None
+    for raw_k, raw_v in mapping.items():
+        if raw_v is None:
+            continue
+        val = str(raw_v).strip()
+        if not val:
+            continue
+        lk = str(raw_k).strip().lower()
+        if tmdb_id is None and lk in tmdb_keys:
+            tmdb_id = val
+        elif tvdb_id is None and lk in tvdb_keys:
+            tvdb_id = val
+        elif imdb_id is None and lk in imdb_keys:
+            imdb_id = val
+    return tmdb_id, tvdb_id, imdb_id
+
+
+async def _enrich_library_new_metadata(
+    *,
+    notify_service: NotificationService,
+    event: NotificationEvent,
+    server_id: int,
+    session: AsyncSession,
+    client: MediaService,
+    item_id: str,
+    item_type: str,
+    series_id: str | None,
+    initial_run_time_ticks: int | None,
+    initial_community_rating: float | None,
+    initial_genres: list[str],
+    initial_providers: Mapping[str, Any] | None,
+    jellyfin_extra: bool,
+) -> dict[str, Any]:
+    """仅当目标服务器开启入库通知路由时，非致命补齐片长、评分、流派、外链与海报字节。"""
+    tmdb_id, tvdb_id, imdb_id = _extract_str_provider_ids(
+        initial_providers, jellyfin_extra=jellyfin_extra
+    )
+    run_time_ticks = initial_run_time_ticks
+    community_rating = initial_community_rating
+    genres = list(initial_genres)
+    image: bytes | None = None
+
+    has_targets = False
+    checker = getattr(notify_service, "has_route_targets", None)
+    if callable(checker):
+        with contextlib.suppress(Exception):
+            res = checker(event, server_id=server_id, session=session)
+            has_targets = bool(await res if inspect.isawaitable(res) else res)
+    if not has_targets:
+        return {
+            "run_time_ticks": run_time_ticks,
+            "community_rating": community_rating,
+            "genres": tuple(genres),
+            "tmdb_id": tmdb_id,
+            "tvdb_id": tvdb_id,
+            "imdb_id": imdb_id,
+            "image": None,
+        }
+
+    def _merge_info(
+        info: Any,
+        *,
+        prefer_providers: bool = False,
+        include_runtime: bool = True,
+    ) -> None:
+        nonlocal run_time_ticks, community_rating, genres, tmdb_id, tvdb_id, imdb_id
+        if info is None:
+            return
+        if include_runtime and run_time_ticks is None:
+            rt = getattr(info, "RunTimeTicks", None)
+            if isinstance(rt, int) and not isinstance(rt, bool) and rt > 0:
+                run_time_ticks = rt
+        if community_rating is None:
+            cr = getattr(info, "CommunityRating", None)
+            if isinstance(cr, (int, float)) and not isinstance(cr, bool) and cr > 0:
+                community_rating = float(cr)
+        if not genres:
+            raw_g = getattr(info, "Genres", None)
+            if isinstance(raw_g, list):
+                genres = [str(g).strip() for g in raw_g if str(g).strip()]
+        prov = getattr(info, "ProviderIds", None)
+        if isinstance(prov, Mapping):
+            p_tmdb, p_tvdb, p_imdb = _extract_str_provider_ids(prov)
+            if prefer_providers:
+                tmdb_id = p_tmdb or tmdb_id
+                tvdb_id = p_tvdb or tvdb_id
+                imdb_id = p_imdb or imdb_id
+            else:
+                tmdb_id = tmdb_id or p_tmdb
+                tvdb_id = tvdb_id or p_tvdb
+                imdb_id = imdb_id or p_imdb
+
+    lower_type = item_type.strip().lower()
+    is_child_tv = lower_type in ("episode", "season")
+    # 剧集单集/季优先回查父级 Series 补齐流派、剧集评分与剧集级 TMDB/TVDB/IMDb 链接（片长保留由单集自身提供）
+    if is_child_tv and series_id:
+        series_info = await _safe_get_item_details(client, str(series_id))
+        _merge_info(series_info, prefer_providers=True, include_runtime=False)
+
+    need_item_info = (
+        run_time_ticks is None
+        or community_rating is None
+        or not genres
+        or (tmdb_id is None and tvdb_id is None and imdb_id is None)
+    )
+    if need_item_info and item_id:
+        item_info = await _safe_get_item_details(client, str(item_id))
+        _merge_info(item_info, prefer_providers=False)
+
+    image = await _safe_get_item_image(
+        client,
+        str(item_id),
+        fallback_item_id=str(series_id) if series_id else None,
+    )
+    return {
+        "run_time_ticks": run_time_ticks,
+        "community_rating": community_rating,
+        "genres": tuple(genres),
+        "tmdb_id": tmdb_id,
+        "tvdb_id": tvdb_id,
+        "imdb_id": imdb_id,
+        "image": image,
+    }
+
+
 async def _safe_get_item_info(client: Any, item_id: str) -> Any:
     """非致命回查媒体服务器媒体项详情，兼容未配置异步方法的测试替身与网络异常。"""
     getter = getattr(client, "get_item_info", None)
@@ -343,6 +546,7 @@ async def _complete_matching_requests_on_arrival(
             RequestCompletedPayload(
                 server_name=client.server_name,
                 media_title=media_title,
+                library_name=req.library_name,
                 media_year=year,
                 item_type=media_ctx.item_type or None,
                 reserved_cost=req.reserved_cost,
@@ -1044,12 +1248,33 @@ async def emby_webhook(
         if ai_client and getattr(server_instance, "enable_llm_translate", True):
             await add_translate_media_item(server_instance.id, payload.item.id, days=1)
 
+        enriched = await _enrich_library_new_metadata(
+            notify_service=notify_service,
+            event=NotificationEvent.EMBY_LIBRARY_NEW,
+            server_id=server_instance.id,
+            session=session,
+            client=client,
+            item_id=payload.item.id,
+            item_type=payload.item.type,
+            series_id=payload.item.series_id,
+            initial_run_time_ticks=payload.item.run_time_ticks,
+            initial_community_rating=payload.item.community_rating,
+            initial_genres=list(payload.item.genres),
+            initial_providers=payload.item.provider_ids,
+            jellyfin_extra=False,
+        )
         await _emit_notification(
             notify_service,
             EmbyLibraryNewPayload(
                 server_name=client.server_name,
                 item=payload.item,
-                tmdb_id=payload.item.tmdb_id,
+                run_time_ticks=enriched["run_time_ticks"],
+                community_rating=enriched["community_rating"],
+                genres=enriched["genres"],
+                tmdb_id=enriched["tmdb_id"] or payload.item.tmdb_id,
+                tvdb_id=enriched["tvdb_id"],
+                imdb_id=enriched["imdb_id"],
+                image=enriched["image"],
             ),
             server_id=server_instance.id,
             session=session,
@@ -1189,11 +1414,38 @@ async def jellyfin(
         if ai_client and getattr(server_instance, "enable_llm_translate", True):
             await add_translate_media_item(server_instance.id, payload.item_id, days=1)
 
+        initial_jf_genres = (
+            [g.strip() for g in payload.genres.split(",") if g.strip()]
+            if payload.genres
+            else []
+        )
+        enriched = await _enrich_library_new_metadata(
+            notify_service=notify_service,
+            event=NotificationEvent.JELLYFIN_LIBRARY_NEW,
+            server_id=server_instance.id,
+            session=session,
+            client=client,
+            item_id=payload.item_id,
+            item_type=payload.item_type,
+            series_id=payload.series_id,
+            initial_run_time_ticks=payload.run_time_ticks,
+            initial_community_rating=None,
+            initial_genres=initial_jf_genres,
+            initial_providers=payload.model_extra,
+            jellyfin_extra=True,
+        )
         await _emit_notification(
             notify_service,
             JellyfinLibraryNewPayload(
                 server_name=client.server_name,
                 item=payload,
+                run_time_ticks=enriched["run_time_ticks"],
+                community_rating=enriched["community_rating"],
+                genres=enriched["genres"],
+                tmdb_id=enriched["tmdb_id"],
+                tvdb_id=enriched["tvdb_id"],
+                imdb_id=enriched["imdb_id"],
+                image=enriched["image"],
             ),
             server_id=server_instance.id,
             session=session,
