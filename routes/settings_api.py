@@ -1236,6 +1236,7 @@ async def create_server(
         data.url,
         data.api_key,
         registration_expiry_months=data.registration_expiry_months,
+        registration_pin_announcement=data.registration_pin_announcement,
         allow_request=data.allow_request,
         request_points_mode=data.request_points_mode,
         request_points_fixed=data.request_points_fixed,
@@ -1420,6 +1421,8 @@ async def update_server(
         policy_kwargs["external_url"] = data.registration_external_url
     if data.registration_external_parser is not None:
         policy_kwargs["external_parser"] = data.registration_external_parser
+    if data.registration_pin_announcement is not None:
+        policy_kwargs["pin_announcement"] = data.registration_pin_announcement
 
     if policy_kwargs:
         await repo.update_policy_config(server_id, **policy_kwargs)
@@ -1483,6 +1486,31 @@ async def update_server(
             if server and server.is_enabled:
                 await service._reload_server_client(server)
 
+    # 同步 Emby/Jellyfin 开放注册主群置顶公告及限时自动关闭任务
+    pin_warning_note = ""
+    if current_server is not None and current_server.server_type in (
+        ServerType.EMBY,
+        ServerType.JELLYFIN,
+    ):
+        from services.registration_announcement_service import (
+            CloseReason,
+            sync_registration_announcement,
+        )
+
+        close_reason: CloseReason = "manual"
+        if data.is_enabled is False:
+            close_reason = "server_disabled"
+        elif data.registration_pin_announcement is False:
+            close_reason = "pin_disabled"
+        pin_sync = await sync_registration_announcement(
+            request.app,
+            session,
+            server_id,
+            close_reason=close_reason,
+        )
+        if pin_sync.get("warning"):
+            pin_warning_note = f"（{pin_sync['warning']}）"
+
     # 仅在 NSFW 开关实际发生变化时才执行库配置更新与存量账户撤权，避免常规保存反复触发全服撤权
     nsfw_changed = (
         data.nsfw_enabled is not None
@@ -1502,21 +1530,24 @@ async def update_server(
                     "success": True,
                     "message": (
                         f"NSFW 开关已关闭（已禁止成员新开启），但有 {failed_count} 个现有账户撤权失败，"
-                        f"已加入待重试队列，请检查媒体服务器状态{traffic_release_note}。"
+                        f"已加入待重试队列，请检查媒体服务器状态{traffic_release_note}{pin_warning_note}。"
                     ),
                 }
             return {
                 "success": True,
                 "message": (
                     f"配置已保存，NSFW 开关已关闭，已撤销 {revoked_count} 个现有账户的 NSFW 权限"
-                    f"{traffic_release_note}。"
+                    f"{traffic_release_note}{pin_warning_note}。"
                 ),
             }
         pending = getattr(request.app.state, "_pending_nsfw_revokes", None)
         if isinstance(pending, dict):
             pending.pop(server_id, None)
 
-    return {"success": True, "message": f"配置已保存{traffic_release_note}"}
+    return {
+        "success": True,
+        "message": f"配置已保存{traffic_release_note}{pin_warning_note}",
+    }
 
 
 @router.post(

@@ -417,6 +417,9 @@ class AccountService:
                 await self.server_repo.update_policy_config(
                     server.id, mode=RegistrationMode.DEFAULT
                 )
+                await self._safe_sync_registration_announcement(
+                    server.id, close_reason="count_exhausted"
+                )
                 return Result(False, "该服务器注册名额已满。")
         elif mode == RegistrationMode.TIME:
             limit_time = float(server.registration_time_limit)
@@ -425,6 +428,9 @@ class AccountService:
             else:
                 await self.server_repo.update_policy_config(
                     server.id, mode=RegistrationMode.DEFAULT
+                )
+                await self._safe_sync_registration_announcement(
+                    server.id, close_reason="time_expired"
                 )
                 return Result(False, "该服务器开放注册时间已截止。")
         elif mode == RegistrationMode.OPEN:
@@ -511,6 +517,23 @@ class AccountService:
                 now=reg_now,
             )
 
+            # 名额限制模式注册成功后：名额归零则立即切回默认模式并关闭置顶公告，否则刷新剩余名额
+            if reserved_count:
+                latest_server = await self.server_repo.get_by_id(server_id)
+                if (
+                    latest_server is not None
+                    and latest_server.registration_mode == RegistrationMode.COUNT
+                ):
+                    if int(latest_server.registration_count_limit or 0) <= 0:
+                        await self.server_repo.update_policy_config(
+                            server_id, mode=RegistrationMode.DEFAULT
+                        )
+                        await self._safe_sync_registration_announcement(
+                            server_id, close_reason="count_exhausted"
+                        )
+                    else:
+                        await self._safe_sync_registration_announcement(server_id)
+
             if emit_receipt:
                 await self._emit_notification(
                     SelfActionReceiptPayload(
@@ -560,6 +583,38 @@ class AccountService:
                     "注册失败，本地记录保存或初始化异常且外部账户清理未完成，请联系管理员核对处理。",
                 )
             return Result(False, "注册失败，请联系管理员")
+
+    async def _safe_sync_registration_announcement(
+        self,
+        server_id: int,
+        *,
+        close_reason: Literal[
+            "manual",
+            "count_exhausted",
+            "time_expired",
+            "server_disabled",
+            "server_deleted",
+            "pin_disabled",
+        ] = "manual",
+    ) -> None:
+        """非致命同步服务器开放注册主群置顶公告状态，避免 Telegram 异常影响注册主流程。"""
+        from services.registration_announcement_service import (
+            sync_registration_announcement,
+        )
+
+        try:
+            await sync_registration_announcement(
+                self.app,
+                self.server_repo.session,
+                server_id,
+                close_reason=close_reason,
+            )
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.warning(
+                "同步服务器 {} 开放注册置顶公告状态失败（不影响注册结果）: {}",
+                server_id,
+                exc,
+            )
 
     async def _rollback_registration_cost(
         self,

@@ -115,6 +115,17 @@ class ServerInstance(Base):
     registration_external_parser: Mapped[str | None] = mapped_column(
         String(1024), nullable=True
     )
+    # 开放注册期间（open/count/time）是否在主群发送公告并置顶直至注册关闭
+    registration_pin_announcement: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    # 当前生效的开放注册置顶公告所在群组 ID 与消息 ID（关闭后清空）
+    registration_pin_chat_id: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    registration_pin_message_id: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
     code_expiry_days: Mapped[int] = mapped_column(
         Integer, default=30, server_default=text("30")
     )

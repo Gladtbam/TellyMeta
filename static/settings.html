@@ -1218,6 +1218,16 @@
                                 class="form-input" id="srv-reg-parser"
                                 placeholder="response.status_code == 200"></textarea></div>
                     </div>
+                    <div id="reg-pin-announcement-group" style="display:none; margin-bottom:15px;">
+                        <div class="item" style="padding:0; border:none; background:transparent; margin-bottom:4px;">
+                            <span>开放注册主群置顶公告直至关闭</span>
+                            <label class="switch"><input type="checkbox" id="srv-reg-pin-announcement"><span
+                                    class="slider"></span></label>
+                        </div>
+                        <div class="section-hint" style="margin:0;">
+                            开启后将在主群发布开放注册公告并置顶；修改名额、截止时间或名额扣减时自动更新，注册关闭、名额用尽或限时截止时自动取消置顶并标记已关闭。
+                        </div>
+                    </div>
 
                     <div class="form-group" style="display:flex; gap:10px">
                         <div style="flex:1">
@@ -2338,6 +2348,7 @@
             document.getElementById('srv-enabled').checked = true;
             document.getElementById('srv-qb-limit').value = 43200;
             if (document.getElementById('srv-reg-months')) document.getElementById('srv-reg-months').value = 1;
+            if (document.getElementById('srv-reg-pin-announcement')) document.getElementById('srv-reg-pin-announcement').checked = false;
             if (document.getElementById('srv-subtitle-upload')) document.getElementById('srv-subtitle-upload').checked = true;
             if (document.getElementById('srv-request')) document.getElementById('srv-request').checked = false;
             if (document.getElementById('srv-request-mode')) document.getElementById('srv-request-mode').value = 'fixed';
@@ -2364,6 +2375,7 @@
             renderServerRouteOverrides(null, 'emby');
             fillQbServerSelect(null);
             onServerTypeChange();
+            onRegModeChange();
             updateServerPolicyFields();
 
             switchTab('basic');
@@ -2438,6 +2450,9 @@
 
                 document.getElementById('srv-reg-url').value = s.registration_external_url || '';
                 document.getElementById('srv-reg-parser').value = s.registration_external_parser || '';
+                if (document.getElementById('srv-reg-pin-announcement')) {
+                    document.getElementById('srv-reg-pin-announcement').checked = Boolean(s.registration_pin_announcement);
+                }
                 document.getElementById('srv-reg-months').value = s.registration_expiry_months ?? 1;
                 document.getElementById('srv-code-days').value = s.code_expiry_days;
                 document.getElementById('srv-tos').value = s.tos || '';
@@ -2493,6 +2508,10 @@
             document.getElementById('reg-extra-count').style.display = mode === 'count' ? 'block' : 'none';
             document.getElementById('reg-extra-time').style.display = mode === 'time' ? 'block' : 'none';
             document.getElementById('reg-extra-ext').style.display = mode === 'external' ? 'block' : 'none';
+            const pinGroup = document.getElementById('reg-pin-announcement-group');
+            if (pinGroup) {
+                pinGroup.style.display = ['open', 'count', 'time'].includes(mode) ? 'block' : 'none';
+            }
         }
 
         function updateTimestamp() {
@@ -2690,6 +2709,9 @@
                 payload.registration_time_limit = document.getElementById('srv-reg-time').value || "0";
                 payload.registration_external_url = document.getElementById('srv-reg-url').value;
                 payload.registration_external_parser = document.getElementById('srv-reg-parser').value;
+                if (document.getElementById('srv-reg-pin-announcement')) {
+                    payload.registration_pin_announcement = document.getElementById('srv-reg-pin-announcement').checked;
+                }
                 payload.registration_expiry_months = parseInt(document.getElementById('srv-reg-months').value, 10) || 1;
                 payload.code_expiry_days = parseInt(document.getElementById('srv-code-days').value) || 30;
                 payload.tos = document.getElementById('srv-tos').value;

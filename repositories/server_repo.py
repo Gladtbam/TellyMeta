@@ -83,6 +83,7 @@ class ServerRepository:
         api_key: str,
         priority: int = 0,
         registration_expiry_months: int = 1,
+        registration_pin_announcement: bool = False,
         allow_request: bool = False,
         request_points_mode: str = "fixed",
         request_points_fixed: int = 0,
@@ -153,6 +154,7 @@ class ServerRepository:
             priority=priority,
             webhook_token=token,
             registration_expiry_months=max(1, int(registration_expiry_months)),
+            registration_pin_announcement=bool(registration_pin_announcement),
             allow_request=allow_request,
             request_points_mode=normalized_req_mode,
             request_points_fixed=max(0, int(request_points_fixed)),
@@ -285,8 +287,19 @@ class ServerRepository:
         time: str | None = None,
         external_url: str | None = None,
         external_parser: str | None = None,
+        pin_announcement: bool | None = None,
     ) -> ServerInstance | None:
-        """更新注册策略"""
+        """更新注册策略及开放注册置顶开关。
+
+        Args:
+            server_id: 目标服务器实例 ID。
+            mode: 注册模式枚举值。
+            count: 名额限制模式剩余名额。
+            time: 限时开放模式截止时间戳字符串。
+            external_url: 外部验证 URL 前缀。
+            external_parser: 外部验证解析表达式。
+            pin_announcement: 开放注册期间是否在主群发送公告并置顶直至关闭。
+        """
         server = await self.get_by_id(server_id)
         if server:
             if mode is not None:
@@ -299,6 +312,30 @@ class ServerRepository:
                 server.registration_external_url = external_url
             if external_parser is not None:
                 server.registration_external_parser = external_parser
+            if pin_announcement is not None:
+                server.registration_pin_announcement = pin_announcement
+            await self.session.commit()
+            await self.session.refresh(server)
+        return server
+
+    async def update_registration_pin_message(
+        self,
+        server_id: int,
+        *,
+        chat_id: int | None,
+        message_id: int | None,
+    ) -> ServerInstance | None:
+        """更新或清空服务器开放注册置顶公告的群组与消息 ID 追踪记录。
+
+        Args:
+            server_id: 目标服务器实例 ID。
+            chat_id: 已置顶公告所在的 Telegram 群组 ID（清空时传 ``None``）。
+            message_id: 已置顶公告的消息 ID（清空时传 ``None``）。
+        """
+        server = await self.get_by_id(server_id)
+        if server:
+            server.registration_pin_chat_id = chat_id
+            server.registration_pin_message_id = message_id
             await self.session.commit()
             await self.session.refresh(server)
         return server

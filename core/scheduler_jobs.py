@@ -45,6 +45,47 @@ PRE_EXPIRY_CHECK_JOB_PREFIX = "pre_expiry_check_"
 EXPIRY_BAN_JOB_PREFIX = "expiry_ban_"
 GRACE_DELETE_REMINDER_JOB_PREFIX = "grace_delete_reminder_"
 GRACE_DELETE_JOB_PREFIX = "grace_delete_"
+REGISTRATION_CLOSE_JOB_PREFIX = "registration_close_"
+
+
+def registration_close_job_id(server_id: int) -> str:
+    """生成服务器限时开放注册自动关闭单次任务 ID。"""
+    return f"{REGISTRATION_CLOSE_JOB_PREFIX}{int(server_id)}"
+
+
+def remove_registration_close_job(
+    scheduler: AsyncIOScheduler | Any | None,
+    server_id: int,
+) -> None:
+    """清理指定服务器的限时开放注册自动关闭任务。"""
+    _remove_job_if_exists(scheduler, registration_close_job_id(server_id))
+
+
+def schedule_registration_close_job(
+    scheduler: AsyncIOScheduler | Any | None,
+    server_id: int,
+    *,
+    run_date: datetime,
+) -> None:
+    """为处于限时开放注册状态的服务器注册或覆盖自动关闭单次定时任务。
+
+    Args:
+        scheduler: APScheduler 调度器实例；为 ``None`` 时跳过。
+        server_id: 目标媒体服务器 ID。
+        run_date: 截止时间（将统一规范为 UTC）。
+    """
+    if scheduler is None:
+        return
+    _ = DateTrigger
+    scheduler.add_job(
+        run_registration_close,
+        "date",
+        run_date=to_utc(run_date),
+        args=[int(server_id)],
+        id=registration_close_job_id(server_id),
+        replace_existing=True,
+        misfire_grace_time=None,
+    )
 
 
 def traffic_reset_job_id(user_id: int, server_id: int) -> str:
@@ -1105,5 +1146,82 @@ async def recover_and_calibrate_account_lifecycles(app: FastAPI) -> dict[str, in
             logger.exception("启动恢复校准媒体账号生命周期调度失败: {}", exc)
             await session.rollback()
             return {}
+        finally:
+            await session.close()
+
+
+async def run_registration_close(server_id: int) -> None:
+    """单次事件调度入口：限时开放注册到达截止时间后自动关闭并取消主群置顶公告。
+
+    Args:
+        server_id: 目标媒体服务器 ID。
+    """
+    from services.registration_announcement_service import (
+        close_expired_timed_registration,
+    )
+
+    app = resolve_active_app()
+    if app is None:
+        return
+    async with async_session() as session:
+        try:
+            await close_expired_timed_registration(app, session, int(server_id))
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.exception(
+                "执行服务器 {} 限时开放注册自动关闭任务失败: {}", server_id, exc
+            )
+            await session.rollback()
+        finally:
+            await session.close()
+
+
+async def recover_registration_announcements_and_schedules(app: FastAPI) -> None:
+    """应用启动时恢复限时开放注册关闭任务，并校准停机期间已截止/名额已满的置顶公告。"""
+    from models.orm import RegistrationMode
+    from services.registration_announcement_service import (
+        MEDIA_SERVER_TYPES,
+        close_expired_timed_registration,
+        parse_registration_deadline,
+        sync_registration_announcement,
+    )
+
+    async with async_session() as session:
+        try:
+            repo = ServerRepository(session)
+            servers = await repo.get_all()
+            now = utc_now()
+            for server in servers:
+                if server.server_type not in MEDIA_SERVER_TYPES:
+                    continue
+                if server.registration_mode == RegistrationMode.TIME:
+                    deadline = parse_registration_deadline(
+                        server.registration_time_limit
+                    )
+                    if deadline is None or deadline <= now:
+                        await close_expired_timed_registration(app, session, server.id)
+                    else:
+                        await sync_registration_announcement(app, session, server.id)
+                elif (
+                    server.registration_mode == RegistrationMode.COUNT
+                    and int(server.registration_count_limit or 0) <= 0
+                ):
+                    await repo.update_policy_config(
+                        server.id, mode=RegistrationMode.DEFAULT
+                    )
+                    await sync_registration_announcement(
+                        app,
+                        session,
+                        server.id,
+                        close_reason="count_exhausted",
+                    )
+                elif (
+                    server.registration_pin_chat_id
+                    and server.registration_pin_message_id
+                ):
+                    # 校准停机前未及时清理的残留置顶公告或恢复中的公告状态
+                    await sync_registration_announcement(app, session, server.id)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.exception("启动恢复开放注册置顶公告与定时关闭任务失败: {}", exc)
+            await session.rollback()
         finally:
             await session.close()

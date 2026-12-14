@@ -36,6 +36,7 @@ from core.scheduler_jobs import (
     SCHEDULER_JOBS_REGISTRY,
     get_ops_schedule_overrides,
     recover_and_calibrate_account_lifecycles,
+    recover_registration_announcements_and_schedules,
 )
 from core.telegram_manager import TelethonClientWarper
 from core.time_utils import apply_process_timezone, get_configured_timezone
@@ -230,6 +231,8 @@ async def lifespan(app: FastAPI):
     await recover_active_emby_heartbeats(app)
     # 启动恢复校准全部媒体账号的生命周期单次调度节点与停机遗漏状态
     await recover_and_calibrate_account_lifecycles(app)
+    # 启动恢复 Emby/Jellyfin 限时开放注册自动关闭调度与主群置顶公告状态
+    await recover_registration_announcements_and_schedules(app)
 
     # 根据全局流量总开关按需绑定 Nginx UDP 日志监听并启动周期刷盘协程
     try:

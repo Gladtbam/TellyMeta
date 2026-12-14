@@ -128,6 +128,7 @@ class ServerDto(BaseModel):
     registration_expiry_months: int = Field(default=1, ge=1)
     registration_external_url: str | None = None
     registration_external_parser: str | None = None
+    registration_pin_announcement: bool = False
     code_expiry_days: int = 30
     nsfw_enabled: bool | None = None
     allow_subtitle_upload: bool = True
@@ -173,6 +174,7 @@ class ServerCreate(BaseModel):
     url: str
     api_key: str
     registration_expiry_months: int = Field(default=1, ge=1)
+    registration_pin_announcement: bool = False
     allow_request: bool = False
     request_points_mode: Literal["fixed", "ratio"] = "fixed"
     request_points_fixed: int = Field(default=0, ge=0)
@@ -227,6 +229,7 @@ class ServerUpdate(BaseModel):
     registration_expiry_months: int | None = Field(default=None, ge=1)
     registration_external_url: str | None = None
     registration_external_parser: str | None = None
+    registration_pin_announcement: bool | None = None
     code_expiry_days: int | None = None
     nsfw_enabled: bool | None = None
     allow_subtitle_upload: bool | None = None

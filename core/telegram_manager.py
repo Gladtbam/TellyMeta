@@ -374,6 +374,51 @@ class TelethonClientWarper:
             logger.error("无法编辑消息 {}：{}", message_id, e)
             raise
 
+    async def pin_message(
+        self,
+        chat_id: str | int,
+        message_id: int,
+        *,
+        notify: bool = False,
+    ) -> None:
+        """置顶指定聊天中的某条消息。
+
+        Args:
+            chat_id: 目标群组或频道 ID。
+            message_id: 要置顶的正整数消息 ID（严禁传空值以免触发批量取消置顶）。
+            notify: 是否向群成员发送置顶提醒通知。
+        """
+        if (
+            not isinstance(message_id, int)
+            or isinstance(message_id, bool)
+            or message_id <= 0
+        ):
+            raise ValueError(f"无效的置顶消息 ID: {message_id!r}")
+        if not self.client.is_connected():
+            await self.connect()
+        await self.client.pin_message(chat_id, message_id, notify=notify)
+
+    async def unpin_message(
+        self,
+        chat_id: str | int,
+        message_id: int,
+    ) -> None:
+        """取消指定聊天中某条消息的置顶状态。
+
+        Args:
+            chat_id: 目标群组或频道 ID。
+            message_id: 要取消置顶的正整数消息 ID（严禁传空值以免误取消群内全部置顶）。
+        """
+        if (
+            not isinstance(message_id, int)
+            or isinstance(message_id, bool)
+            or message_id <= 0
+        ):
+            raise ValueError(f"无效的取消置顶消息 ID: {message_id!r}")
+        if not self.client.is_connected():
+            await self.connect()
+        await self.client.unpin_message(chat_id, message_id)
+
     async def ban_user(self, user_id: int, until_date: datetime | None = None) -> None:
         """封禁用户
         Args:

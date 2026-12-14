@@ -230,6 +230,11 @@ class SettingsServices:
                 await AccountService(
                     self.app, self.session
                 ).calibrate_account_lifecycles(server_id=server_id)
+                from services.registration_announcement_service import (
+                    sync_registration_announcement,
+                )
+
+                await sync_registration_announcement(self.app, self.session, server_id)
                 return Result(
                     True,
                     TelegramMessage.render_markdown(
@@ -250,6 +255,16 @@ class SettingsServices:
             await self.handle_watch_time_disabled(server_id)
             remove_server_lifecycle_jobs(
                 getattr(self.app.state, "scheduler", None), server_id
+            )
+            from services.registration_announcement_service import (
+                sync_registration_announcement,
+            )
+
+            await sync_registration_announcement(
+                self.app,
+                self.session,
+                server_id,
+                close_reason="server_disabled",
             )
             invalidate_traffic_server_cache(self.app)
             return Result(
@@ -1039,6 +1054,7 @@ class SettingsServices:
         url: str,
         api_key: str,
         registration_expiry_months: int = 1,
+        registration_pin_announcement: bool = False,
         allow_request: bool = False,
         request_points_mode: str = "fixed",
         request_points_fixed: int = 0,
@@ -1126,6 +1142,7 @@ class SettingsServices:
                 api_key,
                 priority=0,
                 registration_expiry_months=registration_expiry_months,
+                registration_pin_announcement=registration_pin_announcement,
                 allow_request=allow_request,
                 request_points_mode=request_points_mode,
                 request_points_fixed=request_points_fixed,
@@ -1227,6 +1244,12 @@ class SettingsServices:
         remove_emby_heartbeat_job(scheduler, server_id)
         remove_server_lifecycle_jobs(scheduler, server_id)
         remove_server_translate_jobs(scheduler, server_id)
+        from services.registration_announcement_service import (
+            close_pinned_announcement_before_delete,
+        )
+
+        # 删除服务器记录前先取消其主群开放注册置顶公告并标记已关闭
+        await close_pinned_announcement_before_delete(self.app, self.session, server_id)
         if server_id in self.media_clients:
             del self.media_clients[server_id]
         if server_id in self.sonarr_clients:
