@@ -311,6 +311,19 @@ class SystemConfigResponse(BaseModel):
     points_checkin_lucky_interval: int = 7
     points_message_daily_cap: int = 20
     points_spam_threshold: int = 5
+    points_discount_enabled: bool = False
+    points_discount_active: bool = False
+    points_discount_scheduled: bool = False
+    points_discount_rate: float = 0.8
+    points_discount_label: str = "8折"
+    points_discount_start_at: str = "0"
+    points_discount_end_at: str = "0"
+    points_discount_apply_register: bool = True
+    points_discount_apply_renew: bool = True
+    points_discount_apply_generate_code: bool = False
+    points_discount_apply_request: bool = False
+    points_discount_apply_traffic_pack: bool = False
+    points_discount_pin_announcement: bool = False
     verification_timeout_minutes: int = 5
     account_delete_grace_days: int = 7
     account_renew_advance_days: int = 7
@@ -373,6 +386,16 @@ class PointsConfigUpdateDto(BaseModel):
     points_checkin_lucky_interval: int = 7
     points_message_daily_cap: int = 20
     points_spam_threshold: int = 5
+    points_discount_enabled: bool = False
+    points_discount_rate: float = 0.8
+    points_discount_start_at: str = "0"
+    points_discount_end_at: str = "0"
+    points_discount_apply_register: bool = True
+    points_discount_apply_renew: bool = True
+    points_discount_apply_generate_code: bool = False
+    points_discount_apply_request: bool = False
+    points_discount_apply_traffic_pack: bool = False
+    points_discount_pin_announcement: bool = False
 
 
 class PolicyConfigUpdateDto(BaseModel):
@@ -517,6 +540,7 @@ class MediaAccountDto(BaseModel):
     request_open: bool = False
     request_points_mode: str = "fixed"
     request_points_cost: int = 0
+    base_request_points_cost: int = 0
     tos: str | None = None
     allow_nfo: bool = True
     enable_watch_time: bool = True
@@ -548,6 +572,7 @@ class MediaAccountDto(BaseModel):
     traffic_pack_open: bool = False
     traffic_pack_points_mode: str = "fixed"
     traffic_pack_cost_score: int = DEFAULT_TRAFFIC_PACK_COST_SCORE
+    base_traffic_pack_cost_score: int = DEFAULT_TRAFFIC_PACK_COST_SCORE
     traffic_pack_size_gib: float = DEFAULT_TRAFFIC_PACK_SIZE_GIB
     traffic_pack_unit_bytes: int = DEFAULT_TRAFFIC_PACK_UNIT_BYTES
     can_points_renew: bool = True
@@ -569,6 +594,23 @@ class AvailableServerDto(BaseModel):
     has_external_verification: bool = False
     requires_points: bool = False
     points_cost: int = 0
+    base_points_cost: int = 0
+
+
+class PointsDiscountInfoDto(BaseModel):
+    """前端展示用的全局积分限时折扣摘要"""
+
+    active: bool = False
+    scheduled: bool = False
+    rate: float = 1.0
+    label: str = ""
+    start_at: str | None = None
+    end_at: str | None = None
+    apply_register: bool = True
+    apply_renew: bool = True
+    apply_generate_code: bool = False
+    apply_request: bool = False
+    apply_traffic_pack: bool = False
 
 
 class UserInfoDto(BaseModel):
@@ -582,6 +624,12 @@ class UserInfoDto(BaseModel):
     consecutive_checkin_count: int = 0
     warning_count: int
     renew_score: int
+    base_renew_score: int = 0
+    register_score: int = 0
+    generate_code_score: int = 0
+    points_discount: PointsDiscountInfoDto = Field(
+        default_factory=PointsDiscountInfoDto
+    )
     is_admin: bool = False
     is_group_member: bool = False
     has_username: bool = False

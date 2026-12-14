@@ -1110,7 +1110,7 @@ class RequestService:
             return 0
         renew_score = 0
         if target.request_points_mode != "fixed":
-            renew_score = await self.telegram_repo.get_renew_score()
+            renew_score = await self.telegram_repo.get_renew_score(scope="request")
         return calculate_request_points_cost(target, renew_score)
 
     async def resolve_request_cost_and_access(

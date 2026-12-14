@@ -180,6 +180,7 @@ async def get_system_config(request: Request, session: AsyncSession = Depends(ge
     llm_cfg = await repo.get_llm_config()
     meta_cfg = await repo.get_metadata_config()
     points_cfg = await repo.get_points_config()
+    discount_snapshot = await repo.get_points_discount_snapshot()
     policy_cfg = await repo.get_policy_config()
     ops_cfg = await repo.get_ops_config()
     watch_time_cfg = await repo.get_watch_time_config()
@@ -220,6 +221,9 @@ async def get_system_config(request: Request, session: AsyncSession = Depends(ge
         "tmdb_api_key_masked": "******" if meta_cfg["tmdb_api_key"] else "",
         "tvdb_api_key_masked": "******" if meta_cfg["tvdb_api_key"] else "",
         "effective_points_switches": await repo.get_effective_points_switches(),
+        "points_discount_active": discount_snapshot.active,
+        "points_discount_scheduled": discount_snapshot.scheduled,
+        "points_discount_label": discount_snapshot.label,
         **points_cfg,
         **policy_cfg,
         **ops_cfg,
@@ -450,6 +454,17 @@ async def toggle_system_setting_endpoint(
         raise HTTPException(status_code=500, detail=result.message)
     repo = ConfigRepository(session)
     new_value = await repo.get_settings(db_key)
+    if key == "enable_points":
+        from services.points_discount_announcement_service import (
+            sync_points_discount_announcement,
+        )
+
+        # 全局积分开关变动时同步折扣公告与调度（关闭时立即取消置顶并标记结束）
+        await sync_points_discount_announcement(
+            request.app,
+            session,
+            close_reason="points_disabled" if new_value != "true" else "manual",
+        )
     return {
         "success": True,
         "key": key,

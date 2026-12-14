@@ -645,6 +645,48 @@ class SettingsServices:
         if payload.points_message_daily_cap < 0 or payload.points_spam_threshold < 0:
             return Result(success=False, message="发言积分上限与刷屏阈值不能为负数")
 
+        from core.economy_policy import parse_discount_timestamp
+        from core.time_utils import utc_now
+
+        discount_rate = round(float(payload.points_discount_rate), 2)
+        if discount_rate < 0.01 or discount_rate > 0.99:
+            return Result(
+                success=False,
+                message="限时折扣系数必须在 0.01 到 0.99 之间（例如 0.8 表示 8 折）",
+            )
+        start_dt = parse_discount_timestamp(payload.points_discount_start_at)
+        end_dt = parse_discount_timestamp(payload.points_discount_end_at)
+        if payload.points_discount_enabled:
+            if end_dt is None or end_dt <= utc_now():
+                return Result(
+                    success=False,
+                    message="开启积分限时折扣时，必须设置晚于当前时间的截止时间",
+                )
+            if start_dt is not None and end_dt <= start_dt:
+                return Result(
+                    success=False,
+                    message="限时折扣截止时间必须晚于开始时间",
+                )
+            if not any(
+                (
+                    payload.points_discount_apply_register,
+                    payload.points_discount_apply_renew,
+                    payload.points_discount_apply_generate_code,
+                    payload.points_discount_apply_request,
+                    payload.points_discount_apply_traffic_pack,
+                )
+            ):
+                return Result(
+                    success=False,
+                    message="开启积分限时折扣时，请至少勾选一项适用范围",
+                )
+
+        prev_pin_enabled = (
+            await self.config_repo.get_settings(
+                ConfigRepository.KEY_POINTS_DISCOUNT_PIN_ANNOUNCEMENT, "false"
+            )
+            == "true"
+        )
         items = {
             ConfigRepository.KEY_POINTS_RENEW_MODE: payload.points_renew_mode,
             ConfigRepository.KEY_POINTS_RENEW_FIXED: str(payload.points_renew_fixed),
@@ -664,11 +706,58 @@ class SettingsServices:
             ConfigRepository.KEY_POINTS_SPAM_THRESHOLD: str(
                 payload.points_spam_threshold
             ),
+            ConfigRepository.KEY_POINTS_DISCOUNT_ENABLED: (
+                "true" if payload.points_discount_enabled else "false"
+            ),
+            ConfigRepository.KEY_POINTS_DISCOUNT_RATE: f"{discount_rate:.2f}",
+            ConfigRepository.KEY_POINTS_DISCOUNT_START_AT: (
+                str(int(start_dt.timestamp())) if start_dt is not None else "0"
+            ),
+            ConfigRepository.KEY_POINTS_DISCOUNT_END_AT: (
+                str(int(end_dt.timestamp())) if end_dt is not None else "0"
+            ),
+            ConfigRepository.KEY_POINTS_DISCOUNT_APPLY_REGISTER: (
+                "true" if payload.points_discount_apply_register else "false"
+            ),
+            ConfigRepository.KEY_POINTS_DISCOUNT_APPLY_RENEW: (
+                "true" if payload.points_discount_apply_renew else "false"
+            ),
+            ConfigRepository.KEY_POINTS_DISCOUNT_APPLY_GENERATE_CODE: (
+                "true" if payload.points_discount_apply_generate_code else "false"
+            ),
+            ConfigRepository.KEY_POINTS_DISCOUNT_APPLY_REQUEST: (
+                "true" if payload.points_discount_apply_request else "false"
+            ),
+            ConfigRepository.KEY_POINTS_DISCOUNT_APPLY_TRAFFIC_PACK: (
+                "true" if payload.points_discount_apply_traffic_pack else "false"
+            ),
+            ConfigRepository.KEY_POINTS_DISCOUNT_PIN_ANNOUNCEMENT: (
+                "true" if payload.points_discount_pin_announcement else "false"
+            ),
         }
         for key, value in items.items():
             await self.config_repo.set_settings(key, value)
 
-        return Result(success=True, message="积分、签到与续费规则已保存并生效")
+        from services.points_discount_announcement_service import (
+            DiscountCloseReason,
+            sync_points_discount_announcement,
+        )
+
+        close_reason: DiscountCloseReason = (
+            "pin_disabled"
+            if prev_pin_enabled and not payload.points_discount_pin_announcement
+            else "manual"
+        )
+        pin_sync = await sync_points_discount_announcement(
+            self.app,
+            self.session,
+            close_reason=close_reason,
+        )
+        warning_suffix = f"（{pin_sync['warning']}）" if pin_sync.get("warning") else ""
+        return Result(
+            success=True,
+            message=f"积分、签到与续费规则已保存并生效{warning_suffix}",
+        )
 
     @staticmethod
     def validate_server_pricing(

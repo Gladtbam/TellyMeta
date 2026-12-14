@@ -665,7 +665,18 @@
             document.getElementById('row-score').style.display = pointsOn ? 'flex' : 'none';
             document.getElementById('score').innerText = data.score;
             document.getElementById('row-renew-score').style.display = renewCostOn ? 'flex' : 'none';
-            document.getElementById('renew-score').innerText = data.renew_score;
+            const discountInfo = data.points_discount || {};
+            const renewScoreEl = document.getElementById('renew-score');
+            const baseRenew = Number(data.base_renew_score ?? data.renew_score ?? 0);
+            const currRenew = Number(data.renew_score ?? 0);
+            if (discountInfo.active && discountInfo.apply_renew && baseRenew > currRenew) {
+                const endHint = discountInfo.end_at
+                    ? ` · 截 ${new Date(discountInfo.end_at).toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}`
+                    : '';
+                renewScoreEl.innerHTML = `<s style="color:var(--hint-color); font-size:13px; margin-right:6px;">${baseRenew}</s><span>${currRenew}</span><span style="margin-left:6px; font-size:11px; padding:1px 6px; border-radius:999px; background:rgba(255,59,48,0.14); color:var(--destructive-text-color); font-weight:600;">${escapeHtml(discountInfo.label || '折扣')}${escapeHtml(endHint)}</span>`;
+            } else {
+                renewScoreEl.innerText = currRenew;
+            }
             if (document.getElementById('row-consecutive-checkin')) {
                 document.getElementById('row-consecutive-checkin').style.display = checkinOn ? 'flex' : 'none';
             }
@@ -732,12 +743,21 @@
                         tagClass = srv.registration_mode === 'default' ? 'score' : 'open';
                     }
 
+                    const hasRegDiscount = Boolean(
+                        discountInfo.active &&
+                        discountInfo.apply_register &&
+                        srv.requires_points &&
+                        Number(srv.base_points_cost || 0) > Number(srv.points_cost || 0)
+                    );
+                    const statusTagInner = hasRegDiscount
+                        ? `<s>${Number(srv.base_points_cost)}</s> ${Number(srv.points_cost)}分 · ${escapeHtml(discountInfo.label || '折扣')}`
+                        : escapeHtml(srv.status_label);
                     let cardHTML = `
                         <div class="item">
                             <div class="item-content">
-                                <span class="item-title">${srv.server_name} <span class="tag-type">${srv.server_type}</span></span>
+                                <span class="item-title">${escapeHtml(srv.server_name)} <span class="tag-type">${escapeHtml(srv.server_type)}</span></span>
                             </div>
-                            <span class="status-tag ${tagClass}">${srv.status_label}</span>
+                            <span class="status-tag ${tagClass}">${statusTagInner}</span>
                         </div>
                     `;
 

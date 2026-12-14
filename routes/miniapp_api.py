@@ -44,6 +44,7 @@ from models.schemas import (
     NotificationMarkReadDto,
     NotificationMarkReadResponse,
     OpsAlertLogsPageResponse,
+    PointsDiscountInfoDto,
     RequestLibraryDto,
     RequestSubmitDto,
     ToggleResponse,
@@ -309,6 +310,20 @@ def _build_user_info_dto(
     user = data["user"]
     media_accounts_data = data["media_accounts"]
     available_servers_data = data.get("available_servers", [])
+    effective_renew_score = int(data.get("renew_score", renew_score))
+    effective_base_renew_score = int(data.get("base_renew_score", renew_score))
+    effective_register_score = int(
+        data.get("register_score", effective_base_renew_score)
+    )
+    effective_generate_code_score = int(
+        data.get("generate_code_score", effective_base_renew_score)
+    )
+    raw_discount = data.get("points_discount")
+    discount_dto = (
+        PointsDiscountInfoDto(**raw_discount)
+        if isinstance(raw_discount, dict)
+        else PointsDiscountInfoDto()
+    )
 
     return UserInfoDto(
         id=user.id,
@@ -318,7 +333,11 @@ def _build_user_info_dto(
         checkin_count=user.checkin_count,
         consecutive_checkin_count=user.current_consecutive_checkin_count,
         warning_count=user.warning_count,
-        renew_score=int(renew_score),
+        renew_score=effective_renew_score,
+        base_renew_score=effective_base_renew_score,
+        register_score=effective_register_score,
+        generate_code_score=effective_generate_code_score,
+        points_discount=discount_dto,
         is_admin=is_admin,
         is_group_member=is_group_member,
         has_username=has_username,
@@ -353,6 +372,11 @@ def _build_user_info_dto(
                 request_open=bool(item.get("request_open", False)),
                 request_points_mode=str(item.get("request_points_mode") or "fixed"),
                 request_points_cost=int(item.get("request_points_cost", 0)),
+                base_request_points_cost=int(
+                    item.get(
+                        "base_request_points_cost", item.get("request_points_cost", 0)
+                    )
+                ),
                 tos=item.get("tos"),
                 enable_watch_time=bool(item.get("enable_watch_time", True)),
                 cycle_watch_time_seconds=int(item.get("cycle_watch_time_seconds", 0)),
@@ -402,6 +426,12 @@ def _build_user_info_dto(
                     item.get("traffic_pack_points_mode") or "fixed"
                 ),
                 traffic_pack_cost_score=int(item.get("traffic_pack_cost_score", 50)),
+                base_traffic_pack_cost_score=int(
+                    item.get(
+                        "base_traffic_pack_cost_score",
+                        item.get("traffic_pack_cost_score", 50),
+                    )
+                ),
                 traffic_pack_size_gib=float(item.get("traffic_pack_size_gib", 10.0)),
                 traffic_pack_unit_bytes=int(
                     item.get("traffic_pack_unit_bytes", DEFAULT_TRAFFIC_PACK_UNIT_BYTES)

@@ -4,6 +4,7 @@ from statistics import median
 from sqlalchemy import bindparam, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.economy_policy import PointsDiscountScope, evaluate_points_discount
 from core.time_utils import utc_now
 from models.orm import TelegramUser
 from repositories.config_repo import ConfigRepository
@@ -248,29 +249,39 @@ class TelegramRepository:
 
         await self.session.commit()
 
-    async def get_renew_score(self) -> int:
-        """获取续费/注册所需积分（支持固定积分或动态中位数模式）。
+    async def get_renew_score(self, *, scope: PointsDiscountScope | None = None) -> int:
+        """获取续费/注册所需积分（支持固定积分、动态中位数及限时折扣）。
+
+        Args:
+            scope: 可选折扣作用域（``register`` / ``renew`` / ``generate_code`` / ``request`` / ``traffic_pack``）；
+                为 ``None`` 时返回未打折的基础续费积分。
 
         Returns:
             int: 计算后的积分门槛。
         """
-        points_cfg = await ConfigRepository(self.session).get_points_config()
+        config_repo = ConfigRepository(self.session)
+        points_cfg = await config_repo.get_points_config()
         if points_cfg["points_renew_mode"] == "fixed":
-            return int(points_cfg["points_renew_fixed"])
+            base_score = int(points_cfg["points_renew_fixed"])
+        else:
+            min_score = int(points_cfg["points_renew_min"])
+            max_score = int(points_cfg["points_renew_max"])
 
-        min_score = int(points_cfg["points_renew_min"])
-        max_score = int(points_cfg["points_renew_max"])
+            stmt = select(TelegramUser.score).where(TelegramUser.score > 10)
+            result = await self.session.execute(stmt)
+            scores = result.scalars().all()
 
-        stmt = select(TelegramUser.score).where(TelegramUser.score > 10)
-        result = await self.session.execute(stmt)
-        scores = result.scalars().all()
+            if not scores:
+                base_score = min_score
+            else:
+                final_score = int(median(scores))
+                base_score = max(min_score, min(final_score, max_score))
 
-        if not scores:
-            return min_score
-
-        final_score = int(median(scores))
-
-        return max(min_score, min(final_score, max_score))
+        if scope is None:
+            return base_score
+        points_enabled = await config_repo.is_points_enabled()
+        discount = evaluate_points_discount(points_cfg, points_enabled=points_enabled)
+        return discount.effective_score(base_score, scope)
 
     # async def update_user_score(self, user_id: int, score: int):
     #     await self.session.execute(

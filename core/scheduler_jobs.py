@@ -46,6 +46,54 @@ EXPIRY_BAN_JOB_PREFIX = "expiry_ban_"
 GRACE_DELETE_REMINDER_JOB_PREFIX = "grace_delete_reminder_"
 GRACE_DELETE_JOB_PREFIX = "grace_delete_"
 REGISTRATION_CLOSE_JOB_PREFIX = "registration_close_"
+POINTS_DISCOUNT_START_JOB_ID = "points_discount_start"
+POINTS_DISCOUNT_END_JOB_ID = "points_discount_end"
+
+
+def remove_points_discount_jobs(
+    scheduler: AsyncIOScheduler | Any | None,
+) -> None:
+    """清理积分限时折扣的定时开始与定时结束单次任务。"""
+    _remove_job_if_exists(scheduler, POINTS_DISCOUNT_START_JOB_ID)
+    _remove_job_if_exists(scheduler, POINTS_DISCOUNT_END_JOB_ID)
+
+
+def schedule_points_discount_start_job(
+    scheduler: AsyncIOScheduler | Any | None,
+    *,
+    run_date: datetime,
+) -> None:
+    """调度积分限时折扣到点自动生效并同步主群置顶公告的单次任务。"""
+    if scheduler is None:
+        return
+    _ = DateTrigger
+    scheduler.add_job(
+        run_points_discount_start,
+        "date",
+        run_date=to_utc(run_date),
+        id=POINTS_DISCOUNT_START_JOB_ID,
+        replace_existing=True,
+        misfire_grace_time=None,
+    )
+
+
+def schedule_points_discount_end_job(
+    scheduler: AsyncIOScheduler | Any | None,
+    *,
+    run_date: datetime,
+) -> None:
+    """调度积分限时折扣到期自动关闭并取消主群置顶公告的单次任务。"""
+    if scheduler is None:
+        return
+    _ = DateTrigger
+    scheduler.add_job(
+        run_points_discount_end,
+        "date",
+        run_date=to_utc(run_date),
+        id=POINTS_DISCOUNT_END_JOB_ID,
+        replace_existing=True,
+        misfire_grace_time=None,
+    )
 
 
 def registration_close_job_id(server_id: int) -> str:
@@ -1222,6 +1270,70 @@ async def recover_registration_announcements_and_schedules(app: FastAPI) -> None
                     await sync_registration_announcement(app, session, server.id)
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.exception("启动恢复开放注册置顶公告与定时关闭任务失败: {}", exc)
+            await session.rollback()
+        finally:
+            await session.close()
+
+
+async def run_points_discount_start() -> None:
+    """单次事件调度入口：积分限时折扣到达开始时间后同步发布主群置顶公告。"""
+    from services.points_discount_announcement_service import (
+        sync_points_discount_announcement,
+    )
+
+    app = resolve_active_app()
+    if app is None:
+        return
+    async with async_session() as session:
+        try:
+            await sync_points_discount_announcement(app, session)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.exception("执行积分限时折扣开始公告同步任务失败: {}", exc)
+            await session.rollback()
+        finally:
+            await session.close()
+
+
+async def run_points_discount_end() -> None:
+    """单次事件调度入口：积分限时折扣到达截止时间后自动关闭并取消主群置顶公告。"""
+    from services.points_discount_announcement_service import (
+        handle_points_discount_expired,
+    )
+
+    app = resolve_active_app()
+    if app is None:
+        return
+    async with async_session() as session:
+        try:
+            await handle_points_discount_expired(app, session)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.exception("执行积分限时折扣结束自动关闭任务失败: {}", exc)
+            await session.rollback()
+        finally:
+            await session.close()
+
+
+async def recover_points_discount_announcement_and_schedules(app: FastAPI) -> None:
+    """应用启动时恢复积分限时折扣定时启停任务并校准停机期间到期的置顶公告。"""
+    from services.points_discount_announcement_service import (
+        handle_points_discount_expired,
+        sync_points_discount_announcement,
+    )
+
+    async with async_session() as session:
+        try:
+            config_repo = ConfigRepository(session)
+            snapshot = await config_repo.get_points_discount_snapshot()
+            (
+                pin_chat_id,
+                pin_msg_id,
+            ) = await config_repo.get_points_discount_pin_message()
+            if snapshot.active or snapshot.scheduled:
+                await sync_points_discount_announcement(app, session)
+            elif snapshot.enabled or (pin_chat_id and pin_msg_id):
+                await handle_points_discount_expired(app, session)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.exception("启动恢复积分限时折扣公告与定时任务失败: {}", exc)
             await session.rollback()
         finally:
             await session.close()

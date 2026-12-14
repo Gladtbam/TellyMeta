@@ -671,6 +671,49 @@
                     </div>
                 </div>
 
+                <!-- 积分限时折扣配置 -->
+                <div class="form-label" style="margin-top:4px; margin-bottom:0;">积分限时折扣活动</div>
+                <div class="card" style="margin-bottom:0; border:1px solid var(--secondary-bg-color);">
+                    <div class="item">
+                        <div class="item-content">
+                            <span class="item-title">开启积分限时折扣</span>
+                            <span class="item-subtitle" id="points-discount-status-hint">未开启</span>
+                        </div>
+                        <label class="switch"><input type="checkbox" id="points-discount-enabled" onchange="updatePointsDiscountFields()"><span class="slider"></span></label>
+                    </div>
+                    <div id="points-discount-fields" style="display:none; padding:10px 14px 14px; border-top:1px solid var(--secondary-bg-color);">
+                        <div class="form-group" style="margin-bottom:10px;">
+                            <label class="form-label">折扣系数（0.01 ~ 0.99，例如 0.8 表示 8 折）<span id="points-discount-rate-preview" style="color:var(--link-color); margin-left:6px;">8折</span></label>
+                            <input type="number" min="0.01" max="0.99" step="0.01" id="points-discount-rate" class="form-input" value="0.8" oninput="updatePointsDiscountRatePreview()">
+                        </div>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+                            <div class="form-group" style="margin-bottom:0;">
+                                <label class="form-label">开始时间（留空立即生效）</label>
+                                <input type="datetime-local" id="points-discount-start-picker" class="form-input">
+                            </div>
+                            <div class="form-group" style="margin-bottom:0;">
+                                <label class="form-label">截止时间（必填）</label>
+                                <input type="datetime-local" id="points-discount-end-picker" class="form-input">
+                            </div>
+                        </div>
+                        <div class="form-label" style="margin-bottom:6px;">折扣适用范围</div>
+                        <div class="checkbox-group" style="margin-bottom:10px;">
+                            <label class="checkbox-pill"><input type="checkbox" id="points-discount-apply-register" checked><span>积分自注册</span></label>
+                            <label class="checkbox-pill"><input type="checkbox" id="points-discount-apply-renew" checked><span>积分续期（含自动）</span></label>
+                            <label class="checkbox-pill"><input type="checkbox" id="points-discount-apply-generate-code"><span>生成激活码</span></label>
+                            <label class="checkbox-pill"><input type="checkbox" id="points-discount-apply-request"><span>按比例求片</span></label>
+                            <label class="checkbox-pill"><input type="checkbox" id="points-discount-apply-traffic-pack"><span>按比例流量包</span></label>
+                        </div>
+                        <div class="item" style="padding:4px 0 0; border:none; background:transparent;">
+                            <div class="item-content">
+                                <span class="item-title" style="font-size:14px;">主群发送折扣公告并置顶直至结束</span>
+                                <span class="item-subtitle" style="font-size:12px;">开启生效后自动发主群置顶；修改参数原地更新，到期或关闭自动取消置顶并标记结束</span>
+                            </div>
+                            <label class="switch"><input type="checkbox" id="points-discount-pin-announcement"><span class="slider"></span></label>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- 积分细粒度产出、消费与惩罚子开关 -->
                 <div class="form-label" style="margin-top:4px; margin-bottom:0;">积分细粒度子开关（9 项）</div>
                 <div class="section-hint" id="points-master-veto-hint" style="display:none; color:var(--destructive-text-color); margin:0;">
@@ -1609,7 +1652,18 @@
                 document.getElementById('points-checkin-lucky-interval').value = s.points_checkin_lucky_interval ?? 7;
                 document.getElementById('points-message-daily-cap').value = s.points_message_daily_cap ?? 20;
                 document.getElementById('points-spam-threshold').value = s.points_spam_threshold ?? 5;
+                document.getElementById('points-discount-enabled').checked = !!s.points_discount_enabled;
+                document.getElementById('points-discount-rate').value = s.points_discount_rate ?? 0.8;
+                setDateTimePickerFromTs('points-discount-start-picker', s.points_discount_start_at);
+                setDateTimePickerFromTs('points-discount-end-picker', s.points_discount_end_at);
+                document.getElementById('points-discount-apply-register').checked = s.points_discount_apply_register !== false;
+                document.getElementById('points-discount-apply-renew').checked = s.points_discount_apply_renew !== false;
+                document.getElementById('points-discount-apply-generate-code').checked = !!s.points_discount_apply_generate_code;
+                document.getElementById('points-discount-apply-request').checked = !!s.points_discount_apply_request;
+                document.getElementById('points-discount-apply-traffic-pack').checked = !!s.points_discount_apply_traffic_pack;
+                document.getElementById('points-discount-pin-announcement').checked = !!s.points_discount_pin_announcement;
                 updatePointsModeFields();
+                updatePointsDiscountFields(s.points_discount_active, s.points_discount_scheduled);
                 updatePointsConfigVisibility(pointsEnabled);
 
                 document.getElementById('toggle-verification').checked = !!s.enable_verification;
@@ -1789,7 +1843,60 @@
                 : `中位数 ${document.getElementById('points-renew-min').value || 100}-${document.getElementById('points-renew-max').value || 1000}`;
             const cMin = document.getElementById('points-checkin-min').value || 1;
             const cMax = document.getElementById('points-checkin-max').value || 3;
-            summary.innerText = `续费: ${renewText} · 签到: ${cMin}-${cMax}分`;
+            const discOn = document.getElementById('points-discount-enabled')?.checked;
+            const discText = discOn ? ` · 折扣: ${formatDiscountFoldLabel(document.getElementById('points-discount-rate')?.value)}` : '';
+            summary.innerText = `续费: ${renewText} · 签到: ${cMin}-${cMax}分${discText}`;
+        }
+
+        function setDateTimePickerFromTs(pickerId, rawTs) {
+            const el = document.getElementById(pickerId);
+            if (!el) return;
+            const ts = parseInt(rawTs, 10);
+            if (Number.isFinite(ts) && ts > 0) {
+                const d = new Date(ts * 1000);
+                el.value = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+            } else {
+                el.value = '';
+            }
+        }
+
+        function getTsStrFromDateTimePicker(pickerId) {
+            const el = document.getElementById(pickerId);
+            if (!el || !el.value) return '0';
+            const ms = new Date(el.value).getTime();
+            return Number.isFinite(ms) && ms > 0 ? String(Math.floor(ms / 1000)) : '0';
+        }
+
+        function formatDiscountFoldLabel(rawRate) {
+            const rate = parseFloat(rawRate);
+            if (!Number.isFinite(rate) || rate <= 0 || rate >= 1) return '--';
+            const fold = Math.round(rate * 1000) / 100;
+            return `${String(fold).replace(/\.0+$/, '').replace(/(\.\d*?)0+$/, '$1')}折`;
+        }
+
+        function updatePointsDiscountRatePreview() {
+            const el = document.getElementById('points-discount-rate-preview');
+            if (!el) return;
+            el.textContent = formatDiscountFoldLabel(document.getElementById('points-discount-rate')?.value);
+        }
+
+        function updatePointsDiscountFields(serverActive = null, serverScheduled = null) {
+            const enabled = !!document.getElementById('points-discount-enabled')?.checked;
+            const fields = document.getElementById('points-discount-fields');
+            if (fields) fields.style.display = enabled ? 'block' : 'none';
+            updatePointsDiscountRatePreview();
+            const hint = document.getElementById('points-discount-status-hint');
+            if (hint) {
+                if (!enabled) {
+                    hint.textContent = '未开启';
+                } else if (serverActive) {
+                    hint.textContent = `进行中（${formatDiscountFoldLabel(document.getElementById('points-discount-rate')?.value)}）`;
+                } else if (serverScheduled) {
+                    hint.textContent = '已预约待开始';
+                } else {
+                    hint.textContent = '已开启（保存后按起止时间生效）';
+                }
+            }
         }
 
         function updatePointsModeFields() {
@@ -1799,6 +1906,7 @@
         }
 
         async function savePointsConfig() {
+            const rawRate = parseFloat(document.getElementById('points-discount-rate')?.value);
             const payload = {
                 points_renew_mode: document.getElementById('points-renew-mode').value,
                 points_renew_fixed: parseIntOr('points-renew-fixed', 100),
@@ -1809,10 +1917,20 @@
                 points_checkin_consecutive_bonus: parseIntOr('points-checkin-consecutive-bonus', 2),
                 points_checkin_lucky_interval: parseIntOr('points-checkin-lucky-interval', 7),
                 points_message_daily_cap: parseIntOr('points-message-daily-cap', 20),
-                points_spam_threshold: parseIntOr('points-spam-threshold', 5)
+                points_spam_threshold: parseIntOr('points-spam-threshold', 5),
+                points_discount_enabled: !!document.getElementById('points-discount-enabled')?.checked,
+                points_discount_rate: Number.isFinite(rawRate) ? rawRate : 0.8,
+                points_discount_start_at: getTsStrFromDateTimePicker('points-discount-start-picker'),
+                points_discount_end_at: getTsStrFromDateTimePicker('points-discount-end-picker'),
+                points_discount_apply_register: !!document.getElementById('points-discount-apply-register')?.checked,
+                points_discount_apply_renew: !!document.getElementById('points-discount-apply-renew')?.checked,
+                points_discount_apply_generate_code: !!document.getElementById('points-discount-apply-generate-code')?.checked,
+                points_discount_apply_request: !!document.getElementById('points-discount-apply-request')?.checked,
+                points_discount_apply_traffic_pack: !!document.getElementById('points-discount-apply-traffic-pack')?.checked,
+                points_discount_pin_announcement: !!document.getElementById('points-discount-pin-announcement')?.checked
             };
             const res = await api('/system/points', 'POST', payload);
-            updatePointsConfigVisibility(document.getElementById('toggle-points').checked);
+            await loadData();
             closeModal('points-modal');
             tg.showAlert('✅ ' + (res.message || '积分配置已保存'));
         }

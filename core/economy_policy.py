@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from random import randint
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from models.orm import MediaUser, ServerInstance
@@ -679,3 +679,187 @@ def traffic_target_tier(is_traffic_suspended: bool, bal: TrafficBalance) -> int:
         if bal.total_remaining_bytes * 2 <= bal.total_pool_bytes:
             return 2
     return 3
+
+
+PointsDiscountScope = Literal[
+    "register",
+    "renew",
+    "generate_code",
+    "request",
+    "traffic_pack",
+]
+
+POINTS_DISCOUNT_SCOPE_LABELS: dict[PointsDiscountScope, str] = {
+    "register": "积分自注册",
+    "renew": "积分续期（含自动续期）",
+    "generate_code": "积分生成激活码",
+    "request": "按比例求片定价",
+    "traffic_pack": "按比例流量包定价",
+}
+
+
+def parse_discount_timestamp(raw_value: str | int | float | None) -> datetime | None:
+    """解析积分限时折扣时间戳（Unix 秒）为带 UTC 时区的 datetime；未设置或无效时返回 None。"""
+    if raw_value is None:
+        return None
+    try:
+        ts = float(str(raw_value).strip())
+    except TypeError, ValueError:
+        return None
+    if ts <= 0:
+        return None
+    try:
+        return datetime.fromtimestamp(ts, tz=UTC)
+    except OverflowError, OSError, ValueError:
+        return None
+
+
+def format_discount_label(rate: float) -> str:
+    """将 0.01~0.99 的折扣系数格式化为中文折数文案（如 ``0.8`` -> ``8折``、``0.75`` -> ``7.5折``）。"""
+    fold = round(float(rate) * 10.0, 2)
+    text = f"{fold:.2f}".rstrip("0").rstrip(".")
+    return f"{text}折"
+
+
+def apply_points_discount(base_score: int, rate: float) -> int:
+    """按折扣系数计算折后积分（正数基础分保底为 1 分，0 分保持 0 分）。"""
+    base = max(0, int(base_score))
+    if base <= 0:
+        return 0
+    clamped_rate = min(0.99, max(0.01, float(rate)))
+    return max(1, min(base, round(base * clamped_rate)))
+
+
+@dataclass(frozen=True, slots=True)
+class PointsDiscountSnapshot:
+    """全局积分限时折扣的生效态与作用域快照。"""
+
+    enabled: bool = False
+    active: bool = False
+    scheduled: bool = False
+    rate: float = 1.0
+    label: str = ""
+    start_at: datetime | None = None
+    end_at: datetime | None = None
+    apply_register: bool = True
+    apply_renew: bool = True
+    apply_generate_code: bool = False
+    apply_request: bool = False
+    apply_traffic_pack: bool = False
+    pin_announcement: bool = False
+
+    def applies_to(self, scope: PointsDiscountScope) -> bool:
+        """判断当前限时折扣是否正在生效且覆盖指定消费作用域。"""
+        if not self.active:
+            return False
+        scope_map: dict[PointsDiscountScope, bool] = {
+            "register": self.apply_register,
+            "renew": self.apply_renew,
+            "generate_code": self.apply_generate_code,
+            "request": self.apply_request,
+            "traffic_pack": self.apply_traffic_pack,
+        }
+        return bool(scope_map.get(scope, False))
+
+    def effective_score(self, base_score: int, scope: PointsDiscountScope) -> int:
+        """返回指定作用域在当前折扣策略下的实际扣分值。"""
+        base = max(0, int(base_score))
+        if not self.applies_to(scope):
+            return base
+        return apply_points_discount(base, self.rate)
+
+    def active_scope_labels(self) -> list[str]:
+        """返回已勾选的折扣作用域中文名称列表（供公告与前端展示）。"""
+        flags: tuple[tuple[PointsDiscountScope, bool], ...] = (
+            ("register", self.apply_register),
+            ("renew", self.apply_renew),
+            ("generate_code", self.apply_generate_code),
+            ("request", self.apply_request),
+            ("traffic_pack", self.apply_traffic_pack),
+        )
+        return [POINTS_DISCOUNT_SCOPE_LABELS[scope] for scope, on in flags if on]
+
+
+def evaluate_points_discount(
+    points_cfg: Mapping[str, Any],
+    *,
+    points_enabled: bool = True,
+    now: datetime | None = None,
+) -> PointsDiscountSnapshot:
+    """结合全局积分总开关、起止时间窗与子开关评估当前积分限时折扣快照。
+
+    Args:
+        points_cfg: ``ConfigRepository.get_points_config()`` 返回的配置字典。
+        points_enabled: 全局积分总开关状态（关闭时折扣一票否决为未生效）。
+        now: 可选当前 UTC 时间（测试注入用，默认取 ``utc_now()``）。
+
+    Returns:
+        包含开关状态、当前是否生效、是否待开始、折数与各作用域开关的快照对象。
+    """
+    from core.time_utils import to_utc, utc_now
+
+    current_now = to_utc(now) if now is not None else utc_now()
+    enabled = bool(points_cfg.get("points_discount_enabled", False))
+    try:
+        raw_rate = float(points_cfg.get("points_discount_rate", 0.8))
+    except TypeError, ValueError:
+        raw_rate = 0.8
+    valid_rate = 0.01 <= raw_rate <= 0.99
+    rate = round(raw_rate, 2) if valid_rate else 1.0
+
+    start_at = parse_discount_timestamp(points_cfg.get("points_discount_start_at"))
+    end_at = parse_discount_timestamp(points_cfg.get("points_discount_end_at"))
+
+    apply_register = bool(points_cfg.get("points_discount_apply_register", True))
+    apply_renew = bool(points_cfg.get("points_discount_apply_renew", True))
+    apply_generate_code = bool(
+        points_cfg.get("points_discount_apply_generate_code", False)
+    )
+    apply_request = bool(points_cfg.get("points_discount_apply_request", False))
+    apply_traffic_pack = bool(
+        points_cfg.get("points_discount_apply_traffic_pack", False)
+    )
+    pin_announcement = bool(points_cfg.get("points_discount_pin_announcement", False))
+
+    has_any_scope = any(
+        (
+            apply_register,
+            apply_renew,
+            apply_generate_code,
+            apply_request,
+            apply_traffic_pack,
+        )
+    )
+    in_window = (
+        end_at is not None
+        and end_at > current_now
+        and (start_at is None or start_at <= current_now)
+    )
+    scheduled = bool(
+        points_enabled
+        and enabled
+        and valid_rate
+        and has_any_scope
+        and start_at is not None
+        and end_at is not None
+        and start_at > current_now
+        and end_at > start_at
+    )
+    active = bool(
+        points_enabled and enabled and valid_rate and has_any_scope and in_window
+    )
+    return PointsDiscountSnapshot(
+        enabled=enabled,
+        active=active,
+        scheduled=scheduled,
+        rate=rate,
+        label=format_discount_label(rate) if valid_rate else "",
+        start_at=start_at,
+        end_at=end_at,
+        apply_register=apply_register,
+        apply_renew=apply_renew,
+        apply_generate_code=apply_generate_code,
+        apply_request=apply_request,
+        apply_traffic_pack=apply_traffic_pack,
+        pin_announcement=pin_announcement,
+    )

@@ -445,7 +445,9 @@ class AccountService:
                     f"{reason} 当前仅支持通过激活码注册该服务器。",
                 )
             user = await self.telegram_repo.get_or_create(user_id)
-            register_score = int(await self.telegram_repo.get_renew_score())
+            register_score = int(
+                await self.telegram_repo.get_renew_score(scope="register")
+            )
             if user.score >= register_score:
                 can_register = True
                 await self.telegram_repo.update_score(user_id, -register_score)
@@ -860,8 +862,10 @@ class AccountService:
             renew_score = 0
             if renew_channel == _RenewChannel.SCORE:
                 user = await self.telegram_repo.get_or_create(user_id)
-                # 纯门槛不打折：未达时长门槛时按完整续期积分计费
-                renew_score = int(await self.telegram_repo.get_renew_score())
+                # 纯门槛不按观看时长折算；若当前开启续期积分限时折扣则按折后积分计费
+                renew_score = int(
+                    await self.telegram_repo.get_renew_score(scope="renew")
+                )
                 if user.score < renew_score:
                     return Result(
                         False, f"续期失败，您的积分不足，续期需要 {renew_score} 积分。"
@@ -1154,7 +1158,9 @@ class AccountService:
             elif points_renew_open:
                 renew_channel = _RenewChannel.SCORE
                 tg_user = await self.telegram_repo.get_or_create(user_id)
-                renew_score = max(0, int(await self.telegram_repo.get_renew_score()))
+                renew_score = max(
+                    0, int(await self.telegram_repo.get_renew_score(scope="renew"))
+                )
                 if tg_user.score < renew_score:
                     return AutoRenewOutcome(
                         False,
@@ -1430,7 +1436,9 @@ class AccountService:
                     else "已开启自动续期：到达有效期且本周期观看度达 100% 时将自动免费续期。"
                 )
             else:
-                renew_score = max(0, int(await self.telegram_repo.get_renew_score()))
+                renew_score = max(
+                    0, int(await self.telegram_repo.get_renew_score(scope="renew"))
+                )
                 msg = f"已开启自动续期：到达有效期时将自动消耗 {renew_score} 积分续期。"
 
             return Result(True, msg, extra_data={"auto_renew": target_state})
@@ -1531,7 +1539,7 @@ class AccountService:
 
             assert server is not None
             renew_score = (
-                await self.telegram_repo.get_renew_score()
+                await self.telegram_repo.get_renew_score(scope="traffic_pack")
                 if server.traffic_pack_points_mode != "fixed"
                 else 0
             )
@@ -1801,7 +1809,7 @@ class AccountService:
             if not allowed:
                 return Result(False, reason)
             expires = server.code_expiry_days
-            score = int(await self.telegram_repo.get_renew_score())
+            score = int(await self.telegram_repo.get_renew_score(scope="generate_code"))
 
         if user.score < score:
             return Result(
@@ -3194,7 +3202,7 @@ class AccountService:
             user_score: int | None = None
             if economy.effective_points_renew:
                 points_renew_score = max(
-                    0, int(await self.telegram_repo.get_renew_score())
+                    0, int(await self.telegram_repo.get_renew_score(scope="renew"))
                 )
                 if auto_renew_flag:
                     tg_user = await self.telegram_repo.get_by_id(user_id)
@@ -3352,7 +3360,7 @@ class AccountService:
             grace_days = max(0, int(policy_cfg["account_delete_grace_days"]))
             economy = EffectiveEconomyContext.from_cache(fresh_srv)
             points_renew_score = (
-                max(0, int(await self.telegram_repo.get_renew_score()))
+                max(0, int(await self.telegram_repo.get_renew_score(scope="renew")))
                 if economy.effective_points_renew
                 else None
             )
@@ -3549,7 +3557,7 @@ class AccountService:
             grace_days = max(0, int(policy_cfg["account_delete_grace_days"]))
             economy = EffectiveEconomyContext.from_cache(fresh_srv)
             points_renew_score = (
-                max(0, int(await self.telegram_repo.get_renew_score()))
+                max(0, int(await self.telegram_repo.get_renew_score(scope="renew")))
                 if economy.effective_points_renew
                 else None
             )

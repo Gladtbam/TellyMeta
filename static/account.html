@@ -238,6 +238,9 @@
 
         let accountData = null;
         let userRenewScore = null;
+        let userBaseRenewScore = null;
+        let userGenerateCodeScore = null;
+        let userPointsDiscount = null;
         let trafficPackConfig = { enabled: true, costScore: 50, sizeGib: 10, packUnitBytes: 10 * 1024 ** 3 };
 
         /**
@@ -257,6 +260,9 @@
 
                 const data = await res.json();
                 userRenewScore = data.renew_score;
+                userBaseRenewScore = data.base_renew_score ?? data.renew_score;
+                userGenerateCodeScore = data.generate_code_score ?? data.base_renew_score ?? data.renew_score;
+                userPointsDiscount = data.points_discount || null;
                 const acc = data.media_accounts.find(item => item.server_id == serverId);
 
                 if (!acc) {
@@ -391,7 +397,13 @@
                 btnRedeemPack.style.display = acc.traffic_pack_open ? 'flex' : 'none';
             }
             if (packActionText && acc.traffic_pack_open) {
-                packActionText.textContent = `积分兑换流量包（${trafficPackConfig.costScore} 积分 / ${trafficPackConfig.sizeGib} GiB）`;
+                const basePack = Number(acc.base_traffic_pack_cost_score ?? trafficPackConfig.costScore);
+                const discLabel = userPointsDiscount?.active ? (userPointsDiscount.label || '折扣') : '';
+                if (userPointsDiscount?.active && basePack > trafficPackConfig.costScore) {
+                    packActionText.textContent = `积分兑换流量包（${trafficPackConfig.costScore} 积分，原价 ${basePack}，${discLabel} / ${trafficPackConfig.sizeGib} GiB）`;
+                } else {
+                    packActionText.textContent = `积分兑换流量包（${trafficPackConfig.costScore} 积分 / ${trafficPackConfig.sizeGib} GiB）`;
+                }
             }
 
             const btnGenerateCode = document.getElementById('btn-generate-code');
@@ -411,7 +423,12 @@
             }
             if (requestTextEl && acc.request_open) {
                 const reqCost = Number(acc.request_points_cost || 0);
-                requestTextEl.textContent = reqCost > 0 ? `求片（${reqCost} 积分/次）` : '求片';
+                const baseReqCost = Number(acc.base_request_points_cost ?? reqCost);
+                if (reqCost > 0 && userPointsDiscount?.active && baseReqCost > reqCost) {
+                    requestTextEl.textContent = `求片（${reqCost} 积分/次，原价 ${baseReqCost}，${userPointsDiscount.label || '折扣'}）`;
+                } else {
+                    requestTextEl.textContent = reqCost > 0 ? `求片（${reqCost} 积分/次）` : '求片';
+                }
             }
 
             const tosSection = document.getElementById('tos-section');
@@ -457,7 +474,10 @@
                     ? "当前周期观看度已达 100%，本次续期将通过保活免消耗积分，确认续期吗？"
                     : "当前周期观看度已达 100%，本次将通过保活免费续期，确认续期吗？";
             } else if (accountData && accountData.can_points_renew) {
-                const costHint = userRenewScore !== null ? `将消耗 ${userRenewScore} 积分` : "将按规则消耗积分";
+                let costHint = userRenewScore !== null ? `将消耗 ${userRenewScore} 积分` : "将按规则消耗积分";
+                if (userPointsDiscount?.active && userPointsDiscount.apply_renew && userBaseRenewScore > userRenewScore) {
+                    costHint = `限时 ${userPointsDiscount.label || '折扣'}，将消耗 ${userRenewScore} 积分（原价 ${userBaseRenewScore}）`;
+                }
                 confirmMsg = `确认要续期当前媒体账号吗？（${costHint}）`;
             }
             if (!confirm(confirmMsg)) return;
@@ -554,9 +574,14 @@
         }
 
         function showGenerateCodePopup() {
+            const codeCost = userGenerateCodeScore ?? userRenewScore;
+            let codeHint = codeCost !== null ? `将消耗 ${codeCost} 积分` : '将按当前积分规则扣分';
+            if (userPointsDiscount?.active && userPointsDiscount.apply_generate_code && userBaseRenewScore > codeCost) {
+                codeHint = `限时 ${userPointsDiscount.label || '折扣'}，将消耗 ${codeCost} 积分（原价 ${userBaseRenewScore}）`;
+            }
             tg.showPopup({
                 title: '选择邀请码类型',
-                message: '请选择您要生成的邀请码类型（将消耗等同续期积分）：',
+                message: `请选择您要生成的邀请码类型（${codeHint}）：`,
                 buttons: [
                     { id: 'signup', type: 'default', text: '注册码 (Signup)' },
                     { id: 'renew', type: 'default', text: '续期码 (Renew)' },

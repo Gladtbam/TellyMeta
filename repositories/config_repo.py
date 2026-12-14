@@ -83,6 +83,19 @@ class ConfigRepository:
     KEY_POINTS_CHECKIN_LUCKY_INTERVAL = "points:checkin_lucky_interval"
     KEY_POINTS_MESSAGE_DAILY_CAP = "points:message_daily_cap"
     KEY_POINTS_SPAM_THRESHOLD = "points:spam_threshold"
+    # 积分限时折扣配置键与主群置顶公告追踪键
+    KEY_POINTS_DISCOUNT_ENABLED = "points:discount_enabled"
+    KEY_POINTS_DISCOUNT_RATE = "points:discount_rate"
+    KEY_POINTS_DISCOUNT_START_AT = "points:discount_start_at"
+    KEY_POINTS_DISCOUNT_END_AT = "points:discount_end_at"
+    KEY_POINTS_DISCOUNT_APPLY_REGISTER = "points:discount_apply_register"
+    KEY_POINTS_DISCOUNT_APPLY_RENEW = "points:discount_apply_renew"
+    KEY_POINTS_DISCOUNT_APPLY_GENERATE_CODE = "points:discount_apply_generate_code"
+    KEY_POINTS_DISCOUNT_APPLY_REQUEST = "points:discount_apply_request"
+    KEY_POINTS_DISCOUNT_APPLY_TRAFFIC_PACK = "points:discount_apply_traffic_pack"
+    KEY_POINTS_DISCOUNT_PIN_ANNOUNCEMENT = "points:discount_pin_announcement"
+    KEY_POINTS_DISCOUNT_PIN_CHAT_ID = "points:discount_pin_chat_id"
+    KEY_POINTS_DISCOUNT_PIN_MESSAGE_ID = "points:discount_pin_message_id"
 
     # Policy / Grace Period Keys
     KEY_VERIFICATION_TIMEOUT_MINUTES = "policy:verification_timeout_minutes"
@@ -181,6 +194,18 @@ class ConfigRepository:
             cls.KEY_POINTS_CHECKIN_LUCKY_INTERVAL: "7",
             cls.KEY_POINTS_MESSAGE_DAILY_CAP: "20",
             cls.KEY_POINTS_SPAM_THRESHOLD: "5",
+            cls.KEY_POINTS_DISCOUNT_ENABLED: "false",
+            cls.KEY_POINTS_DISCOUNT_RATE: "0.8",
+            cls.KEY_POINTS_DISCOUNT_START_AT: "0",
+            cls.KEY_POINTS_DISCOUNT_END_AT: "0",
+            cls.KEY_POINTS_DISCOUNT_APPLY_REGISTER: "true",
+            cls.KEY_POINTS_DISCOUNT_APPLY_RENEW: "true",
+            cls.KEY_POINTS_DISCOUNT_APPLY_GENERATE_CODE: "false",
+            cls.KEY_POINTS_DISCOUNT_APPLY_REQUEST: "false",
+            cls.KEY_POINTS_DISCOUNT_APPLY_TRAFFIC_PACK: "false",
+            cls.KEY_POINTS_DISCOUNT_PIN_ANNOUNCEMENT: "false",
+            cls.KEY_POINTS_DISCOUNT_PIN_CHAT_ID: "",
+            cls.KEY_POINTS_DISCOUNT_PIN_MESSAGE_ID: "",
             cls.KEY_VERIFICATION_TIMEOUT_MINUTES: "5",
             cls.KEY_ACCOUNT_DELETE_GRACE_DAYS: "7",
             cls.KEY_ACCOUNT_RENEW_ADVANCE_DAYS: "7",
@@ -383,6 +408,15 @@ class ConfigRepository:
             for field, (db_key, _) in cls.POINTS_SUB_SWITCHES.items()
         }
 
+        try:
+            discount_rate = round(
+                float(source.get(cls.KEY_POINTS_DISCOUNT_RATE) or "0.8"), 2
+            )
+        except TypeError, ValueError:
+            discount_rate = 0.8
+        if discount_rate < 0.01 or discount_rate > 0.99:
+            discount_rate = 0.8
+
         return {
             **sub_switches,
             "points_renew_mode": renew_mode,
@@ -395,6 +429,38 @@ class ConfigRepository:
             "points_checkin_lucky_interval": checkin_lucky_interval,
             "points_message_daily_cap": message_daily_cap,
             "points_spam_threshold": spam_threshold,
+            "points_discount_enabled": (
+                source.get(cls.KEY_POINTS_DISCOUNT_ENABLED, "false") == "true"
+            ),
+            "points_discount_rate": discount_rate,
+            "points_discount_start_at": str(
+                source.get(cls.KEY_POINTS_DISCOUNT_START_AT) or "0"
+            ).strip()
+            or "0",
+            "points_discount_end_at": str(
+                source.get(cls.KEY_POINTS_DISCOUNT_END_AT) or "0"
+            ).strip()
+            or "0",
+            "points_discount_apply_register": (
+                source.get(cls.KEY_POINTS_DISCOUNT_APPLY_REGISTER, "true") == "true"
+            ),
+            "points_discount_apply_renew": (
+                source.get(cls.KEY_POINTS_DISCOUNT_APPLY_RENEW, "true") == "true"
+            ),
+            "points_discount_apply_generate_code": (
+                source.get(cls.KEY_POINTS_DISCOUNT_APPLY_GENERATE_CODE, "false")
+                == "true"
+            ),
+            "points_discount_apply_request": (
+                source.get(cls.KEY_POINTS_DISCOUNT_APPLY_REQUEST, "false") == "true"
+            ),
+            "points_discount_apply_traffic_pack": (
+                source.get(cls.KEY_POINTS_DISCOUNT_APPLY_TRAFFIC_PACK, "false")
+                == "true"
+            ),
+            "points_discount_pin_announcement": (
+                source.get(cls.KEY_POINTS_DISCOUNT_PIN_ANNOUNCEMENT, "false") == "true"
+            ),
         }
 
     @classmethod
@@ -537,6 +603,16 @@ class ConfigRepository:
             self.KEY_POINTS_CHECKIN_LUCKY_INTERVAL,
             self.KEY_POINTS_MESSAGE_DAILY_CAP,
             self.KEY_POINTS_SPAM_THRESHOLD,
+            self.KEY_POINTS_DISCOUNT_ENABLED,
+            self.KEY_POINTS_DISCOUNT_RATE,
+            self.KEY_POINTS_DISCOUNT_START_AT,
+            self.KEY_POINTS_DISCOUNT_END_AT,
+            self.KEY_POINTS_DISCOUNT_APPLY_REGISTER,
+            self.KEY_POINTS_DISCOUNT_APPLY_RENEW,
+            self.KEY_POINTS_DISCOUNT_APPLY_GENERATE_CODE,
+            self.KEY_POINTS_DISCOUNT_APPLY_REQUEST,
+            self.KEY_POINTS_DISCOUNT_APPLY_TRAFFIC_PACK,
+            self.KEY_POINTS_DISCOUNT_PIN_ANNOUNCEMENT,
         )
         source: dict[str, str] = {}
         for key in keys:
@@ -544,6 +620,45 @@ class ConfigRepository:
             if val is not None:
                 source[key] = val
         return self._build_points_config(source)
+
+    async def get_points_discount_snapshot(self):
+        """读取最新配置并计算当前积分限时折扣生效快照。"""
+        from core.economy_policy import evaluate_points_discount
+
+        points_enabled = await self.is_points_enabled()
+        points_cfg = await self.get_points_config()
+        return evaluate_points_discount(points_cfg, points_enabled=points_enabled)
+
+    async def get_points_discount_pin_message(self) -> tuple[int | None, int | None]:
+        """读取当前已置顶的积分限时折扣主群公告 ``(chat_id, message_id)``。"""
+        raw_chat = await self.get_settings(self.KEY_POINTS_DISCOUNT_PIN_CHAT_ID, "")
+        raw_msg = await self.get_settings(self.KEY_POINTS_DISCOUNT_PIN_MESSAGE_ID, "")
+        chat_id = None
+        msg_id = None
+        try:
+            if raw_chat and int(raw_chat) != 0:
+                chat_id = int(raw_chat)
+        except TypeError, ValueError:
+            chat_id = None
+        try:
+            if raw_msg and int(raw_msg) > 0:
+                msg_id = int(raw_msg)
+        except TypeError, ValueError:
+            msg_id = None
+        return chat_id, msg_id
+
+    async def update_points_discount_pin_message(
+        self, *, chat_id: int | None, message_id: int | None
+    ) -> None:
+        """持久化或清空当前积分限时折扣主群置顶公告的群组与消息 ID。"""
+        await self.set_settings(
+            self.KEY_POINTS_DISCOUNT_PIN_CHAT_ID,
+            str(chat_id) if chat_id else "",
+        )
+        await self.set_settings(
+            self.KEY_POINTS_DISCOUNT_PIN_MESSAGE_ID,
+            str(message_id) if message_id else "",
+        )
 
     @classmethod
     def _build_policy_config(cls, source: dict[str, str]) -> dict[str, int]:

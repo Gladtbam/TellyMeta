@@ -636,7 +636,17 @@ class UserService:
             包含 Telegram 用户记录、各媒体账号明细及可注册服务器的聚合字典。
         """
         user = await self.telegram_repo.get_or_create(user_id)
-        renew_score = int(await self.telegram_repo.get_renew_score())
+        base_renew_score = int(await self.telegram_repo.get_renew_score())
+        discount = await self.config_repo.get_points_discount_snapshot()
+        renew_score = discount.effective_score(base_renew_score, "renew")
+        register_score = discount.effective_score(base_renew_score, "register")
+        generate_code_score = discount.effective_score(
+            base_renew_score, "generate_code"
+        )
+        request_base_score = discount.effective_score(base_renew_score, "request")
+        traffic_pack_base_score = discount.effective_score(
+            base_renew_score, "traffic_pack"
+        )
         global_watch_time_enabled = await self.config_repo.is_watch_time_enabled()
         global_traffic_enabled = await self.config_repo.is_traffic_enabled()
         global_points_enabled = (
@@ -696,7 +706,12 @@ class UserService:
                     global_watch_time_enabled, server
                 )
                 enable_traffic = is_traffic_effective(global_traffic_enabled, server)
-                request_points_cost = calculate_request_points_cost(server, renew_score)
+                request_points_cost = calculate_request_points_cost(
+                    server, request_base_score
+                )
+                base_request_points_cost = calculate_request_points_cost(
+                    server, base_renew_score
+                )
                 request_open, _, _ = evaluate_request_access(
                     server,
                     cost=request_points_cost,
@@ -710,7 +725,12 @@ class UserService:
                     global_traffic_enabled=global_traffic_enabled,
                 )
                 pack_cost = (
-                    calculate_traffic_pack_points_cost(server, renew_score)
+                    calculate_traffic_pack_points_cost(server, traffic_pack_base_score)
+                    if server is not None
+                    else DEFAULT_TRAFFIC_PACK_COST_SCORE
+                )
+                base_pack_cost = (
+                    calculate_traffic_pack_points_cost(server, base_renew_score)
                     if server is not None
                     else DEFAULT_TRAFFIC_PACK_COST_SCORE
                 )
@@ -772,6 +792,7 @@ class UserService:
                             server.request_points_mode if server else "fixed"
                         ),
                         "request_points_cost": request_points_cost,
+                        "base_request_points_cost": base_request_points_cost,
                         "tos": server.tos if server else None,
                         "enable_watch_time": enable_watch_time,
                         "cycle_watch_time_seconds": cycle_watch,
@@ -816,6 +837,7 @@ class UserService:
                             server.traffic_pack_points_mode if server else "fixed"
                         ),
                         "traffic_pack_cost_score": pack_cost,
+                        "base_traffic_pack_cost_score": base_pack_cost,
                         "traffic_pack_size_gib": pack_size_gib,
                         "traffic_pack_unit_bytes": pack_unit_bytes,
                         "can_points_renew": enable_points_renew,
@@ -865,14 +887,14 @@ class UserService:
                 if not enable_points_register:
                     reason = "当前仅开放激活码注册，请使用注册激活码或联系管理员。"
                     status_label = "需激活码"
-                elif user.score >= renew_score:
+                elif user.score >= register_score:
                     can_register = True
-                    status_label = f"需{renew_score}积分"
+                    status_label = f"需{register_score}积分"
                 else:
                     reason = (
-                        f"积分不足，注册需要 {renew_score} 积分（当前 {user.score}）"
+                        f"积分不足，注册需要 {register_score} 积分（当前 {user.score}）"
                     )
-                    status_label = f"需{renew_score}积分"
+                    status_label = f"需{register_score}积分"
             else:
                 reason = "未知的注册模式"
                 status_label = "不可用"
@@ -895,7 +917,8 @@ class UserService:
                     "tos": srv.tos,
                     "has_external_verification": mode == RegistrationMode.EXTERNAL,
                     "requires_points": requires_points,
-                    "points_cost": renew_score if requires_points else 0,
+                    "points_cost": register_score if requires_points else 0,
+                    "base_points_cost": base_renew_score if requires_points else 0,
                 }
             )
 
@@ -909,6 +932,25 @@ class UserService:
             **effective_points,
             "enable_watch_time": global_watch_time_enabled,
             "enable_traffic": global_traffic_enabled,
+            "base_renew_score": base_renew_score,
+            "renew_score": renew_score,
+            "register_score": register_score,
+            "generate_code_score": generate_code_score,
+            "points_discount": {
+                "active": discount.active,
+                "scheduled": discount.scheduled,
+                "rate": discount.rate,
+                "label": discount.label,
+                "start_at": discount.start_at.isoformat()
+                if discount.start_at
+                else None,
+                "end_at": discount.end_at.isoformat() if discount.end_at else None,
+                "apply_register": discount.apply_register,
+                "apply_renew": discount.apply_renew,
+                "apply_generate_code": discount.apply_generate_code,
+                "apply_request": discount.apply_request,
+                "apply_traffic_pack": discount.apply_traffic_pack,
+            },
         }
 
     async def get_user_info(self, user_id: int) -> Result:
