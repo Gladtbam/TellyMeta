@@ -1,4 +1,5 @@
-import random
+import secrets
+import string
 from collections.abc import AsyncGenerator
 from typing import Any, override
 
@@ -20,6 +21,9 @@ from models.jellyfin import (
 )
 from models.protocols import BaseItem
 from services.media_service import ActiveSession, MediaService
+
+_PASSWORD_ALPHABET = string.ascii_letters + string.digits
+_PASSWORD_LENGTH = 12
 
 
 class JellyfinClient(
@@ -69,16 +73,17 @@ class JellyfinClient(
     @override
     async def create(self, name: str) -> tuple[UserDto | None, str | None]:
         """创建用户。
+
         Args:
             name (str): 用户名。
+
         Returns:
-            User: 创建的 Jellyfin 用户对象。
+            tuple[UserDto | None, str | None]: 创建成功的 Jellyfin 用户对象与随机密码，失败时返回 ``(None, None)``。
         """
         url = "/Users/New"
+        # 使用密码学安全的随机数生成器构造初始密码，避免伪随机可预测风险
         pw = "".join(
-            random.sample(
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", k=12
-            )
+            secrets.choice(_PASSWORD_ALPHABET) for _ in range(_PASSWORD_LENGTH)
         )
         payload = {"Name": name, "Password": pw}
 
@@ -255,16 +260,17 @@ class JellyfinClient(
     @override
     async def post_password(self, user_id: str, reset_password: bool = False) -> str:
         """更新用户密码。
+
         Args:
             user_id (str): Jellyfin 用户的唯一标识符。
             reset_password (bool): 是否重置密码，默认为 False。
+
         Returns:
-            str: 新密码，如果更新失败则返回 None。
+            str: 本次生成并提交的新密码。
         """
+        # 使用密码学安全的随机数生成器构造重置密码，避免伪随机可预测风险
         passwd = "".join(
-            random.sample(
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", k=12
-            )
+            secrets.choice(_PASSWORD_ALPHABET) for _ in range(_PASSWORD_LENGTH)
         )
         url = "/Users/Password"
         params = {"userId": user_id}
