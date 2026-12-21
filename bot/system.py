@@ -395,6 +395,7 @@ async def group_message_handler(
             text=text,
             topic_id=topic_id,
             is_ignored_keyword=is_ignored_keyword,
+            is_flood_spam=bool(flood_result),
         )
         if game_feedback:
             await safe_reply(event, game_feedback, delete_after=10)

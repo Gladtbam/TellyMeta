@@ -452,7 +452,21 @@ class GameService:
         file: Any = None,
         force: bool = False,
     ) -> int | None:
-        """发送或节流原地编辑主群游戏卡片，防高频更新触发 Telegram 限流。"""
+        """发送或节流原地编辑主群游戏卡片，防高频更新触发 Telegram 限流。
+
+        Args:
+            round_obj: 当前游戏局 ORM 对象（首次发送后会回写 ``message_id``）。
+            text: Markdown 格式卡片正文。
+            buttons: 可选内联按钮布局；``clear_buttons=True`` 时忽略。
+            clear_buttons: 为 ``True`` 时显式清除原消息按钮（结榜/取消时使用）。
+            file: 可选附带图片或媒体文件（如猜片剧照、数独盘面预览）。
+            force: 为 ``True`` 时跳过 1.5s 节流间隔立即编辑（阶段推进/结榜必传）。
+
+        Returns:
+            主群游戏卡片的 Telegram 消息 ID；发送失败或无客户端时返回当前值或 ``None``。
+
+        副作用：调用 Telethon 群发或编辑消息，更新 ``round_obj.message_id`` 与内存节流时间戳。
+        """
         client = getattr(getattr(self.app, "state", None), "telethon_client", None)
         if client is None:
             return round_obj.message_id
@@ -895,6 +909,7 @@ class GameService:
                     )
                 )
 
+            empty_pool_ids: list[int] = state.get("empty_pool_user_ids") or []
             if awards:
                 lines.append("")
                 lines.append("🏆 获奖名单：")
@@ -907,8 +922,20 @@ class GameService:
                             t"- [{role}] [{uname}](tg://user?id={award.user_id}) — **{award.reward_summary}**{pending_note}"
                         )
                     )
-            else:
+            elif not empty_pool_ids:
                 lines.append("本局无获奖记录。")
+
+            # 若有胜者或参与者因个体奖池为空未获发奖，按 US #26 明确友好提示且不扣今日次数
+            if empty_pool_ids:
+                mentions = "、".join(
+                    TelegramMessage.render_markdown(
+                        t"[{names.get(str(uid)) or str(uid)}](tg://user?id={uid})"
+                    )
+                    for uid in empty_pool_ids
+                )
+                lines.append(
+                    f"ℹ️ {mentions} 当前暂无符合账号资格的可用奖励，本次不消耗今日获奖次数。"
+                )
 
         buttons = self._build_pending_claim_buttons(awards) if ended_reason else []
         return "\n".join(lines), (buttons or None)
@@ -1225,6 +1252,7 @@ class GameService:
         text: str,
         topic_id: int | None,
         is_ignored_keyword: bool,
+        is_flood_spam: bool = False,
     ) -> str | None:
         """处理主群文本消息：有进行中局时路由同话题作答，无局时按话题隔离更新内存掉落计数。
 
@@ -1236,6 +1264,7 @@ class GameService:
             text: 已去除首尾空白的消息正文。
             topic_id: Forum Topic ID（普通群为 ``None``）。
             is_ignored_keyword: 是否命中群聊水贴过滤词表。
+            is_flood_spam: 是否已被 ``ScoreService`` 防刷屏检测判定为连续刷屏消息。
 
         Returns:
             若需向发言者回复 10 秒自毁的短纠错提示，返回提示文本；否则返回 ``None``。
@@ -1265,9 +1294,10 @@ class GameService:
             return None
 
         bucket = self.drop_state.get_topic_bucket(topic_id)
-        # 水贴关键词、长度 < 2 的单字水贴或同一人在当前话题连续有效发言不计入进度
+        # 水贴关键词、防刷屏触发消息、长度 < 2 的单字水贴或同一人在当前话题连续有效发言不计入进度
         if (
             is_ignored_keyword
+            or is_flood_spam
             or len(text.strip()) < 2
             or bucket.last_counted_user_id == user_id
         ):
@@ -1338,41 +1368,63 @@ class GameService:
         include_participation: bool,
         excluded_user_ids: set[int],
     ) -> None:
-        """为数字炸弹主奖得主与可选安全参与者依次按资格与每日上限发奖。"""
+        """为数字炸弹主奖得主与可选安全参与者依次按资格与每日上限发奖，并记录空奖池提示名单。
+
+        Args:
+            round_obj: 当前结算的数字炸弹游戏局对象。
+            state: 游戏局内存状态字典（含安全参与者列表与名称快照）。
+            cfg: 本局生效的游戏配置字典。
+            winner_user_id: 主奖得主 Telegram 用户 ID（可能为 ``None``）。
+            winner_tier: 主奖奖励档位。
+            include_participation: 是否向其余安全参与者发放轻量参与奖。
+            excluded_user_ids: 需排除发奖的用户 ID 集合（例如踩雷者）。
+
+        副作用：发放奖励并写入获奖记录；若有符合资格但个体奖池为空的用户，写回
+        ``state["empty_pool_user_ids"]`` 供结榜卡片展示友好提示且不消耗每日获奖次数。
+        """
+        empty_pool_user_ids: list[int] = []
         if winner_user_id is not None:
             ok_elig, _ = await self._check_user_award_eligibility(
                 round_obj=round_obj, user_id=winner_user_id, cfg=cfg
             )
             if ok_elig:
-                await self._grant_and_record_award(
+                granted, award = await self._grant_and_record_award(
                     round_obj=round_obj,
                     user_id=winner_user_id,
                     rank=1,
                     tier=winner_tier,
                     cfg=cfg,
                 )
+                if granted.empty_pool or award is None:
+                    empty_pool_user_ids.append(winner_user_id)
 
-        if not include_participation:
-            return
+        if include_participation:
+            rank = 2
+            for uid in state.get("safe_participant_ids") or []:
+                if uid == winner_user_id or uid in excluded_user_ids:
+                    continue
+                ok_elig, _ = await self._check_user_award_eligibility(
+                    round_obj=round_obj, user_id=uid, cfg=cfg
+                )
+                if not ok_elig:
+                    continue
+                granted, award = await self._grant_and_record_award(
+                    round_obj=round_obj,
+                    user_id=uid,
+                    rank=rank,
+                    tier="participation",
+                    cfg=cfg,
+                )
+                if granted.empty_pool or award is None:
+                    if uid not in empty_pool_user_ids:
+                        empty_pool_user_ids.append(uid)
+                elif granted.granted and award is not None:
+                    rank += 1
 
-        rank = 2
-        for uid in state.get("safe_participant_ids") or []:
-            if uid == winner_user_id or uid in excluded_user_ids:
-                continue
-            ok_elig, _ = await self._check_user_award_eligibility(
-                round_obj=round_obj, user_id=uid, cfg=cfg
-            )
-            if not ok_elig:
-                continue
-            granted, award = await self._grant_and_record_award(
-                round_obj=round_obj,
-                user_id=uid,
-                rank=rank,
-                tier="participation",
-                cfg=cfg,
-            )
-            if granted.granted and award is not None:
-                rank += 1
+        if empty_pool_user_ids:
+            state["empty_pool_user_ids"] = empty_pool_user_ids
+            round_obj.state_json = json.dumps(state, ensure_ascii=False)
+            await self.game_repo.save_round(round_obj)
 
     async def _handle_bomb_guess(
         self,
@@ -1633,10 +1685,7 @@ class GameService:
         cfg: dict[str, Any],
     ) -> tuple[bool, str]:
         """校验管理员参与开关、本局防重与按业务时区自然日统计的单人每日获奖上限。"""
-        admin_ids: set[int] = getattr(
-            getattr(self.app, "state", None), "admin_ids", set()
-        )
-        if not cfg.get("allow_admin_participate", True) and user_id in admin_ids:
+        if self._is_admin_blocked(user_id, cfg):
             return False, "管理员当前已设为不参与小游戏领奖。"
 
         if await self.game_repo.has_user_award_in_round(round_obj.id, user_id):
@@ -1746,7 +1795,17 @@ class GameService:
     async def handle_pending_code_claim(
         self, award_id: int, clicker_user_id: int
     ) -> tuple[bool, str]:
-        """处理私聊失败激活码的限时本人一次性补领回调（严守 ADR-0005 不落站内收件箱）。"""
+        """处理私聊失败激活码的限时本人一次性补领回调（严守 ADR-0005 不落站内收件箱）。
+
+        Args:
+            award_id: 待补领的 ``GameAwardRecord`` 主键 ID。
+            clicker_user_id: 点击补领内联按钮的 Telegram 用户 ID（必须与中奖本人一致）。
+
+        Returns:
+            ``(claimed, toast_message)`` 二元组；拒绝或私聊仍不可达时返回明确提示。
+
+        副作用：向中奖本人私聊直发明文激活码，成功或超期时持久化更新 ``claim_status``。
+        """
         async with self.drop_state.round_lock:
             award = await self.game_repo.get_award_by_id(award_id)
             if award is None or award.active_code_id is None:

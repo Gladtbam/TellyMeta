@@ -3450,6 +3450,10 @@
         function syncToggleVisualState(key, enabled) {
             if (key === 'enable_points') {
                 updatePointsConfigVisibility(enabled);
+                // 积分总开关变更会直接影响限时小游戏可用奖励池，若游戏开关已开启则即时刷新摘要状态
+                if (document.getElementById('toggle-chat-drop-games')?.checked) {
+                    loadGamesConfig().catch(() => {});
+                }
             } else if (key.startsWith('enable_points_')) {
                 const masterEl = document.getElementById('toggle-points');
                 updatePointsSubSwitchesVisibility(!!(masterEl && masterEl.checked));
@@ -3463,6 +3467,10 @@
                 updateWatchTimeVisibility(enabled);
             } else if (key === 'enable_traffic') {
                 updateTrafficVisibility(enabled);
+                // 流量总开关变更同样影响小游戏可用奖励池，即时同步后台有效态提示
+                if (document.getElementById('toggle-chat-drop-games')?.checked) {
+                    loadGamesConfig().catch(() => {});
+                }
             } else if (key === 'enable_chat_drop_games') {
                 updateGamesVisibility(enabled);
                 // 实时刷新后端有效可用态，避免沿用旧开关态缓存造成摘要提示失真

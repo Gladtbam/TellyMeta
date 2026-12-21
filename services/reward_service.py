@@ -444,7 +444,21 @@ class CommunityRewardService:
         log_context: str = "社区奖励恢复媒体账号",
         choice_fn: Callable[[Sequence[Any]], Any] = choice,
     ) -> GrantedReward | None:
-        """按优先级梯队选取 1 个媒体账号直接延长有效期，遵守 ADR-0002 并在上游失败时发运维告警。"""
+        """按优先级梯队选取 1 个媒体账号直接延长有效期，遵守 ADR-0002 并在上游失败时发运维告警。
+
+        Args:
+            eligibility: 目标 Telegram 用户的奖励资格快照（含候选延寿账号列表）。
+            extend_days: 本次延长的有效天数（<= 0 时直接返回 ``None``）。
+            label: 奖励展示标签，留空时默认生成 ``"{extend_days}天延寿"``。
+            log_context: 写入日志与运维告警的操作上下文描述。
+            choice_fn: 同梯队候选随机选择函数（支持测试注入）。
+
+        Returns:
+            成功发放时返回 ``GrantedReward``；无可用账号或上游均失败时返回 ``None``。
+
+        副作用：获取账号级并发锁、按需调用外部媒体服务器解封账号、更新数据库有效期、
+        重排账号生命周期定时任务，以及在上游解封失败时发射运维告警。
+        """
         if extend_days <= 0:
             return None
         remaining = list(eligibility.extend_targets)
@@ -534,7 +548,21 @@ class CommunityRewardService:
         log_context: str = "社区奖励流量包解除超流停用",
         choice_fn: Callable[[Sequence[Any]], Any] = choice,
     ) -> GrantedReward | None:
-        """按优先级梯队选取 1 个有限流媒体账号发放当期流量包并按 ADR-0002 安全解封。"""
+        """按优先级梯队选取 1 个有限流媒体账号发放当期流量包并按 ADR-0002 安全解封。
+
+        Args:
+            eligibility: 目标 Telegram 用户的奖励资格快照（含候选限流账号列表）。
+            traffic_pack_ratio: 相对服务器单份流量包规格的发放倍率（<= 0 时返回 ``None``）。
+            label: 奖励展示标签，留空时默认生成 ``"当期流量包"``。
+            log_context: 写入日志与运维告警的操作上下文描述。
+            choice_fn: 同梯队候选随机选择函数（支持测试注入）。
+
+        Returns:
+            成功发放时返回 ``GrantedReward``（含增补字节数、解封及重试状态）；无可用账号时返回 ``None``。
+
+        副作用：获取账号级并发锁、累加 ``traffic_pack_bytes`` 并提交数据库事务、
+        同步流量告警标记；若账号原处于超流停用且恢复正余量，则尝试解封媒体账号并在失败时调度后台重试与发射运维告警。
+        """
         if traffic_pack_ratio <= 0:
             return None
         remaining = list(eligibility.traffic_targets)
