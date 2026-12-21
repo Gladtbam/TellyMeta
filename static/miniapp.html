@@ -604,6 +604,12 @@
                 _redirectingToUserInfo = true;
                 window.location.replace(`user_info.html?user_id=${encodeURIComponent(_targetUid)}`);
             }
+        } else if (_startParam.startsWith('sudoku_')) {
+            const _targetRoundId = _startParam.slice('sudoku_'.length);
+            if (/^\d+$/.test(_targetRoundId)) {
+                _redirectingToUserInfo = true;
+                window.location.replace(`sudoku.html?round_id=${encodeURIComponent(_targetRoundId)}`);
+            }
         }
 
         tg.BackButton.show();

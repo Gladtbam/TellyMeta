@@ -1,0 +1,2059 @@
+"""聊天掉落引擎、游戏局编排、奖励结算与限时小游戏统一服务。"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from random import choice, choices, randint, random
+from typing import Any, Literal
+
+from fastapi import FastAPI
+from loguru import logger
+from sqlalchemy.ext.asyncio import AsyncSession
+from telethon import Button, errors
+
+from core.config import get_settings
+from core.database import async_session
+from core.economy_policy import LuckyRewardCategory
+from core.telegram_message import TelegramMessage
+from core.time_utils import format_local, to_local, to_utc, utc_now
+from models.orm import (
+    ActiveCode,
+    GameAwardClaimStatus,
+    GameAwardRecord,
+    GameRound,
+    GameRoundStatus,
+    GameType,
+)
+from repositories.config_repo import ConfigRepository
+from repositories.game_repo import GameRepository
+from repositories.server_repo import ServerRepository
+from repositories.telegram_repo import TelegramRepository
+from services.game_quiz import (
+    build_title_mask_hint,
+    is_quiz_answer_match,
+    mask_overview,
+    pick_quiz_media_candidate,
+    render_quiz_image,
+)
+from services.game_sudoku import (
+    SUDOKU_DIFFICULTY_LABELS,
+    generate_unique_sudoku,
+    render_sudoku_preview_image,
+    validate_sudoku_submission,
+)
+from services.notification_service import NotificationService
+from services.reward_service import (
+    CommunityRewardService,
+    GrantedReward,
+    RewardOption,
+)
+
+# 卡片原地编辑最小节流间隔（秒），防止高频抢夺或报数触发 Telegram FloodWaitError
+CARD_EDIT_THROTTLE_SECONDS = 1.5
+# 激活码私聊发送失败后的限时补领窗口（小时）
+CODE_CLAIM_TTL_HOURS = 24
+# 游戏局单次超时与阶段任务前缀（挂载在 APScheduler 内存 JobStore）
+GAME_TIMEOUT_JOB_PREFIX = "game_round_timeout_"
+GAME_STAGE_JOB_PREFIX = "game_round_stage_"
+
+GAME_TYPE_LABELS: dict[str, str] = {
+    GameType.CHEST: "拼手气开宝箱",
+    GameType.QUIZ: "影视片库竞猜",
+    GameType.BOMB: "数字炸弹",
+    GameType.SUDOKU: "数独挑战",
+}
+
+RewardTier = Literal["grand", "standard", "participation"]
+
+
+@dataclass
+class ChatDropState:
+    """驻留内存的聊天掉落活跃计数器、卡片编辑节流与单群互斥锁（不写 SQLite）。"""
+
+    last_round_ended_at: datetime | None = None
+    valid_message_count: int = 0
+    active_user_ids: set[int] = field(default_factory=set)
+    last_counted_user_id: int | None = None
+    last_card_edit_at: dict[int, float] = field(default_factory=dict)
+    quiz_images: dict[int, bytes] = field(default_factory=dict)
+    round_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def reset_drop_counter(self) -> None:
+        """清空本轮掉落累计的有效消息与活跃发言人集合。"""
+        self.valid_message_count = 0
+        self.active_user_ids.clear()
+        self.last_counted_user_id = None
+
+
+def get_or_create_chat_drop_state(app: FastAPI) -> ChatDropState:
+    """获取或延迟初始化挂载于 ``app.state`` 的内存热态聊天掉落追踪器。"""
+    state = getattr(app.state, "chat_drop_state", None)
+    if not isinstance(state, ChatDropState):
+        state = ChatDropState()
+        app.state.chat_drop_state = state
+    return state
+
+
+def extract_message_topic_id(message: Any) -> int | None:
+    """从 Telethon 消息对象安全提取 Forum Topic ID（普通群或 General 话题返回 ``None``）。"""
+    reply_to = getattr(message, "reply_to", None)
+    if reply_to is None:
+        return None
+    if getattr(reply_to, "forum_topic", False):
+        top_id = getattr(reply_to, "reply_to_top_id", None)
+        if isinstance(top_id, int) and top_id > 0:
+            return top_id
+        msg_id = getattr(reply_to, "reply_to_msg_id", None)
+        if isinstance(msg_id, int) and msg_id > 0:
+            return msg_id
+    return None
+
+
+def is_sudoku_webapp_configured() -> bool:
+    """判断当前部署是否配置了构造数独 Mini App 深链所需的 WebApp URL 与 Bot 用户名。"""
+    settings = get_settings()
+    clean_bot_name = (settings.telegram_bot_name or "").lstrip("@").strip()
+    webapp_url = (settings.telegram_webapp_url or "").strip()
+    return bool(clean_bot_name and webapp_url)
+
+
+def build_sudoku_deep_link(round_id: int) -> str | None:
+    """构造指向指定数独游戏局的 Telegram Mini App ``startapp`` 深链。"""
+    if not is_sudoku_webapp_configured():
+        return None
+    clean_bot_name = (get_settings().telegram_bot_name or "").lstrip("@").strip()
+    return f"https://t.me/{clean_bot_name}?startapp=sudoku_{round_id}"
+
+
+def game_timeout_job_id(round_id: int) -> str:
+    """生成指定游戏局超时自动结算任务的 APScheduler 任务 ID。"""
+    return f"{GAME_TIMEOUT_JOB_PREFIX}{round_id}"
+
+
+def game_stage_job_id(round_id: int, stage: int) -> str:
+    """生成指定游戏局阶段线索推送任务的 APScheduler 任务 ID。"""
+    return f"{GAME_STAGE_JOB_PREFIX}{round_id}_{stage}"
+
+
+def remove_game_round_jobs(scheduler: Any, round_id: int) -> None:
+    """移除指定游戏局关联的全部内存定时任务（超时结算与阶段线索）。"""
+    if scheduler is None:
+        return
+    job_ids = [game_timeout_job_id(round_id)] + [
+        game_stage_job_id(round_id, s) for s in (2, 3)
+    ]
+    for jid in job_ids:
+        with contextlib.suppress(Exception):
+            if scheduler.get_job(jid) is not None:
+                scheduler.remove_job(jid)
+
+
+def _business_day_start_utc(now: datetime) -> datetime:
+    """计算指定时刻在配置业务时区下自然日 00:00:00 对应的 UTC 时间。"""
+    local_midnight = to_local(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    return to_utc(local_midnight)
+
+
+def _parse_json_dict(raw: str | None) -> dict[str, Any]:
+    """安全反序列化 JSON 字典，异常或非字典时返回空字典。"""
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return {}
+
+
+class GameService:
+    """聊天掉落驱动的限时小游戏统一编排服务。
+
+    职责边界：
+    - 管理单群单局互斥、话题作用域隔离、内存掉落计数与防刷屏过滤；
+    - 统一调用 ``CommunityRewardService`` 执行四类真实资产资格过滤与发放，
+      并遵守 ADR-0004（独立于积分总开关）与 ADR-0005（激活码脱敏 + 限时私聊补领）；
+    - 为各玩法（开宝箱、影视片库竞猜、数字炸弹、数独）提供统一的开局、卡片节流编辑、
+      超时结榜与启动恢复收口能力。
+    """
+
+    def __init__(
+        self,
+        app: FastAPI,
+        session: AsyncSession,
+        *,
+        clock: Callable[[], datetime] = utc_now,
+        random_fn: Callable[[], float] = random,
+        choices_fn: Callable[[Sequence[Any], Sequence[int]], list[Any]] = choices,
+        choice_fn: Callable[[Sequence[Any]], Any] = choice,
+        randint_fn: Callable[[int, int], int] = randint,
+    ) -> None:
+        """初始化游戏编排服务（支持注入可控时钟与随机函数以方便确定性测试）。"""
+        self.app = app
+        self.session = session
+        self.clock = clock
+        self.random_fn = random_fn
+        self.choices_fn = choices_fn
+        self.choice_fn = choice_fn
+        self.randint_fn = randint_fn
+        self.config_repo = ConfigRepository(session)
+        self.game_repo = GameRepository(session)
+        self.telegram_repo = TelegramRepository(session)
+        self.server_repo = ServerRepository(session)
+        self.reward_service = CommunityRewardService(app, session)
+        self.drop_state = get_or_create_chat_drop_state(app)
+
+    @staticmethod
+    def build_reward_options(
+        cfg: dict[str, Any], *, tier: RewardTier = "standard"
+    ) -> list[RewardOption]:
+        """根据后台奖池配置与名次档位构建四类真实资产候选列表。
+
+        - ``grand``（主奖/第 1 名）：积分 1.5 倍、延寿天数与流量包比例适度上浮；
+        - ``standard``（常规奖/开宝箱/第 2~3 名）：按配置原值；
+        - ``participation``（轻量参与奖）：仅保留轻量档积分或轻量流量包，防通胀。
+        """
+        options: list[RewardOption] = []
+        pts_min = max(1, int(cfg.get("reward_points_min", 5)))
+        pts_max = max(pts_min, int(cfg.get("reward_points_max", 15)))
+        if cfg.get("reward_points_enabled", True) and int(
+            cfg.get("reward_points_weight", 0)
+        ) > 0:
+            if tier == "grand":
+                scaled_min = max(1, round(pts_min * 1.5))
+                scaled_max = max(scaled_min, round(pts_max * 1.5))
+            elif tier == "participation":
+                scaled_min = max(1, round(pts_min * 0.5))
+                scaled_max = max(scaled_min, round(pts_max * 0.5))
+            else:
+                scaled_min, scaled_max = pts_min, pts_max
+            options.append(
+                RewardOption(
+                    category=LuckyRewardCategory.POINTS,
+                    weight=int(cfg["reward_points_weight"]),
+                    label="积分奖励",
+                    points_min=scaled_min,
+                    points_max=scaled_max,
+                    tag=f"points_{tier}",
+                )
+            )
+
+        # 参与奖仅使用轻量积分或轻量流量包，不发放高价值激活码或长延寿
+        if cfg.get("reward_traffic_enabled", True) and int(
+            cfg.get("reward_traffic_weight", 0)
+        ) > 0:
+            base_ratio = float(cfg.get("reward_traffic_ratio", 0.2))
+            if tier == "grand":
+                ratio = min(5.0, round(base_ratio * 1.5, 2))
+            elif tier == "participation":
+                ratio = max(0.05, round(base_ratio * 0.5, 2))
+            else:
+                ratio = base_ratio
+            options.append(
+                RewardOption(
+                    category=LuckyRewardCategory.TRAFFIC,
+                    weight=int(cfg["reward_traffic_weight"]),
+                    label="当期流量包",
+                    traffic_pack_ratio=ratio,
+                    tag=f"traffic_{tier}",
+                )
+            )
+
+        if tier != "participation":
+            if cfg.get("reward_extend_enabled", True) and int(
+                cfg.get("reward_extend_weight", 0)
+            ) > 0:
+                base_days = max(1, int(cfg.get("reward_extend_days", 1)))
+                days = max(1, round(base_days * 1.5)) if tier == "grand" else base_days
+                options.append(
+                    RewardOption(
+                        category=LuckyRewardCategory.EXTEND,
+                        weight=int(cfg["reward_extend_weight"]),
+                        label=f"{days}天延寿",
+                        extend_days=days,
+                        tag=f"extend_{tier}",
+                    )
+                )
+
+            if cfg.get("reward_code_signup_enabled", False) and int(
+                cfg.get("reward_code_signup_weight", 0)
+            ) > 0:
+                options.append(
+                    RewardOption(
+                        category=LuckyRewardCategory.CODE,
+                        weight=int(cfg["reward_code_signup_weight"]),
+                        label="注册码奖励",
+                        code_type="signup",
+                        tag="code_signup",
+                    )
+                )
+
+            if cfg.get("reward_code_renew_enabled", False) and int(
+                cfg.get("reward_code_renew_weight", 0)
+            ) > 0:
+                options.append(
+                    RewardOption(
+                        category=LuckyRewardCategory.CODE,
+                        weight=int(cfg["reward_code_renew_weight"]),
+                        label="续期码奖励",
+                        code_type="renew",
+                        tag="code_renew",
+                    )
+                )
+        return options
+
+    def _get_implemented_game_types(self) -> set[GameType]:
+        """返回当前版本已接入玩法处理器的游戏类型集合（4 款玩法均已就绪）。"""
+        return {GameType.CHEST, GameType.QUIZ, GameType.BOMB, GameType.SUDOKU}
+
+    async def get_effective_games_status(
+        self, cfg: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """计算模块、各玩法与四类奖池基于 ADR-0004 和 WebApp 配置的实时有效可用状态。"""
+        resolved_cfg = cfg or await self.config_repo.get_chat_drop_games_config()
+        master_enabled = bool(resolved_cfg["enable_chat_drop_games"])
+        points_master = await self.config_repo.is_points_enabled()
+        traffic_master = await self.config_repo.is_traffic_enabled()
+        webapp_ready = is_sudoku_webapp_configured()
+
+        standard_options = self.build_reward_options(resolved_cfg, tier="standard")
+        has_any_reward = await self.reward_service.has_any_system_reward_available(
+            standard_options
+        )
+
+        implemented = self._get_implemented_game_types()
+        playable_games: list[str] = []
+        for gtype in (GameType.CHEST, GameType.QUIZ, GameType.BOMB, GameType.SUDOKU):
+            if gtype not in implemented:
+                continue
+            if not resolved_cfg.get(f"{gtype.value}_enabled", False):
+                continue
+            if int(resolved_cfg.get(f"{gtype.value}_weight", 0)) <= 0:
+                continue
+            if gtype == GameType.SUDOKU and not webapp_ready:
+                continue
+            playable_games.append(gtype.value)
+
+        effective_available = bool(
+            master_enabled and has_any_reward and bool(playable_games)
+        )
+        reason = ""
+        if not master_enabled:
+            reason = "聊天掉落与限时小游戏总开关未开启。"
+        elif not has_any_reward:
+            reason = "当前系统开关与奖池配置下没有任何可发放的奖励，模块暂不触发。"
+        elif not playable_games:
+            reason = "当前没有已启用且权重大于 0 的可用玩法。"
+
+        return {
+            "master_enabled": master_enabled,
+            "effective_available": effective_available,
+            "unavailable_reason": reason,
+            "has_any_reward": has_any_reward,
+            "points_master_enabled": points_master,
+            "traffic_master_enabled": traffic_master,
+            "sudoku_webapp_configured": webapp_ready,
+            "playable_games": playable_games,
+        }
+
+    async def _send_or_edit_card(
+        self,
+        round_obj: GameRound,
+        text: str,
+        *,
+        buttons: Any = None,
+        clear_buttons: bool = False,
+        file: Any = None,
+        force: bool = False,
+    ) -> int | None:
+        """发送或节流原地编辑主群游戏卡片，防高频更新触发 Telegram 限流。"""
+        client = getattr(getattr(self.app, "state", None), "telethon_client", None)
+        if client is None:
+            return round_obj.message_id
+
+        if round_obj.message_id is None:
+            send_kwargs: dict[str, Any] = {
+                "buttons": buttons,
+                "parse_mode": "markdown",
+            }
+            if file is not None:
+                send_kwargs["file"] = file
+            if round_obj.topic_id is not None:
+                send_kwargs["reply_to"] = round_obj.topic_id
+            try:
+                sent = await client.send_message(
+                    round_obj.chat_id, text, **send_kwargs
+                )
+                msg_id = getattr(sent, "id", None)
+                if isinstance(msg_id, int):
+                    round_obj.message_id = msg_id
+                    self.drop_state.last_card_edit_at[round_obj.id] = time.monotonic()
+                return round_obj.message_id
+            except (errors.FloodWaitError, errors.RPCError) as exc:
+                logger.warning("发送游戏局 {} 主群卡片失败: {}", round_obj.id, exc)
+                return None
+
+        now_mono = time.monotonic()
+        last_edit = self.drop_state.last_card_edit_at.get(round_obj.id, 0.0)
+        if not force and (now_mono - last_edit) < CARD_EDIT_THROTTLE_SECONDS:
+            return round_obj.message_id
+
+        edit_kwargs: dict[str, Any] = {
+            "clear_buttons": clear_buttons,
+            "parse_mode": "markdown",
+        }
+        if not clear_buttons and buttons is not None:
+            edit_kwargs["buttons"] = buttons
+        if file is not None:
+            edit_kwargs["file"] = file
+        try:
+            await client.edit_message(
+                round_obj.chat_id,
+                round_obj.message_id,
+                text,
+                **edit_kwargs,
+            )
+            self.drop_state.last_card_edit_at[round_obj.id] = now_mono
+        except errors.MessageNotModifiedError:
+            pass
+        except (
+            errors.FloodWaitError,
+            errors.MessageIdInvalidError,
+            errors.MessageEditTimeExpiredError,
+            errors.RPCError,
+        ) as exc:
+            logger.warning("原地编辑游戏局 {} 卡片失败: {}", round_obj.id, exc)
+        return round_obj.message_id
+
+    async def _grant_and_record_award(
+        self,
+        *,
+        round_obj: GameRound,
+        user_id: int,
+        username: str,
+        rank: int,
+        tier: RewardTier,
+        cfg: dict[str, Any],
+        elapsed_seconds: float | None = None,
+    ) -> tuple[GrantedReward, GameAwardRecord | None]:
+        """执行单名获奖者的动态资产发放、私聊激活码投递（ADR-0005）与持久化落库。"""
+        now = self.clock()
+        options = self.build_reward_options(cfg, tier=tier)
+        # 确保 Telegram 用户表存在记录以满足外键约束
+        await self.telegram_repo.get_or_create(user_id)
+        granted = await self.reward_service.grant_random_from_options(
+            user_id,
+            options,
+            now=now,
+            choices_fn=self.choices_fn,
+            choice_fn=self.choice_fn,
+            randint_fn=self.randint_fn,
+            log_context_prefix=f"限时小游戏({GAME_TYPE_LABELS.get(round_obj.game_type, round_obj.game_type)})",
+        )
+        if not granted.granted or granted.category is None:
+            return granted, None
+
+        claim_status = GameAwardClaimStatus.DELIVERED
+        claim_expires_at: datetime | None = None
+
+        # 激活码严守 ADR-0005：主群绝不暴露明文，明文经私聊直发且跳过站内收件箱；失败则转为限时补领
+        if (
+            granted.category == LuckyRewardCategory.CODE
+            and granted.code_value
+            and granted.code_expires_at is not None
+        ):
+            code_name = "注册码" if granted.code_type == "signup" else "续期码"
+            exp_str = format_local(granted.code_expires_at, "%Y-%m-%d")
+            game_title = GAME_TYPE_LABELS.get(round_obj.game_type, "限时小游戏")
+            dm_text = TelegramMessage.render_markdown(t"""\
+                🎁 **{game_title}·{code_name}奖励！**
+                服务器: {granted.server_name}
+                类型: {code_name}
+                代码: `{granted.code_value}`
+                有效期至: {exp_str}
+                请妥善保管！""")
+            client = getattr(getattr(self.app, "state", None), "telethon_client", None)
+            ok, err = await NotificationService(self.app).deliver_direct_dm(
+                user_id=user_id,
+                message=dm_text,
+                parse_mode="markdown",
+                client=client,
+                skip_inbox_fallback=True,
+            )
+            if not ok:
+                logger.warning(
+                    "向用户 {} 私聊下发游戏激活码失败（转为 24h 补领）: {}",
+                    user_id,
+                    err,
+                )
+                claim_status = GameAwardClaimStatus.PENDING_CLAIM
+                claim_expires_at = now + timedelta(hours=CODE_CLAIM_TTL_HOURS)
+
+        award = await self.game_repo.create_award(
+            round_id=round_obj.id,
+            user_id=user_id,
+            rank=rank,
+            reward_category=granted.category.value,
+            reward_label=granted.label,
+            reward_summary=granted.summary_text,
+            points_delta=granted.points_delta,
+            elapsed_seconds=elapsed_seconds,
+            server_id=granted.server_id,
+            active_code_id=granted.code_id,
+            claim_status=claim_status,
+            claim_expires_at=claim_expires_at,
+            created_at=now,
+        )
+        return granted, award
+
+    def _build_pending_claim_buttons(
+        self, awards: Sequence[GameAwardRecord]
+    ) -> list[list[Any]]:
+        """为本局中私聊失败的激活码获奖记录构造「补领激活码」内联按钮行。"""
+        rows: list[list[Any]] = []
+        for award in awards:
+            if (
+                award.claim_status == GameAwardClaimStatus.PENDING_CLAIM
+                and award.active_code_id is not None
+            ):
+                rows.append(
+                    [
+                        Button.inline(
+                            f"📩 补领激活码 (#{award.id})",
+                            data=f"game:claim:{award.id}".encode(),
+                        )
+                    ]
+                )
+        return rows
+
+    def _schedule_timeout_job(self, round_obj: GameRound) -> None:
+        """向 APScheduler 内存 JobStore 登记单局超时结算任务。"""
+        scheduler = getattr(getattr(self.app, "state", None), "scheduler", None)
+        if scheduler is None:
+            return
+        job_id = game_timeout_job_id(round_obj.id)
+        try:
+            scheduler.add_job(
+                run_game_round_timeout,
+                "date",
+                run_date=round_obj.expires_at,
+                args=[self.app, round_obj.id],
+                id=job_id,
+                replace_existing=True,
+                jobstore="memory",
+            )
+        except Exception:  # pylint: disable=broad-exception-caught
+            # 测试替身调度器可能不支持 jobstore 参数，降级调用不带 jobstore
+            with contextlib.suppress(Exception):
+                scheduler.add_job(
+                    run_game_round_timeout,
+                    "date",
+                    run_date=round_obj.expires_at,
+                    args=[self.app, round_obj.id],
+                    id=job_id,
+                    replace_existing=True,
+                )
+
+    def _render_chest_card(
+        self,
+        round_obj: GameRound,
+        state: dict[str, Any],
+        awards: Sequence[GameAwardRecord],
+        *,
+        ended_reason: str | None = None,
+    ) -> tuple[str, list[list[Any]] | None]:
+        """渲染「拼手气开宝箱」进行中或结榜后的主群 Markdown 卡片与按钮布局。"""
+        total_slots = int(state.get("total_slots", 5))
+        claimed_names: dict[str, str] = state.get("winner_names", {})
+        claimed_count = len(awards)
+        remaining = max(0, total_slots - claimed_count)
+
+        best_award_id: int | None = None
+        if ended_reason is not None:
+            points_awards = [a for a in awards if a.points_delta > 0]
+            if points_awards:
+                best_award_id = max(
+                    points_awards, key=lambda a: (a.points_delta, -a.id)
+                ).id
+
+        lines: list[str] = []
+        if ended_reason is None:
+            exp_str = format_local(round_obj.expires_at, "%H:%M:%S")
+            lines.append("🎁 **【限时小游戏 · 拼手气开宝箱】**")
+            lines.append(
+                f"宝箱已空投！限量 **{total_slots}** 份，剩余 **{remaining}** 份（截止 `{exp_str}`）。"
+            )
+            lines.append("点击下方按钮拼手气领取，每人限领 1 份！")
+        else:
+            lines.append(f"🎁 **【拼手气开宝箱 · {ended_reason}】**")
+            lines.append(f"共被领取 **{claimed_count}/{total_slots}** 份奖励：")
+
+        if awards:
+            lines.append("")
+            for idx, award in enumerate(awards, start=1):
+                uname = claimed_names.get(str(award.user_id)) or str(award.user_id)
+                crown = " 👑手气最佳" if award.id == best_award_id else ""
+                pending_note = (
+                    "（私聊未送达，请先私聊 Bot 发送 /start 后点下方按钮补领）"
+                    if award.claim_status == GameAwardClaimStatus.PENDING_CLAIM
+                    else ""
+                )
+                lines.append(
+                    TelegramMessage.render_markdown(
+                        t"{idx}. [{uname}](tg://user?id={award.user_id}) — **{award.reward_summary}**{crown}{pending_note}"
+                    )
+                )
+        elif ended_reason is not None:
+            lines.append("本局无人领取，宝箱已自动消散。")
+
+        buttons: list[list[Any]] = []
+        if ended_reason is None and remaining > 0:
+            buttons.append(
+                [
+                    Button.inline(
+                        f"🎁 抢宝箱 ({remaining}/{total_slots})",
+                        data=f"game:chest:{round_obj.id}".encode(),
+                    )
+                ]
+            )
+        buttons.extend(self._build_pending_claim_buttons(awards))
+        return "\n".join(lines), (buttons or None)
+
+    def _schedule_quiz_stage_jobs(
+        self, round_obj: GameRound, duration_seconds: int
+    ) -> None:
+        """为影视片库竞猜登记第 2、3 阶段渐进线索定时任务（挂载在内存 JobStore）。"""
+        scheduler = getattr(getattr(self.app, "state", None), "scheduler", None)
+        if scheduler is None:
+            return
+        stage2_offset = max(10, min(40, duration_seconds // 3))
+        stage3_offset = max(stage2_offset + 10, min(80, (duration_seconds * 2) // 3))
+        if stage3_offset >= duration_seconds:
+            return
+        for stage, offset in ((2, stage2_offset), (3, stage3_offset)):
+            run_at = round_obj.started_at + timedelta(seconds=offset)
+            job_id = game_stage_job_id(round_obj.id, stage)
+            try:
+                scheduler.add_job(
+                    run_game_quiz_stage,
+                    "date",
+                    run_date=run_at,
+                    args=[self.app, round_obj.id, stage],
+                    id=job_id,
+                    replace_existing=True,
+                    jobstore="memory",
+                )
+            except Exception:  # pylint: disable=broad-exception-caught
+                with contextlib.suppress(Exception):
+                    scheduler.add_job(
+                        run_game_quiz_stage,
+                        "date",
+                        run_date=run_at,
+                        args=[self.app, round_obj.id, stage],
+                        id=job_id,
+                        replace_existing=True,
+                    )
+
+    def _render_quiz_card(
+        self,
+        round_obj: GameRound,
+        state: dict[str, Any],
+        awards: Sequence[GameAwardRecord],
+        *,
+        ended_reason: str | None = None,
+    ) -> tuple[str, list[list[Any]] | None]:
+        """渲染「影视片库竞猜」各阶段进行中或结榜揭晓卡片。"""
+        stage = int(state.get("stage", 1))
+        media_type = str(state.get("media_type_label") or "影视")
+        year = state.get("year")
+        genres = state.get("genres") or []
+        overview = str(state.get("masked_overview") or "")
+        people = state.get("people") or []
+        title_hint = str(state.get("title_hint") or "")
+        title = str(state.get("title") or "")
+        original_title = str(state.get("original_title") or "")
+        max_attempts = int(state.get("max_attempts", 5))
+
+        meta_parts = [f"类型：{media_type}"]
+        if year:
+            meta_parts.append(f"年份：{year}")
+        if genres:
+            meta_parts.append(f"题材：{' / '.join(genres)}")
+
+        lines: list[str] = []
+        if ended_reason is None:
+            exp_str = format_local(round_obj.expires_at, "%H:%M:%S")
+            lines.append(f"🎬 **【限时小游戏 · 影视片库竞猜（线索 {stage}/3）】**")
+            lines.append(" · ".join(meta_parts))
+            if stage >= 2:
+                if overview:
+                    lines.append(f"📝 简介：{overview}")
+                if people:
+                    lines.append(f"🎭 演职员：{' / '.join(people)}")
+            if stage >= 3 and title_hint:
+                lines.append(f"🔎 片名提示：**{title_hint}**")
+            lines.append("")
+            lines.append(
+                f"直接在群内发送片名抢答（支持中/英文原名，每人限猜 {max_attempts} 次，截止 `{exp_str}`）！"
+            )
+        else:
+            lines.append(f"🎬 **【影视片库竞猜 · {ended_reason}】**")
+            orig_suffix = (
+                f" ({original_title})"
+                if original_title and original_title != title
+                else ""
+            )
+            lines.append(f"正确答案：《**{title}**》{orig_suffix}")
+            lines.append(" · ".join(meta_parts))
+            winner_uid = state.get("winner_user_id")
+            winner_name = state.get("winner_name") or (
+                str(winner_uid) if winner_uid else ""
+            )
+            if winner_uid:
+                if awards:
+                    award = awards[0]
+                    pending_note = (
+                        "（私聊未送达，请先私聊 Bot 发送 /start 后点下方按钮补领）"
+                        if award.claim_status == GameAwardClaimStatus.PENDING_CLAIM
+                        else ""
+                    )
+                    lines.append(
+                        TelegramMessage.render_markdown(
+                            t"🏆 恭喜 [{winner_name}](tg://user?id={winner_uid}) 率先猜中，获得 **{award.reward_summary}**！{pending_note}"
+                        )
+                    )
+                else:
+                    no_reward_note = str(state.get("winner_no_reward_note") or "")
+                    lines.append(
+                        TelegramMessage.render_markdown(
+                            t"🏆 恭喜 [{winner_name}](tg://user?id={winner_uid}) 率先猜中！{no_reward_note}"
+                        )
+                    )
+            else:
+                lines.append("本局无人猜中，下次加油！")
+
+        buttons = self._build_pending_claim_buttons(awards) if ended_reason else []
+        return "\n".join(lines), (buttons or None)
+
+    def _render_bomb_card(
+        self,
+        round_obj: GameRound,
+        state: dict[str, Any],
+        awards: Sequence[GameAwardRecord],
+        *,
+        ended_reason: str | None = None,
+    ) -> tuple[str, list[list[Any]] | None]:
+        """渲染「数字炸弹」进行中或结榜后的主群 Markdown 卡片。"""
+        low = int(state.get("low", 1))
+        high = int(state.get("high", 100))
+        bomb = int(state.get("bomb", 1))
+        safe_count = int(state.get("safe_count", 0))
+        recent_logs: list[str] = state.get("recent_logs") or []
+        names: dict[str, str] = state.get("participant_names") or {}
+
+        lines: list[str] = []
+        if ended_reason is None:
+            exp_str = format_local(round_obj.expires_at, "%H:%M:%S")
+            lines.append("💣 **【限时小游戏 · 数字炸弹】**")
+            lines.append(
+                f"当前安全区间：**`{low} ~ {high}`**（已安全报数 {safe_count} 次，截止 `{exp_str}`）"
+            )
+            lines.append(
+                "直接在群内发送纯数字缩窄区间！禁止同一人连报，踩雷不扣分；逼至仅剩炸弹直接「排雷绝杀」！"
+            )
+            if recent_logs:
+                lines.append("")
+                lines.append("最近动态：")
+                lines.extend(recent_logs[-3:])
+        else:
+            lines.append(f"💣 **【数字炸弹 · {ended_reason}】**")
+            lines.append(f"本局炸弹数字：**`{bomb}`**（共安全报数 {safe_count} 次）")
+            exploded_uid = state.get("exploded_user_id")
+            if exploded_uid:
+                exp_name = names.get(str(exploded_uid)) or str(exploded_uid)
+                lines.append(
+                    TelegramMessage.render_markdown(
+                        t"💥 [{exp_name}](tg://user?id={exploded_uid}) 不幸踩中炸弹（趣味出局，不扣积分）！"
+                    )
+                )
+            defuser_uid = state.get("defuser_user_id")
+            if defuser_uid:
+                def_name = names.get(str(defuser_uid)) or str(defuser_uid)
+                lines.append(
+                    TelegramMessage.render_markdown(
+                        t"🎯 [{def_name}](tg://user?id={defuser_uid}) 精准将区间逼至唯一炸弹，达成 **排雷绝杀**！"
+                    )
+                )
+
+            if awards:
+                lines.append("")
+                lines.append("🏆 获奖名单：")
+                for award in awards:
+                    uname = names.get(str(award.user_id)) or str(award.user_id)
+                    role = "主奖" if award.rank == 1 else "参与奖"
+                    pending_note = (
+                        "（私聊未送达，请先私聊 Bot 发送 /start 后点下方按钮补领）"
+                        if award.claim_status == GameAwardClaimStatus.PENDING_CLAIM
+                        else ""
+                    )
+                    lines.append(
+                        TelegramMessage.render_markdown(
+                            t"- [{role}] [{uname}](tg://user?id={award.user_id}) — **{award.reward_summary}**{pending_note}"
+                        )
+                    )
+            else:
+                lines.append("本局无获奖记录。")
+
+        buttons = self._build_pending_claim_buttons(awards) if ended_reason else []
+        return "\n".join(lines), (buttons or None)
+
+    def _render_sudoku_card(
+        self,
+        round_obj: GameRound,
+        state: dict[str, Any],
+        awards: Sequence[GameAwardRecord],
+        *,
+        ended_reason: str | None = None,
+    ) -> tuple[str, list[list[Any]] | None]:
+        """渲染「数独挑战」主群卡片（含 Mini App 跳转深链按钮与实时完赛榜单）。"""
+        diff = str(state.get("difficulty") or "easy")
+        diff_label = SUDOKU_DIFFICULTY_LABELS.get(diff, diff)
+        max_winners = max(1, int(state.get("max_winners", 3)))
+        names: dict[str, str] = state.get("winner_names") or {}
+
+        lines: list[str] = []
+        if ended_reason is None:
+            exp_str = format_local(round_obj.expires_at, "%H:%M:%S")
+            lines.append(f"🧩 **【限时小游戏 · 数独挑战（{diff_label}）】**")
+            lines.append(
+                f"前 **{max_winners}** 名在小程序内完成 9×9 数独并提交的成员按名次梯度获奖（截止 `{exp_str}`）！"
+            )
+            lines.append(f"当前已完赛：**{len(awards)}/{max_winners}**")
+        else:
+            lines.append(f"🧩 **【数独挑战（{diff_label}）· {ended_reason}】**")
+            lines.append(f"本局共 **{len(awards)}/{max_winners}** 人完赛获奖：")
+
+        if awards:
+            lines.append("")
+            for award in awards:
+                uname = names.get(str(award.user_id)) or str(award.user_id)
+                sec_str = (
+                    f"（用时 {award.elapsed_seconds:.1f}s）"
+                    if award.elapsed_seconds is not None
+                    else ""
+                )
+                pending_note = (
+                    "（私聊未送达，请先私聊 Bot 发送 /start 后点下方按钮补领）"
+                    if award.claim_status == GameAwardClaimStatus.PENDING_CLAIM
+                    else ""
+                )
+                lines.append(
+                    TelegramMessage.render_markdown(
+                        t"第 {award.rank} 名：[{uname}](tg://user?id={award.user_id}){sec_str} — **{award.reward_summary}**{pending_note}"
+                    )
+                )
+        elif ended_reason is not None:
+            lines.append("本局限时内无人解出，下次继续挑战！")
+
+        buttons: list[list[Any]] = []
+        if ended_reason is None:
+            deep_link = build_sudoku_deep_link(round_obj.id)
+            if deep_link:
+                buttons.append([Button.url("🧩 打开小程序解题", deep_link)])
+        buttons.extend(self._build_pending_claim_buttons(awards))
+        return "\n".join(lines), (buttons or None)
+
+    async def _prepare_round_payload(
+        self,
+        game_type: GameType,
+        cfg: dict[str, Any],
+    ) -> tuple[dict[str, Any], int, bytes | None] | None:
+        """为指定玩法准备初始状态字典、超时秒数及可选初始图片字节；返回 ``None`` 表示需回退其他玩法。"""
+        if game_type == GameType.CHEST:
+            return (
+                {
+                    "total_slots": max(1, int(cfg["chest_slots"])),
+                    "winner_names": {},
+                },
+                max(15, int(cfg["chest_duration_seconds"])),
+                None,
+            )
+        if game_type == GameType.QUIZ:
+            media_clients: dict[int, Any] = (
+                getattr(getattr(self.app, "state", None), "media_clients", None) or {}
+            )
+            tmdb_client = getattr(getattr(self.app, "state", None), "tmdb_client", None)
+            servers = await self.server_repo.get_all_enabled()
+            candidate = await pick_quiz_media_candidate(
+                servers=servers,
+                media_clients=media_clients,
+                allowed_server_ids=cfg.get("quiz_server_ids") or [],
+                tmdb_client=tmdb_client,
+                choice_fn=self.choice_fn,
+            )
+            if candidate is None:
+                return None
+            state: dict[str, Any] = {
+                "server_id": candidate.server_id,
+                "server_name": candidate.server_name,
+                "item_id": candidate.item_id,
+                "title": candidate.title,
+                "original_title": candidate.original_title,
+                "accepted_titles": candidate.accepted_titles,
+                "media_type_label": candidate.media_type_label,
+                "year": candidate.year,
+                "genres": candidate.genres,
+                "masked_overview": mask_overview(
+                    candidate.overview, candidate.accepted_titles
+                ),
+                "people": candidate.people,
+                "title_hint": build_title_mask_hint(candidate.title),
+                "stage": 1,
+                "max_attempts": max(1, int(cfg.get("quiz_max_attempts", 5))),
+                "attempts": {},
+            }
+            return (
+                state,
+                max(30, int(cfg["quiz_duration_seconds"])),
+                candidate.image_bytes,
+            )
+        if game_type == GameType.BOMB:
+            max_num = max(10, int(cfg.get("bomb_max_number", 100)))
+            bomb_num = self.randint_fn(1, max_num)
+            return (
+                {
+                    "low": 1,
+                    "high": max_num,
+                    "bomb": bomb_num,
+                    "safe_count": 0,
+                    "last_guesser_id": None,
+                    "safe_participant_ids": [],
+                    "participant_names": {},
+                    "recent_logs": [],
+                    "participation_reward": bool(
+                        cfg.get("bomb_participation_reward", True)
+                    ),
+                },
+                max(20, int(cfg.get("bomb_duration_seconds", 120))),
+                None,
+            )
+        if game_type == GameType.SUDOKU:
+            if not is_sudoku_webapp_configured():
+                return None
+            difficulty = str(cfg.get("sudoku_difficulty") or "easy")
+            generated = generate_unique_sudoku(difficulty=difficulty)
+            preview = render_sudoku_preview_image(
+                generated.puzzle, difficulty=generated.difficulty
+            )
+            return (
+                {
+                    "puzzle": generated.puzzle,
+                    "solution": generated.solution,
+                    "difficulty": generated.difficulty,
+                    "max_winners": max(1, int(cfg.get("sudoku_max_winners", 3))),
+                    "min_solve_seconds": max(
+                        1, int(cfg.get("sudoku_min_solve_seconds", 8))
+                    ),
+                    "winner_names": {},
+                    "first_viewed_at": {},
+                },
+                max(60, int(cfg.get("sudoku_duration_seconds", 300))),
+                preview.getvalue(),
+            )
+        return None
+
+    async def _send_initial_round_card(
+        self,
+        round_obj: GameRound,
+        state: dict[str, Any],
+        initial_image_bytes: bytes | None = None,
+    ) -> None:
+        """发送新开启游戏局的主群首张卡片并持久化消息 ID。"""
+        if round_obj.game_type == GameType.CHEST:
+            text, buttons = self._render_chest_card(round_obj, state, [])
+            await self._send_or_edit_card(round_obj, text, buttons=buttons, force=True)
+        elif round_obj.game_type == GameType.QUIZ:
+            text, buttons = self._render_quiz_card(round_obj, state, [])
+            file_obj = (
+                render_quiz_image(
+                    initial_image_bytes, blur_radius=18.0, filename="quiz_stage1.jpg"
+                )
+                if initial_image_bytes
+                else None
+            )
+            await self._send_or_edit_card(
+                round_obj, text, buttons=buttons, file=file_obj, force=True
+            )
+        elif round_obj.game_type == GameType.BOMB:
+            text, buttons = self._render_bomb_card(round_obj, state, [])
+            await self._send_or_edit_card(round_obj, text, buttons=buttons, force=True)
+        elif round_obj.game_type == GameType.SUDOKU:
+            text, buttons = self._render_sudoku_card(round_obj, state, [])
+            file_obj: Any = None
+            if initial_image_bytes:
+                import io
+
+                file_obj = io.BytesIO(initial_image_bytes)
+                file_obj.name = "sudoku_preview.png"
+            await self._send_or_edit_card(
+                round_obj, text, buttons=buttons, file=file_obj, force=True
+            )
+
+    async def start_round(
+        self,
+        requested_type: GameType | None,
+        *,
+        trigger_source: Literal["chat_drop", "manual"],
+        topic_id: int | None,
+        triggered_by_user_id: int | None,
+    ) -> tuple[bool, str, GameRound | None]:
+        """原子开启一局限时小游戏（支持指定玩法或按权重随机抽取加失败自动回退）。"""
+        settings = get_settings()
+        chat_id = int(settings.telegram_chat_id)
+        async with self.drop_state.round_lock:
+            cfg = await self.config_repo.get_chat_drop_games_config()
+            if not cfg["enable_chat_drop_games"]:
+                return False, "聊天掉落与限时小游戏功能未开启。", None
+
+            existing = await self.game_repo.get_active_round(chat_id)
+            if existing is not None:
+                title = GAME_TYPE_LABELS.get(existing.game_type, existing.game_type)
+                return False, f"当前已有进行中的游戏局（{title}），请等待结束后再开新局。", None
+
+            standard_options = self.build_reward_options(cfg, tier="standard")
+            if not await self.reward_service.has_any_system_reward_available(
+                standard_options
+            ):
+                return False, "当前系统开关与奖池配置下没有任何可用奖励，无法开局。", None
+
+            implemented = self._get_implemented_game_types()
+            candidates: list[tuple[GameType, int]] = []
+            if requested_type is not None:
+                if requested_type not in implemented:
+                    return False, f"玩法 {requested_type.value} 暂不可用。", None
+                if requested_type == GameType.SUDOKU and not is_sudoku_webapp_configured():
+                    return (
+                        False,
+                        "当前站点未配置 telegram_webapp_url，数独玩法已自动禁用。",
+                        None,
+                    )
+                if not cfg.get(f"{requested_type.value}_enabled", False):
+                    return (
+                        False,
+                        f"玩法「{GAME_TYPE_LABELS.get(requested_type, requested_type.value)}」未启用。",
+                        None,
+                    )
+                candidates.append((requested_type, 1))
+            else:
+                for gtype in (
+                    GameType.CHEST,
+                    GameType.QUIZ,
+                    GameType.BOMB,
+                    GameType.SUDOKU,
+                ):
+                    if gtype not in implemented:
+                        continue
+                    if not cfg.get(f"{gtype.value}_enabled", False):
+                        continue
+                    w = int(cfg.get(f"{gtype.value}_weight", 0))
+                    if w <= 0:
+                        continue
+                    if gtype == GameType.SUDOKU and not is_sudoku_webapp_configured():
+                        continue
+                    candidates.append((gtype, w))
+
+            if not candidates:
+                return False, "当前没有可用的已启用玩法。", None
+
+            chosen_type: GameType | None = None
+            prepared_state: dict[str, Any] | None = None
+            initial_image_bytes: bytes | None = None
+            duration_seconds = 60
+
+            # 若某个玩法准备阶段失败（如猜片无可用片源），从候选中移除并回退尝试其他已启用玩法
+            remaining = list(candidates)
+            while remaining:
+                picked_type, _ = self.choices_fn(
+                    remaining, [item[1] for item in remaining]
+                )[0]
+                remaining = [item for item in remaining if item[0] != picked_type]
+                prepared = await self._prepare_round_payload(picked_type, cfg)
+                if prepared is not None:
+                    chosen_type = picked_type
+                    prepared_state, duration_seconds, initial_image_bytes = prepared
+                    break
+
+            if chosen_type is None or prepared_state is None:
+                return False, "所有已启用玩法均暂不可用，本次开局已跳过。", None
+
+            now = self.clock()
+            expires_at = now + timedelta(seconds=duration_seconds)
+            round_obj = await self.game_repo.create_round(
+                game_type=chosen_type.value,
+                trigger_source=trigger_source,
+                chat_id=chat_id,
+                topic_id=topic_id,
+                state_json=json.dumps(prepared_state, ensure_ascii=False),
+                config_snapshot_json=json.dumps(cfg, ensure_ascii=False),
+                triggered_by_user_id=triggered_by_user_id,
+                started_at=now,
+                expires_at=expires_at,
+            )
+            if initial_image_bytes is not None and chosen_type == GameType.QUIZ:
+                self.drop_state.quiz_images[round_obj.id] = initial_image_bytes
+            await self._send_initial_round_card(
+                round_obj, prepared_state, initial_image_bytes=initial_image_bytes
+            )
+            await self.game_repo.save_round(round_obj)
+            self._schedule_timeout_job(round_obj)
+            if chosen_type == GameType.QUIZ:
+                self._schedule_quiz_stage_jobs(round_obj, duration_seconds)
+            self.drop_state.reset_drop_counter()
+            title = GAME_TYPE_LABELS.get(chosen_type, chosen_type.value)
+            return True, f"已开启限时小游戏：**{title}**！", round_obj
+
+    async def handle_group_message(
+        self,
+        *,
+        user_id: int,
+        username: str,
+        text: str,
+        topic_id: int | None,
+        is_ignored_keyword: bool,
+        is_consecutive_spam: bool,
+    ) -> str | None:
+        """处理主群文本消息：有进行中局时路由同话题作答，无局时更新内存聊天掉落计数。
+
+        Returns:
+            若需向发言者回复 10 秒自毁的短纠错提示，返回提示文本；否则返回 ``None``。
+        """
+        settings = get_settings()
+        chat_id = int(settings.telegram_chat_id)
+        active_round = await self.game_repo.get_active_round(chat_id)
+        if active_round is not None:
+            # 话题群严格按 topic_id 隔离，避免其他业务话题发言误触进行中游戏局
+            if active_round.topic_id != topic_id:
+                return None
+            return await self._handle_active_round_message(
+                active_round,
+                user_id=user_id,
+                username=username,
+                text=text,
+            )
+
+        cfg = await self.config_repo.get_chat_drop_games_config()
+        if not cfg["enable_chat_drop_games"]:
+            return None
+
+        allowed_topics: list[int] = cfg["allowed_topic_ids"]
+        if allowed_topics and (topic_id is None or topic_id not in allowed_topics):
+            return None
+
+        # 水贴关键词、长度 < 2 的单字水贴或同一人连续有效发言（防单人自言自语刷掉落）不计入进度
+        if (
+            is_ignored_keyword
+            or len(text.strip()) < 2
+            or (
+                self.drop_state.last_counted_user_id == user_id
+                and is_consecutive_spam
+            )
+        ):
+            return None
+
+        now = self.clock()
+        cooldown_minutes = int(cfg["cooldown_minutes"])
+        if (
+            self.drop_state.last_round_ended_at is not None
+            and cooldown_minutes > 0
+            and (now - self.drop_state.last_round_ended_at)
+            < timedelta(minutes=cooldown_minutes)
+        ):
+            return None
+
+        self.drop_state.valid_message_count += 1
+        self.drop_state.active_user_ids.add(user_id)
+        self.drop_state.last_counted_user_id = user_id
+
+        if len(self.drop_state.active_user_ids) < int(cfg["min_active_users"]):
+            return None
+        if self.drop_state.valid_message_count < int(cfg["min_messages"]):
+            return None
+
+        hit_guarantee = self.drop_state.valid_message_count >= int(cfg["max_messages"])
+        hit_prob = self.random_fn() < float(cfg["trigger_probability"])
+        if not (hit_guarantee or hit_prob):
+            return None
+
+        # 触发聊天掉落：若因暂无可用奖励或并发冲突未成功，不丢失本次错误静默跳过即可
+        ok, _, _ = await self.start_round(
+            None,
+            trigger_source="chat_drop",
+            topic_id=topic_id,
+            triggered_by_user_id=user_id,
+        )
+        if not ok:
+            self.drop_state.reset_drop_counter()
+        return None
+
+    async def _handle_active_round_message(
+        self,
+        round_obj: GameRound,
+        *,
+        user_id: int,
+        username: str,
+        text: str,
+    ) -> str | None:
+        """将同话题群消息分发给当前进行中游戏局的玩法处理器。"""
+        if round_obj.game_type == GameType.QUIZ:
+            return await self._handle_quiz_guess(
+                round_obj.id, user_id=user_id, username=username, text=text
+            )
+        if round_obj.game_type == GameType.BOMB:
+            return await self._handle_bomb_guess(
+                round_obj.id, user_id=user_id, username=username, text=text
+            )
+        return None
+
+    async def _grant_bomb_winners(
+        self,
+        *,
+        round_obj: GameRound,
+        state: dict[str, Any],
+        cfg: dict[str, Any],
+        winner_user_id: int | None,
+        winner_tier: RewardTier,
+        include_participation: bool,
+        excluded_user_ids: set[int],
+    ) -> None:
+        """为数字炸弹主奖得主与可选安全参与者依次按资格与每日上限发奖。"""
+        names: dict[str, str] = state.get("participant_names") or {}
+        if winner_user_id is not None:
+            ok_elig, _ = await self._check_user_award_eligibility(
+                round_obj=round_obj, user_id=winner_user_id, cfg=cfg
+            )
+            if ok_elig:
+                await self._grant_and_record_award(
+                    round_obj=round_obj,
+                    user_id=winner_user_id,
+                    username=names.get(str(winner_user_id)) or str(winner_user_id),
+                    rank=1,
+                    tier=winner_tier,
+                    cfg=cfg,
+                )
+
+        if not include_participation:
+            return
+
+        rank = 2
+        for uid in state.get("safe_participant_ids") or []:
+            if uid == winner_user_id or uid in excluded_user_ids:
+                continue
+            ok_elig, _ = await self._check_user_award_eligibility(
+                round_obj=round_obj, user_id=uid, cfg=cfg
+            )
+            if not ok_elig:
+                continue
+            granted, award = await self._grant_and_record_award(
+                round_obj=round_obj,
+                user_id=uid,
+                username=names.get(str(uid)) or str(uid),
+                rank=rank,
+                tier="participation",
+                cfg=cfg,
+            )
+            if granted.granted and award is not None:
+                rank += 1
+
+    async def _handle_bomb_guess(
+        self,
+        round_id: int,
+        *,
+        user_id: int,
+        username: str,
+        text: str,
+    ) -> str | None:
+        """处理「数字炸弹」同话题纯整数报数：范围校验、禁连报、踩雷不扣分与排雷绝杀。"""
+        stripped = text.strip()
+        if not stripped.isascii() or not stripped.isdigit():
+            return None
+        guess = int(stripped)
+
+        async with self.drop_state.round_lock:
+            round_obj = await self.game_repo.get_round_by_id(round_id)
+            if (
+                round_obj is None
+                or round_obj.game_type != GameType.BOMB
+                or round_obj.status != GameRoundStatus.ACTIVE
+            ):
+                return None
+
+            if self.clock() >= round_obj.expires_at:
+                await self._settle_bomb_timeout_locked(round_obj)
+                return None
+
+            state = _parse_json_dict(round_obj.state_json)
+            low = int(state.get("low", 1))
+            high = int(state.get("high", 100))
+            bomb = int(state.get("bomb", 1))
+
+            if guess < low or guess > high:
+                return f"当前安全区间是 `{low} ~ {high}`，请发送区间内的整数！"
+
+            last_guesser_id = state.get("last_guesser_id")
+            if last_guesser_id == user_id:
+                return "不能连续两次报数，请等其他群友报数后再出手！"
+
+            names: dict[str, str] = state.setdefault("participant_names", {})
+            names[str(user_id)] = username or str(user_id)
+            cfg = _parse_json_dict(round_obj.config_snapshot_json)
+            if not cfg:
+                cfg = await self.config_repo.get_chat_drop_games_config()
+
+            # 情况 1：踩中炸弹 -> 趣味爆炸不扣分，前一位安全报数者获主奖
+            if guess == bomb:
+                state["exploded_user_id"] = user_id
+                round_obj.state_json = json.dumps(state, ensure_ascii=False)
+                await self.game_repo.save_round(round_obj)
+                await self._grant_bomb_winners(
+                    round_obj=round_obj,
+                    state=state,
+                    cfg=cfg,
+                    winner_user_id=last_guesser_id,
+                    winner_tier="grand",
+                    include_participation=bool(state.get("participation_reward", True)),
+                    excluded_user_ids={user_id},
+                )
+                await self._finalize_round_locked(
+                    round_obj,
+                    status=GameRoundStatus.SETTLED,
+                    ended_reason="炸弹引爆",
+                )
+                return None
+
+            # 情况 2：安全报数 -> 收缩区间并记录参与者
+            if guess < bomb:
+                low = guess + 1
+            else:
+                high = guess - 1
+            state["low"] = low
+            state["high"] = high
+            state["safe_count"] = int(state.get("safe_count", 0)) + 1
+            state["last_guesser_id"] = user_id
+            safe_ids: list[int] = state.setdefault("safe_participant_ids", [])
+            if user_id not in safe_ids:
+                safe_ids.append(user_id)
+            recent_logs: list[str] = state.setdefault("recent_logs", [])
+            recent_logs.append(f"• {names[str(user_id)]} 报数 `{guess}` → 新区间 `{low} ~ {high}`")
+            if len(recent_logs) > 5:
+                del recent_logs[:-5]
+
+            # 情况 3：逼窄至仅剩炸弹本身 -> 立刻触发「排雷绝杀」收口发主奖，彻底消除死锁
+            if low == high == bomb:
+                state["defuser_user_id"] = user_id
+                round_obj.state_json = json.dumps(state, ensure_ascii=False)
+                await self.game_repo.save_round(round_obj)
+                await self._grant_bomb_winners(
+                    round_obj=round_obj,
+                    state=state,
+                    cfg=cfg,
+                    winner_user_id=user_id,
+                    winner_tier="grand",
+                    include_participation=bool(state.get("participation_reward", True)),
+                    excluded_user_ids=set(),
+                )
+                await self._finalize_round_locked(
+                    round_obj,
+                    status=GameRoundStatus.SETTLED,
+                    ended_reason="排雷绝杀",
+                )
+                return None
+
+            round_obj.state_json = json.dumps(state, ensure_ascii=False)
+            await self.game_repo.save_round(round_obj)
+            card_text, buttons = self._render_bomb_card(round_obj, state, [])
+            await self._send_or_edit_card(
+                round_obj, card_text, buttons=buttons, force=False
+            )
+            return None
+
+    async def _settle_bomb_timeout_locked(self, round_obj: GameRound) -> None:
+        """在持锁状态下结算数字炸弹超时：安全报数 >= 2 给最后安全者发奖，否则流局。"""
+        state = _parse_json_dict(round_obj.state_json)
+        safe_count = int(state.get("safe_count", 0))
+        last_guesser_id = state.get("last_guesser_id")
+        cfg = _parse_json_dict(round_obj.config_snapshot_json)
+        if not cfg:
+            cfg = await self.config_repo.get_chat_drop_games_config()
+
+        if safe_count >= 2 and isinstance(last_guesser_id, int):
+            await self._grant_bomb_winners(
+                round_obj=round_obj,
+                state=state,
+                cfg=cfg,
+                winner_user_id=last_guesser_id,
+                winner_tier="standard",
+                include_participation=False,
+                excluded_user_ids=set(),
+            )
+            await self._finalize_round_locked(
+                round_obj,
+                status=GameRoundStatus.SETTLED,
+                ended_reason="时间到，最后安全者胜出",
+            )
+        else:
+            await self._finalize_round_locked(
+                round_obj,
+                status=GameRoundStatus.EXPIRED,
+                ended_reason="时间到，本局流局",
+            )
+
+    async def _handle_quiz_guess(
+        self,
+        round_id: int,
+        *,
+        user_id: int,
+        username: str,
+        text: str,
+    ) -> str | None:
+        """处理「影视片库竞猜」同话题文字抢答：限猜次数，首位命中立即结榜并揭示清晰原图。"""
+        async with self.drop_state.round_lock:
+            round_obj = await self.game_repo.get_round_by_id(round_id)
+            if (
+                round_obj is None
+                or round_obj.game_type != GameType.QUIZ
+                or round_obj.status != GameRoundStatus.ACTIVE
+            ):
+                return None
+
+            if self.clock() >= round_obj.expires_at:
+                await self._finalize_round_locked(
+                    round_obj, status=GameRoundStatus.EXPIRED, ended_reason="时间到"
+                )
+                return None
+
+            state = _parse_json_dict(round_obj.state_json)
+            max_attempts = max(1, int(state.get("max_attempts", 5)))
+            attempts: dict[str, int] = state.setdefault("attempts", {})
+            user_key = str(user_id)
+            used = int(attempts.get(user_key, 0))
+            if used >= max_attempts:
+                return f"你本局的猜测次数（{max_attempts}/{max_attempts}）已用完，把机会留给其他群友吧！"
+
+            attempts[user_key] = used + 1
+            accepted_titles: list[str] = state.get("accepted_titles") or []
+            if not is_quiz_answer_match(text, accepted_titles):
+                round_obj.state_json = json.dumps(state, ensure_ascii=False)
+                await self.game_repo.save_round(round_obj)
+                return None
+
+            # 首位猜中者立即锁定胜局并结算发奖
+            cfg = _parse_json_dict(round_obj.config_snapshot_json)
+            if not cfg:
+                cfg = await self.config_repo.get_chat_drop_games_config()
+
+            state["winner_user_id"] = user_id
+            state["winner_name"] = username or str(user_id)
+            ok_elig, reason = await self._check_user_award_eligibility(
+                round_obj=round_obj, user_id=user_id, cfg=cfg
+            )
+            if ok_elig:
+                granted, award = await self._grant_and_record_award(
+                    round_obj=round_obj,
+                    user_id=user_id,
+                    username=username,
+                    rank=1,
+                    tier="grand",
+                    cfg=cfg,
+                )
+                if granted.empty_pool or award is None:
+                    state["winner_no_reward_note"] = (
+                        "（本局暂无符合你当前账号资格的奖励，不消耗每日次数）"
+                    )
+            else:
+                state["winner_no_reward_note"] = f"（{reason}）"
+
+            round_obj.state_json = json.dumps(state, ensure_ascii=False)
+            await self.game_repo.save_round(round_obj)
+            await self._finalize_round_locked(
+                round_obj, status=GameRoundStatus.SETTLED, ended_reason="已有胜者"
+            )
+            return None
+
+    async def advance_quiz_stage(self, round_id: int, target_stage: int) -> None:
+        """推进「影视片库竞猜」阶段线索（第 2 阶段中度模糊图+简介/演职员，第 3 阶段字数首字提示）。"""
+        async with self.drop_state.round_lock:
+            round_obj = await self.game_repo.get_round_by_id(round_id)
+            if (
+                round_obj is None
+                or round_obj.game_type != GameType.QUIZ
+                or round_obj.status != GameRoundStatus.ACTIVE
+            ):
+                return
+            state = _parse_json_dict(round_obj.state_json)
+            current_stage = int(state.get("stage", 1))
+            if target_stage <= current_stage:
+                return
+            state["stage"] = target_stage
+            round_obj.state_json = json.dumps(state, ensure_ascii=False)
+            await self.game_repo.save_round(round_obj)
+
+            text, buttons = self._render_quiz_card(round_obj, state, [])
+            raw_img = self.drop_state.quiz_images.get(round_obj.id)
+            file_obj = (
+                render_quiz_image(
+                    raw_img, blur_radius=7.0, filename=f"quiz_stage{target_stage}.jpg"
+                )
+                if raw_img and target_stage == 2
+                else None
+            )
+            await self._send_or_edit_card(
+                round_obj, text, buttons=buttons, file=file_obj, force=True
+            )
+
+    async def _check_user_award_eligibility(
+        self,
+        *,
+        round_obj: GameRound,
+        user_id: int,
+        cfg: dict[str, Any],
+    ) -> tuple[bool, str]:
+        """校验管理员参与开关、本局防重与按业务时区自然日统计的单人每日获奖上限。"""
+        admin_ids: set[int] = getattr(
+            getattr(self.app, "state", None), "admin_ids", set()
+        )
+        if not cfg.get("allow_admin_participate", True) and user_id in admin_ids:
+            return False, "管理员当前已设为不参与小游戏领奖。"
+
+        if await self.game_repo.has_user_award_in_round(round_obj.id, user_id):
+            return False, "你已经领取过本局奖励啦！"
+
+        daily_limit = max(1, int(cfg.get("daily_award_limit", 5)))
+        today_start_utc = _business_day_start_utc(self.clock())
+        today_count = await self.game_repo.count_user_awards_since(
+            user_id, today_start_utc
+        )
+        if today_count >= daily_limit:
+            return False, f"你今日已获奖 {today_count}/{daily_limit} 次，明天再来吧！"
+        return True, ""
+
+    async def handle_chest_claim(
+        self,
+        round_id: int,
+        user_id: int,
+        username: str,
+    ) -> tuple[bool, str]:
+        """处理「拼手气开宝箱」内联按钮点击：先检上限不占名额，领完自动结榜标出手气最佳。"""
+        async with self.drop_state.round_lock:
+            round_obj = await self.game_repo.get_round_by_id(round_id)
+            if (
+                round_obj is None
+                or round_obj.game_type != GameType.CHEST
+                or round_obj.status != GameRoundStatus.ACTIVE
+            ):
+                return False, "这个宝箱已经结束或失效啦！"
+
+            now = self.clock()
+            if now >= round_obj.expires_at:
+                await self._finalize_round_locked(
+                    round_obj,
+                    status=GameRoundStatus.SETTLED,
+                    ended_reason="时间到",
+                )
+                return False, "手慢了一步，宝箱已截止！"
+
+            cfg = _parse_json_dict(round_obj.config_snapshot_json)
+            if not cfg:
+                cfg = await self.config_repo.get_chat_drop_games_config()
+
+            state = _parse_json_dict(round_obj.state_json)
+            total_slots = max(1, int(state.get("total_slots", 5)))
+            awards = await self.game_repo.list_awards_for_round(round_obj.id)
+            if len(awards) >= total_slots:
+                await self._finalize_round_locked(
+                    round_obj,
+                    status=GameRoundStatus.SETTLED,
+                    ended_reason="已抢光",
+                )
+                return False, "手慢了一步，宝箱已经被抢光啦！"
+
+            ok_elig, reason = await self._check_user_award_eligibility(
+                round_obj=round_obj, user_id=user_id, cfg=cfg
+            )
+            if not ok_elig:
+                return False, reason
+
+            granted, award = await self._grant_and_record_award(
+                round_obj=round_obj,
+                user_id=user_id,
+                username=username,
+                rank=len(awards) + 1,
+                tier="standard",
+                cfg=cfg,
+            )
+            if granted.empty_pool or award is None:
+                return False, "本局暂无符合你当前账号资格的奖励（不消耗每日次数）。"
+
+            winner_names: dict[str, str] = state.setdefault("winner_names", {})
+            winner_names[str(user_id)] = username or str(user_id)
+            round_obj.state_json = json.dumps(state, ensure_ascii=False)
+            await self.game_repo.save_round(round_obj)
+
+            updated_awards = await self.game_repo.list_awards_for_round(round_obj.id)
+            if len(updated_awards) >= total_slots:
+                await self._finalize_round_locked(
+                    round_obj,
+                    status=GameRoundStatus.SETTLED,
+                    ended_reason="已抢光",
+                )
+            else:
+                text, buttons = self._render_chest_card(
+                    round_obj, state, updated_awards
+                )
+                await self._send_or_edit_card(
+                    round_obj, text, buttons=buttons, force=False
+                )
+
+            if award.claim_status == GameAwardClaimStatus.PENDING_CLAIM:
+                return (
+                    True,
+                    f"🎉 获得 {granted.summary_text}！但私聊未送达，请先私聊 Bot 发送 /start 后点击下方补领按钮。",
+                )
+            return True, f"🎉 恭喜获得：{granted.summary_text}！"
+
+    async def handle_pending_code_claim(
+        self, award_id: int, clicker_user_id: int
+    ) -> tuple[bool, str]:
+        """处理私聊失败激活码的限时本人一次性补领回调（严守 ADR-0005 不落站内收件箱）。"""
+        async with self.drop_state.round_lock:
+            award = await self.game_repo.get_award_by_id(award_id)
+            if award is None or award.active_code_id is None:
+                return False, "未找到对应的补领记录。"
+            if award.user_id != clicker_user_id:
+                return False, "只有中奖本人才能补领该激活码！"
+            if award.claim_status == GameAwardClaimStatus.CLAIMED:
+                return False, "你已经补领过该激活码，请查看与 Bot 的私聊记录。"
+            if award.claim_status != GameAwardClaimStatus.PENDING_CLAIM:
+                return False, "该奖励无需补领或已失效。"
+
+            now = self.clock()
+            if award.claim_expires_at is not None and now > award.claim_expires_at:
+                award.claim_status = GameAwardClaimStatus.EXPIRED
+                await self.game_repo.save_award(award)
+                return False, "该激活码补领时间已过，已失效。"
+
+            code = await self.session.get(ActiveCode, award.active_code_id)
+            if code is None:
+                return False, "激活码记录已不存在，请联系管理员处理。"
+            srv = await self.server_repo.get_by_id(code.server_id, fresh=True)
+            server_name = str(srv.name) if srv is not None else "媒体服务器"
+            code_name = "注册码" if code.type == "signup" else "续期码"
+            exp_str = format_local(code.expires_at, "%Y-%m-%d")
+            dm_text = TelegramMessage.render_markdown(t"""\
+                🎁 **限时小游戏·{code_name}补领成功！**
+                服务器: {server_name}
+                类型: {code_name}
+                代码: `{code.code}`
+                有效期至: {exp_str}
+                请妥善保管！""")
+            client = getattr(getattr(self.app, "state", None), "telethon_client", None)
+            ok, _ = await NotificationService(self.app).deliver_direct_dm(
+                user_id=clicker_user_id,
+                message=dm_text,
+                parse_mode="markdown",
+                client=client,
+                skip_inbox_fallback=True,
+            )
+            if not ok:
+                return (
+                    False,
+                    "私聊仍无法送达，请先点击 Bot 头像发送 /start 后再次点击补领。",
+                )
+
+            award.claim_status = GameAwardClaimStatus.CLAIMED
+            await self.game_repo.save_award(award)
+            return True, "✅ 激活码已通过私聊补发给您，请查收！"
+
+    async def _finalize_round_locked(
+        self,
+        round_obj: GameRound,
+        *,
+        status: GameRoundStatus,
+        ended_reason: str,
+    ) -> None:
+        """在持有互斥锁的前提下完成单局收口、取消定时器、记录冷却并强制更新主群结榜卡。"""
+        now = self.clock()
+        round_obj.status = status.value
+        round_obj.ended_at = now
+        await self.game_repo.save_round(round_obj)
+
+        scheduler = getattr(getattr(self.app, "state", None), "scheduler", None)
+        remove_game_round_jobs(scheduler, round_obj.id)
+        self.drop_state.last_round_ended_at = now
+        self.drop_state.last_card_edit_at.pop(round_obj.id, None)
+        raw_quiz_img = self.drop_state.quiz_images.pop(round_obj.id, None)
+
+        state = _parse_json_dict(round_obj.state_json)
+        awards = await self.game_repo.list_awards_for_round(round_obj.id)
+        if round_obj.game_type == GameType.CHEST:
+            text, buttons = self._render_chest_card(
+                round_obj, state, awards, ended_reason=ended_reason
+            )
+            await self._send_or_edit_card(
+                round_obj,
+                text,
+                buttons=buttons,
+                clear_buttons=(buttons is None),
+                force=True,
+            )
+        elif round_obj.game_type == GameType.QUIZ:
+            text, buttons = self._render_quiz_card(
+                round_obj, state, awards, ended_reason=ended_reason
+            )
+            clear_img = (
+                render_quiz_image(
+                    raw_quiz_img, blur_radius=0.0, filename="quiz_reveal.jpg"
+                )
+                if raw_quiz_img
+                else None
+            )
+            await self._send_or_edit_card(
+                round_obj,
+                text,
+                buttons=buttons,
+                clear_buttons=(buttons is None),
+                file=clear_img,
+                force=True,
+            )
+        elif round_obj.game_type == GameType.BOMB:
+            text, buttons = self._render_bomb_card(
+                round_obj, state, awards, ended_reason=ended_reason
+            )
+            await self._send_or_edit_card(
+                round_obj,
+                text,
+                buttons=buttons,
+                clear_buttons=(buttons is None),
+                force=True,
+            )
+        elif round_obj.game_type == GameType.SUDOKU:
+            text, buttons = self._render_sudoku_card(
+                round_obj, state, awards, ended_reason=ended_reason
+            )
+            await self._send_or_edit_card(
+                round_obj,
+                text,
+                buttons=buttons,
+                clear_buttons=(buttons is None),
+                force=True,
+            )
+
+    async def cancel_active_round(
+        self, cancelled_by_user_id: int
+    ) -> tuple[bool, str]:
+        """管理员强制中止当前进行中的游戏局并清理按钮与定时任务。"""
+        chat_id = int(get_settings().telegram_chat_id)
+        async with self.drop_state.round_lock:
+            round_obj = await self.game_repo.get_active_round(chat_id)
+            if round_obj is None:
+                return False, "当前没有进行中的游戏局。"
+            title = GAME_TYPE_LABELS.get(round_obj.game_type, round_obj.game_type)
+            await self._finalize_round_locked(
+                round_obj,
+                status=GameRoundStatus.CANCELLED,
+                ended_reason="已被管理员取消",
+            )
+            logger.info(
+                "管理员 {} 强制取消游戏局 id={}, type={}",
+                cancelled_by_user_id,
+                round_obj.id,
+                round_obj.game_type,
+            )
+            return True, f"已中止当前游戏局（{title}）。"
+
+    async def settle_or_expire_round(self, round_id: int) -> None:
+        """单局超时回调：若仍处于进行中状态则按玩法规则自动结算或流局。"""
+        async with self.drop_state.round_lock:
+            round_obj = await self.game_repo.get_round_by_id(round_id)
+            if round_obj is None or round_obj.status != GameRoundStatus.ACTIVE:
+                return
+            awards = await self.game_repo.list_awards_for_round(round_obj.id)
+            if round_obj.game_type == GameType.CHEST:
+                final_status = (
+                    GameRoundStatus.SETTLED if awards else GameRoundStatus.EXPIRED
+                )
+                reason = "时间到" if awards else "无人领取已结束"
+                await self._finalize_round_locked(
+                    round_obj,
+                    status=final_status,
+                    ended_reason=reason,
+                )
+            elif round_obj.game_type == GameType.QUIZ:
+                await self._finalize_round_locked(
+                    round_obj,
+                    status=GameRoundStatus.EXPIRED,
+                    ended_reason="时间到，无人猜中",
+                )
+            elif round_obj.game_type == GameType.BOMB:
+                await self._settle_bomb_timeout_locked(round_obj)
+            elif round_obj.game_type == GameType.SUDOKU:
+                final_status = (
+                    GameRoundStatus.SETTLED if awards else GameRoundStatus.EXPIRED
+                )
+                reason = "时间到，结榜公布" if awards else "时间到，无人解出"
+                await self._finalize_round_locked(
+                    round_obj,
+                    status=final_status,
+                    ended_reason=reason,
+                )
+
+    async def get_sudoku_round_view(
+        self, round_id: int, user_id: int
+    ) -> dict[str, Any] | None:
+        """获取指定数独游戏局面向 Mini App 的脱敏只读视图（严格不暴露 solution）。"""
+        async with self.drop_state.round_lock:
+            round_obj = await self.game_repo.get_round_by_id(round_id)
+            if round_obj is None or round_obj.game_type != GameType.SUDOKU:
+                return None
+            now = self.clock()
+            state = _parse_json_dict(round_obj.state_json)
+            if round_obj.status == GameRoundStatus.ACTIVE and now >= round_obj.expires_at:
+                awards_now = await self.game_repo.list_awards_for_round(round_obj.id)
+                await self._finalize_round_locked(
+                    round_obj,
+                    status=(
+                        GameRoundStatus.SETTLED
+                        if awards_now
+                        else GameRoundStatus.EXPIRED
+                    ),
+                    ended_reason="时间到，结榜公布" if awards_now else "时间到，无人解出",
+                )
+            elif round_obj.status == GameRoundStatus.ACTIVE:
+                first_viewed: dict[str, str] = state.setdefault("first_viewed_at", {})
+                if str(user_id) not in first_viewed:
+                    first_viewed[str(user_id)] = now.isoformat()
+                    round_obj.state_json = json.dumps(state, ensure_ascii=False)
+                    await self.game_repo.save_round(round_obj)
+
+            awards = await self.game_repo.list_awards_for_round(round_obj.id)
+            names: dict[str, str] = state.get("winner_names") or {}
+            remaining_seconds = max(
+                0, int((round_obj.expires_at - now).total_seconds())
+            )
+            if round_obj.status != GameRoundStatus.ACTIVE:
+                remaining_seconds = 0
+
+            winners = [
+                {
+                    "rank": a.rank,
+                    "user_id": a.user_id,
+                    "user_name": names.get(str(a.user_id)) or str(a.user_id),
+                    "elapsed_seconds": a.elapsed_seconds,
+                    "reward_summary": a.reward_summary,
+                }
+                for a in awards
+            ]
+            my_award = next((a for a in awards if a.user_id == user_id), None)
+            diff = str(state.get("difficulty") or "easy")
+            return {
+                "round_id": round_obj.id,
+                "status": round_obj.status,
+                "difficulty": diff,
+                "difficulty_label": SUDOKU_DIFFICULTY_LABELS.get(diff, diff),
+                "puzzle": str(state.get("puzzle") or ""),
+                "remaining_seconds": remaining_seconds,
+                "max_winners": max(1, int(state.get("max_winners", 3))),
+                "already_won": my_award is not None,
+                "my_reward_summary": my_award.reward_summary if my_award else None,
+                "my_pending_claim": (
+                    my_award.claim_status == GameAwardClaimStatus.PENDING_CLAIM
+                    if my_award
+                    else False
+                ),
+                "winners": winners,
+            }
+
+    async def submit_sudoku_solution(
+        self,
+        *,
+        round_id: int,
+        user_id: int,
+        username: str,
+        grid: str,
+    ) -> tuple[bool, str, dict[str, Any] | None]:
+        """校验 Mini App 提交的 81 格数独终盘并按前 N 名梯度发奖。"""
+        async with self.drop_state.round_lock:
+            round_obj = await self.game_repo.get_round_by_id(round_id)
+            if round_obj is None or round_obj.game_type != GameType.SUDOKU:
+                return False, "未找到对应的数独挑战局。", None
+            if round_obj.status != GameRoundStatus.ACTIVE:
+                return False, "该数独挑战局已结束。", None
+
+            now = self.clock()
+            if now >= round_obj.expires_at:
+                awards_now = await self.game_repo.list_awards_for_round(round_obj.id)
+                await self._finalize_round_locked(
+                    round_obj,
+                    status=(
+                        GameRoundStatus.SETTLED
+                        if awards_now
+                        else GameRoundStatus.EXPIRED
+                    ),
+                    ended_reason="时间到，结榜公布" if awards_now else "时间到，无人解出",
+                )
+                return False, "很遗憾，该数独挑战局已超时截止。", None
+
+            state = _parse_json_dict(round_obj.state_json)
+            puzzle = str(state.get("puzzle") or "")
+            valid, err_msg = validate_sudoku_submission(puzzle, grid)
+            if not valid:
+                return False, err_msg, None
+
+            max_winners = max(1, int(state.get("max_winners", 3)))
+            awards = await self.game_repo.list_awards_for_round(round_obj.id)
+            if len(awards) >= max_winners:
+                await self._finalize_round_locked(
+                    round_obj,
+                    status=GameRoundStatus.SETTLED,
+                    ended_reason="名额已满",
+                )
+                return False, "手慢了一步，本局数独获奖名额已满！", None
+
+            cfg = _parse_json_dict(round_obj.config_snapshot_json)
+            if not cfg:
+                cfg = await self.config_repo.get_chat_drop_games_config()
+
+            ok_elig, reason = await self._check_user_award_eligibility(
+                round_obj=round_obj, user_id=user_id, cfg=cfg
+            )
+            if not ok_elig:
+                return False, reason, None
+
+            # 防脚本秒解：基于首次进入题面时间（未拉题则回退开局时间）校验最低合理耗时
+            min_solve = max(1, int(state.get("min_solve_seconds", 8)))
+            first_viewed_map: dict[str, str] = state.get("first_viewed_at") or {}
+            ref_start = round_obj.started_at
+            raw_viewed = first_viewed_map.get(str(user_id))
+            if raw_viewed:
+                with contextlib.suppress(ValueError):
+                    ref_start = to_utc(datetime.fromisoformat(raw_viewed))
+            elapsed = max(0.0, (now - ref_start).total_seconds())
+            if elapsed < float(min_solve):
+                return (
+                    False,
+                    f"解题耗时异常（低于 {min_solve} 秒），本次提交已被风控拦截。",
+                    None,
+                )
+
+            rank = len(awards) + 1
+            tier: RewardTier = "grand" if rank == 1 else "standard"
+            granted, award = await self._grant_and_record_award(
+                round_obj=round_obj,
+                user_id=user_id,
+                username=username,
+                rank=rank,
+                tier=tier,
+                cfg=cfg,
+                elapsed_seconds=round(elapsed, 1),
+            )
+            if granted.empty_pool or award is None:
+                return False, "本局暂无符合你当前账号资格的奖励（不消耗每日次数）。", None
+
+            winner_names: dict[str, str] = state.setdefault("winner_names", {})
+            winner_names[str(user_id)] = username or str(user_id)
+            round_obj.state_json = json.dumps(state, ensure_ascii=False)
+            await self.game_repo.save_round(round_obj)
+
+            updated_awards = await self.game_repo.list_awards_for_round(round_obj.id)
+            if len(updated_awards) >= max_winners:
+                await self._finalize_round_locked(
+                    round_obj,
+                    status=GameRoundStatus.SETTLED,
+                    ended_reason="名额已满",
+                )
+            else:
+                text, buttons = self._render_sudoku_card(
+                    round_obj, state, updated_awards
+                )
+                await self._send_or_edit_card(
+                    round_obj, text, buttons=buttons, force=False
+                )
+
+            pending_claim = award.claim_status == GameAwardClaimStatus.PENDING_CLAIM
+            msg = (
+                f"🎉 恭喜第 {rank} 名通关！获得 {granted.summary_text}，但私聊未送达，请先向 Bot 发送 /start 后在主群卡片点击补领按钮。"
+                if pending_claim
+                else f"🎉 恭喜第 {rank} 名通关（用时 {elapsed:.1f} 秒）！获得：{granted.summary_text}！"
+            )
+            return (
+                True,
+                msg,
+                {
+                    "rank": rank,
+                    "elapsed_seconds": round(elapsed, 1),
+                    "reward_summary": granted.summary_text,
+                    "pending_claim": pending_claim,
+                },
+            )
+
+    async def recover_active_rounds(self) -> int:
+        """启动恢复扫描：将重启前遗留的进行中游戏局统一安全收口并回写群卡片。"""
+        now = self.clock()
+        recovered = 0
+        async with self.drop_state.round_lock:
+            active_rounds = await self.game_repo.list_all_active_rounds()
+            for round_obj in active_rounds:
+                is_past_expiry = now >= round_obj.expires_at
+                target_status = (
+                    GameRoundStatus.EXPIRED
+                    if is_past_expiry
+                    else GameRoundStatus.CANCELLED
+                )
+                ended_reason = (
+                    "已超时结束" if is_past_expiry else "服务重启，本局已自动结束"
+                )
+                await self._finalize_round_locked(
+                    round_obj,
+                    status=target_status,
+                    ended_reason=ended_reason,
+                )
+                recovered += 1
+        return recovered
+
+
+async def run_game_round_timeout(app: FastAPI, round_id: int) -> None:
+    """APScheduler 定时回调入口：在独立数据库会话中触发单局超时收口。"""
+    session_factory = (
+        getattr(getattr(app, "state", None), "session_factory", None) or async_session
+    )
+    async with session_factory() as session:
+        await GameService(app, session).settle_or_expire_round(round_id)
+
+
+async def run_game_quiz_stage(app: FastAPI, round_id: int, stage: int) -> None:
+    """APScheduler 定时回调入口：推进影视片库竞猜的阶段线索。"""
+    session_factory = (
+        getattr(getattr(app, "state", None), "session_factory", None) or async_session
+    )
+    async with session_factory() as session:
+        await GameService(app, session).advance_quiz_stage(round_id, stage)
+
+
+async def recover_active_game_rounds(
+    app: FastAPI, *, session_factory: Any = None
+) -> int:
+    """应用启动生命周期钩子：安全收口遗留进行中的限时小游戏局。"""
+    resolved_factory = (
+        session_factory
+        or getattr(getattr(app, "state", None), "session_factory", None)
+        or async_session
+    )
+    async with resolved_factory() as session:
+        count = await GameService(app, session).recover_active_rounds()
+        if count > 0:
+            logger.info("启动恢复已安全收口 {} 个遗留进行中的限时小游戏局。", count)
+        return count

@@ -56,6 +56,9 @@ from models.schemas import (
     AdminDto,
     ArrServerDto,
     BindingUpdate,
+    ChatDropGamesConfigResponse,
+    ChatDropGamesConfigUpdateDto,
+    ChatDropGamesStatusDto,
     DefaultUserPolicyDto,
     DefaultUserPolicySyncResponse,
     LibraryDto,
@@ -96,6 +99,7 @@ from repositories.notification_repo import (
 )
 from repositories.server_repo import ServerRepository
 from services.account_service import AccountService, format_traffic_release_summary
+from services.game_service import GameService
 from services.notification_service import (
     NotificationService,
     get_or_create_notification_runtime,
@@ -144,6 +148,7 @@ SYSTEM_KEY_MAP = {
     "enable_llm_translate": ConfigRepository.KEY_ENABLE_LLM_TRANSLATE,
     "enable_watch_time": ConfigRepository.KEY_ENABLE_WATCH_TIME,
     "enable_traffic": ConfigRepository.KEY_ENABLE_TRAFFIC,
+    "enable_chat_drop_games": ConfigRepository.KEY_ENABLE_CHAT_DROP_GAMES,
     **{
         field: db_key
         for field, (db_key, _) in ConfigRepository.POINTS_SUB_SWITCHES.items()
@@ -185,6 +190,10 @@ async def get_system_config(request: Request, session: AsyncSession = Depends(ge
     ops_cfg = await repo.get_ops_config()
     watch_time_cfg = await repo.get_watch_time_config()
     traffic_cfg = await repo.get_traffic_config()
+    games_cfg = await repo.get_chat_drop_games_config()
+    games_status = await GameService(request.app, session).get_effective_games_status(
+        games_cfg
+    )
     return {
         "enable_points": await repo.get_settings(
             ConfigRepository.KEY_ENABLE_POINTS, "true"
@@ -204,6 +213,8 @@ async def get_system_config(request: Request, session: AsyncSession = Depends(ge
         == "true",
         "enable_watch_time": await repo.is_watch_time_enabled(),
         "enable_traffic": await repo.is_traffic_enabled(),
+        "enable_chat_drop_games": games_cfg["enable_chat_drop_games"],
+        "chat_drop_games_status": ChatDropGamesStatusDto(**games_status),
         "mkvtoolnix_available": _is_mkvtoolnix_available(request.app),
         "mkv_exclude_keywords": await repo.get_settings(
             ConfigRepository.KEY_MKV_EXCLUDE_KEYWORDS, ""
@@ -229,6 +240,47 @@ async def get_system_config(request: Request, session: AsyncSession = Depends(ge
         **ops_cfg,
         **watch_time_cfg,
         **traffic_cfg,
+    }
+
+
+@router.get(
+    "/system/games",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=ChatDropGamesConfigResponse,
+)
+async def get_chat_drop_games_config_endpoint(
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+) -> ChatDropGamesConfigResponse:
+    """获取聊天掉落与限时小游戏全量配置及 ADR-0004/WebApp 实时有效可用态。"""
+    repo = ConfigRepository(session)
+    cfg = await repo.get_chat_drop_games_config()
+    status = await GameService(request.app, session).get_effective_games_status(cfg)
+    return ChatDropGamesConfigResponse(
+        **cfg,
+        status=ChatDropGamesStatusDto(**status),
+    )
+
+
+@router.post(
+    "/system/games",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=ToggleResponse,
+)
+async def update_chat_drop_games_config_endpoint(
+    request: Request,
+    payload: ChatDropGamesConfigUpdateDto,
+    session: AsyncSession = Depends(get_db),
+):
+    """更新聊天掉落与限时小游戏全量配置并即时刷新内存配置缓存。"""
+    service = SettingsServices(request.app, session)
+    result = await service.update_chat_drop_games_config(payload)
+    if not result.success:
+        raise HTTPException(status_code=400, detail=result.message)
+    return {
+        "success": True,
+        "key": "chat_drop_games_config",
+        "message": result.message,
     }
 
 

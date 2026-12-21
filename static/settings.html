@@ -574,6 +574,16 @@
                             type="checkbox" id="toggle-traffic"
                             onchange="toggleSystem('enable_traffic')"><span class="slider"></span></label>
                 </div>
+                <div class="item">
+                    <div class="item-content" style="cursor:pointer;" onclick="openGamesModalIfEnabled()">
+                        <span class="item-title">聊天掉落与限时小游戏</span>
+                        <span class="item-subtitle" id="games-summary">加载中...</span>
+                    </div>
+                    <span class="config-link" id="games-config-btn" onclick="openGamesModalIfEnabled()">配置 ›</span>
+                    <label class="switch"><input
+                            type="checkbox" id="toggle-chat-drop-games"
+                            onchange="toggleSystem('enable_chat_drop_games')"><span class="slider"></span></label>
+                </div>
                 <div class="item" style="cursor:pointer;" onclick="openModal('metadata-modal')">
                     <div class="item-content">
                         <span class="item-title">元数据 API (TMDB / TVDB)</span>
@@ -1141,6 +1151,173 @@
                     </div>
                 </div>
             </div>
+        </div>
+    </div>
+
+    <div class="modal-overlay" id="games-modal">
+        <div class="modal">
+            <div class="modal-header">
+                <span>聊天掉落与限时小游戏配置</span>
+                <span class="modal-close" onclick="closeModal('games-modal')">取消</span>
+            </div>
+            <div style="overflow-y:auto; flex:1; padding-right:2px;">
+                <div class="section-hint" id="games-effective-banner" style="display:none; margin:0 0 10px 0; color:#d97706;"></div>
+
+                <div class="section-title" style="margin-top:4px;">全局掉落与风控</div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                    <div class="form-group">
+                        <label class="form-label">冷却时间（分钟）</label>
+                        <input type="number" class="form-input" id="game-cooldown-minutes" min="0" value="30">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">最少活跃发言人数</label>
+                        <input type="number" class="form-input" id="game-min-active-users" min="1" value="2">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">最小触发消息数</label>
+                        <input type="number" class="form-input" id="game-min-messages" min="1" value="15">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">保底必触发上限</label>
+                        <input type="number" class="form-input" id="game-max-messages" min="1" value="50">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">区间触发概率 (0.01~1)</label>
+                        <input type="number" class="form-input" id="game-trigger-probability" min="0.01" max="1" step="0.01" value="0.15">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">单人每日获奖上限</label>
+                        <input type="number" class="form-input" id="game-daily-award-limit" min="1" value="5">
+                    </div>
+                </div>
+                <div class="item" style="padding:0; border:none; background:transparent; margin-bottom:10px;">
+                    <span>允许管理员参与领奖</span>
+                    <label class="switch"><input type="checkbox" id="game-allow-admin-participate" checked><span class="slider"></span></label>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">允许掉落话题 ID 白名单（逗号分隔，留空不限话题）</label>
+                    <input type="text" class="form-input" id="game-allowed-topic-ids" placeholder="留空表示触发话题原地掉落">
+                </div>
+
+                <div class="section-title">四款玩法分项配置</div>
+                <div class="card" style="padding:10px 12px; margin-bottom:10px;">
+                    <div class="item" style="padding:0 0 8px 0; border:none;">
+                        <strong>🎁 拼手气开宝箱</strong>
+                        <label class="switch"><input type="checkbox" id="game-chest-enabled" checked><span class="slider"></span></label>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+                        <div class="form-group"><label class="form-label">权重</label><input type="number" class="form-input" id="game-chest-weight" min="0" value="30"></div>
+                        <div class="form-group"><label class="form-label">限时(秒)</label><input type="number" class="form-input" id="game-chest-duration" min="15" value="60"></div>
+                        <div class="form-group"><label class="form-label">份数</label><input type="number" class="form-input" id="game-chest-slots" min="1" value="5"></div>
+                    </div>
+                </div>
+
+                <div class="card" style="padding:10px 12px; margin-bottom:10px;">
+                    <div class="item" style="padding:0 0 8px 0; border:none;">
+                        <strong>🎬 影视片库竞猜</strong>
+                        <label class="switch"><input type="checkbox" id="game-quiz-enabled" checked><span class="slider"></span></label>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+                        <div class="form-group"><label class="form-label">权重</label><input type="number" class="form-input" id="game-quiz-weight" min="0" value="30"></div>
+                        <div class="form-group"><label class="form-label">限时(秒)</label><input type="number" class="form-input" id="game-quiz-duration" min="30" value="120"></div>
+                        <div class="form-group"><label class="form-label">限猜次数</label><input type="number" class="form-input" id="game-quiz-max-attempts" min="1" value="5"></div>
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label class="form-label">指定抽题服务器 ID（逗号分隔，留空抽全部启用媒体服，自动排除 NSFW）</label>
+                        <input type="text" class="form-input" id="game-quiz-server-ids" placeholder="留空表示全部已启用媒体服">
+                    </div>
+                </div>
+
+                <div class="card" style="padding:10px 12px; margin-bottom:10px;">
+                    <div class="item" style="padding:0 0 8px 0; border:none;">
+                        <strong>💣 数字炸弹</strong>
+                        <label class="switch"><input type="checkbox" id="game-bomb-enabled" checked><span class="slider"></span></label>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+                        <div class="form-group"><label class="form-label">权重</label><input type="number" class="form-input" id="game-bomb-weight" min="0" value="25"></div>
+                        <div class="form-group"><label class="form-label">限时(秒)</label><input type="number" class="form-input" id="game-bomb-duration" min="20" value="120"></div>
+                        <div class="form-group"><label class="form-label">数字上限</label><input type="number" class="form-input" id="game-bomb-max-number" min="10" value="100"></div>
+                    </div>
+                    <div class="item" style="padding:0; border:none; background:transparent;">
+                        <span>向其余安全参与者发轻量参与奖</span>
+                        <label class="switch"><input type="checkbox" id="game-bomb-participation" checked><span class="slider"></span></label>
+                    </div>
+                </div>
+
+                <div class="card" id="game-sudoku-card" style="padding:10px 12px; margin-bottom:10px;">
+                    <div class="item" style="padding:0 0 8px 0; border:none;">
+                        <strong>🧩 数独挑战（Mini App）</strong>
+                        <label class="switch"><input type="checkbox" id="game-sudoku-enabled" checked><span class="slider"></span></label>
+                    </div>
+                    <div class="section-hint" id="game-sudoku-webapp-hint" style="display:none; margin:0 0 8px 0; color:#d97706;">
+                        当前未配置 telegram_webapp_url，数独玩法已自动禁用（配置项仍会保留）。
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+                        <div class="form-group"><label class="form-label">权重</label><input type="number" class="form-input" id="game-sudoku-weight" min="0" value="15"></div>
+                        <div class="form-group"><label class="form-label">限时(秒)</label><input type="number" class="form-input" id="game-sudoku-duration" min="60" value="300"></div>
+                        <div class="form-group"><label class="form-label">难度</label>
+                            <select class="form-select" id="game-sudoku-difficulty">
+                                <option value="easy">简单</option>
+                                <option value="medium">中等</option>
+                                <option value="hard">困难</option>
+                            </select>
+                        </div>
+                        <div class="form-group"><label class="form-label">前 N 名获奖</label><input type="number" class="form-input" id="game-sudoku-max-winners" min="1" value="3"></div>
+                        <div class="form-group"><label class="form-label">防作弊最低耗时(秒)</label><input type="number" class="form-input" id="game-sudoku-min-solve" min="1" value="8"></div>
+                    </div>
+                </div>
+
+                <div class="section-title">奖励池配置（按 ADR-0004 动态过滤）</div>
+                <div class="section-hint" id="game-reward-adr-hint" style="margin:0 0 8px 0;"></div>
+                <div class="card" style="padding:10px 12px; margin-bottom:12px;">
+                    <div class="item" style="padding:0 0 6px 0; border:none;">
+                        <span>积分奖励</span>
+                        <label class="switch"><input type="checkbox" id="game-reward-points-enabled" checked><span class="slider"></span></label>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin-bottom:10px;">
+                        <div class="form-group"><label class="form-label">权重</label><input type="number" class="form-input" id="game-reward-points-weight" min="0" value="60"></div>
+                        <div class="form-group"><label class="form-label">最小积分</label><input type="number" class="form-input" id="game-reward-points-min" min="1" value="5"></div>
+                        <div class="form-group"><label class="form-label">最大积分</label><input type="number" class="form-input" id="game-reward-points-max" min="1" value="15"></div>
+                    </div>
+
+                    <div class="item" style="padding:0 0 6px 0; border:none;">
+                        <span>当期流量包（周期重置清零）</span>
+                        <label class="switch"><input type="checkbox" id="game-reward-traffic-enabled" checked><span class="slider"></span></label>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+                        <div class="form-group"><label class="form-label">权重</label><input type="number" class="form-input" id="game-reward-traffic-weight" min="0" value="20"></div>
+                        <div class="form-group"><label class="form-label">单包容量比例</label><input type="number" class="form-input" id="game-reward-traffic-ratio" min="0.05" max="5" step="0.05" value="0.2"></div>
+                    </div>
+
+                    <div class="item" style="padding:0 0 6px 0; border:none;">
+                        <span>媒体账号延寿</span>
+                        <label class="switch"><input type="checkbox" id="game-reward-extend-enabled" checked><span class="slider"></span></label>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+                        <div class="form-group"><label class="form-label">权重</label><input type="number" class="form-input" id="game-reward-extend-weight" min="0" value="10"></div>
+                        <div class="form-group"><label class="form-label">基础延寿天数</label><input type="number" class="form-input" id="game-reward-extend-days" min="1" value="1"></div>
+                    </div>
+
+                    <div class="item" style="padding:0 0 6px 0; border:none;">
+                        <span>注册码（私聊发送）</span>
+                        <label class="switch"><input type="checkbox" id="game-reward-code-signup-enabled"><span class="slider"></span></label>
+                    </div>
+                    <div class="form-group" style="margin-bottom:10px;">
+                        <label class="form-label">注册码权重</label>
+                        <input type="number" class="form-input" id="game-reward-code-signup-weight" min="0" value="5">
+                    </div>
+
+                    <div class="item" style="padding:0 0 6px 0; border:none;">
+                        <span>续期码（私聊发送）</span>
+                        <label class="switch"><input type="checkbox" id="game-reward-code-renew-enabled"><span class="slider"></span></label>
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label class="form-label">续期码权重</label>
+                        <input type="number" class="form-input" id="game-reward-code-renew-weight" min="0" value="5">
+                    </div>
+                </div>
+            </div>
+            <button type="button" class="btn" onclick="saveGamesConfig()">保存小游戏配置</button>
         </div>
     </div>
 
@@ -1714,6 +1891,11 @@
                 document.getElementById('traffic-flush-interval').value = s.traffic_flush_interval_seconds ?? 10;
                 updateTrafficVisibility(trafficEnabled);
 
+                const gamesEnabled = !!s.enable_chat_drop_games;
+                document.getElementById('toggle-chat-drop-games').checked = gamesEnabled;
+                window._gamesStatus = s.chat_drop_games_status || null;
+                updateGamesVisibility(gamesEnabled);
+
                 document.getElementById('ops-ban-expired-day').value = s.schedule_ban_expired_day || '*';
                 document.getElementById('ops-ban-expired-time').value = s.schedule_ban_expired_time || '00:15';
                 document.getElementById('ops-delete-banned-day').value = s.schedule_delete_banned_day || '*';
@@ -2149,6 +2331,171 @@
             const keep = document.getElementById('ops-backup-retention-days').value ?? 7;
             const keepText = String(keep) === '0' ? '永久保留' : `保留 ${keep} 天`;
             summary.innerText = `积分结算 ${settle} · 备份 ${backup} (${keepText})`;
+        }
+
+        function parseIntIdCsv(raw) {
+            return String(raw || '')
+                .replace(/\r?\n/g, ',')
+                .split(/[,\s]+/)
+                .map(s => parseInt(s.trim(), 10))
+                .filter(n => Number.isInteger(n) && n > 0);
+        }
+
+        function updateGamesVisibility(enabled) {
+            const btn = document.getElementById('games-config-btn');
+            if (btn) btn.style.display = enabled ? 'inline' : 'none';
+            const summary = document.getElementById('games-summary');
+            if (!summary) return;
+            if (!enabled) {
+                summary.innerText = '已关闭';
+                return;
+            }
+            const st = window._gamesStatus;
+            if (st && !st.effective_available && st.unavailable_reason) {
+                summary.innerText = `已开启 · 暂未生效（${st.unavailable_reason}）`;
+                return;
+            }
+            const count = st && Array.isArray(st.playable_games) ? st.playable_games.length : 4;
+            summary.innerText = `已开启 · ${count} 款玩法可用`;
+        }
+
+        async function openGamesModalIfEnabled() {
+            const toggle = document.getElementById('toggle-chat-drop-games');
+            if (!toggle || !toggle.checked) return;
+            await loadGamesConfig();
+            openModal('games-modal');
+        }
+
+        async function loadGamesConfig() {
+            const data = await api('/system/games');
+            window._gamesStatus = data.status || null;
+            document.getElementById('game-cooldown-minutes').value = data.cooldown_minutes ?? 30;
+            document.getElementById('game-min-active-users').value = data.min_active_users ?? 2;
+            document.getElementById('game-min-messages').value = data.min_messages ?? 15;
+            document.getElementById('game-max-messages').value = data.max_messages ?? 50;
+            document.getElementById('game-trigger-probability').value = data.trigger_probability ?? 0.15;
+            document.getElementById('game-daily-award-limit').value = data.daily_award_limit ?? 5;
+            document.getElementById('game-allow-admin-participate').checked = data.allow_admin_participate !== false;
+            document.getElementById('game-allowed-topic-ids').value = (data.allowed_topic_ids || []).join(', ');
+
+            document.getElementById('game-chest-enabled').checked = data.chest_enabled !== false;
+            document.getElementById('game-chest-weight').value = data.chest_weight ?? 30;
+            document.getElementById('game-chest-duration').value = data.chest_duration_seconds ?? 60;
+            document.getElementById('game-chest-slots').value = data.chest_slots ?? 5;
+
+            document.getElementById('game-quiz-enabled').checked = data.quiz_enabled !== false;
+            document.getElementById('game-quiz-weight').value = data.quiz_weight ?? 30;
+            document.getElementById('game-quiz-duration').value = data.quiz_duration_seconds ?? 120;
+            document.getElementById('game-quiz-max-attempts').value = data.quiz_max_attempts ?? 5;
+            document.getElementById('game-quiz-server-ids').value = (data.quiz_server_ids || []).join(', ');
+
+            document.getElementById('game-bomb-enabled').checked = data.bomb_enabled !== false;
+            document.getElementById('game-bomb-weight').value = data.bomb_weight ?? 25;
+            document.getElementById('game-bomb-duration').value = data.bomb_duration_seconds ?? 120;
+            document.getElementById('game-bomb-max-number').value = data.bomb_max_number ?? 100;
+            document.getElementById('game-bomb-participation').checked = data.bomb_participation_reward !== false;
+
+            document.getElementById('game-sudoku-enabled').checked = data.sudoku_enabled !== false;
+            document.getElementById('game-sudoku-weight').value = data.sudoku_weight ?? 15;
+            document.getElementById('game-sudoku-duration').value = data.sudoku_duration_seconds ?? 300;
+            document.getElementById('game-sudoku-difficulty').value = data.sudoku_difficulty || 'easy';
+            document.getElementById('game-sudoku-max-winners').value = data.sudoku_max_winners ?? 3;
+            document.getElementById('game-sudoku-min-solve').value = data.sudoku_min_solve_seconds ?? 8;
+
+            document.getElementById('game-reward-points-enabled').checked = data.reward_points_enabled !== false;
+            document.getElementById('game-reward-points-weight').value = data.reward_points_weight ?? 60;
+            document.getElementById('game-reward-points-min').value = data.reward_points_min ?? 5;
+            document.getElementById('game-reward-points-max').value = data.reward_points_max ?? 15;
+
+            document.getElementById('game-reward-traffic-enabled').checked = data.reward_traffic_enabled !== false;
+            document.getElementById('game-reward-traffic-weight').value = data.reward_traffic_weight ?? 20;
+            document.getElementById('game-reward-traffic-ratio').value = data.reward_traffic_ratio ?? 0.2;
+
+            document.getElementById('game-reward-extend-enabled').checked = data.reward_extend_enabled !== false;
+            document.getElementById('game-reward-extend-weight').value = data.reward_extend_weight ?? 10;
+            document.getElementById('game-reward-extend-days').value = data.reward_extend_days ?? 1;
+
+            document.getElementById('game-reward-code-signup-enabled').checked = !!data.reward_code_signup_enabled;
+            document.getElementById('game-reward-code-signup-weight').value = data.reward_code_signup_weight ?? 5;
+            document.getElementById('game-reward-code-renew-enabled').checked = !!data.reward_code_renew_enabled;
+            document.getElementById('game-reward-code-renew-weight').value = data.reward_code_renew_weight ?? 5;
+
+            const st = data.status || {};
+            const banner = document.getElementById('games-effective-banner');
+            if (banner) {
+                if (!st.effective_available && st.unavailable_reason) {
+                    banner.textContent = '⚠️ ' + st.unavailable_reason;
+                    banner.style.display = 'block';
+                } else {
+                    banner.style.display = 'none';
+                }
+            }
+            const sudokuHint = document.getElementById('game-sudoku-webapp-hint');
+            const sudokuCard = document.getElementById('game-sudoku-card');
+            if (sudokuHint && sudokuCard) {
+                const missingWebapp = !st.sudoku_webapp_configured;
+                sudokuHint.style.display = missingWebapp ? 'block' : 'none';
+                sudokuCard.style.opacity = missingWebapp ? '0.6' : '1';
+            }
+            const adrHint = document.getElementById('game-reward-adr-hint');
+            if (adrHint) {
+                const notes = [];
+                if (!st.points_master_enabled) notes.push('全局积分总开关已关闭（积分奖项自动过滤）');
+                if (!st.traffic_master_enabled) notes.push('全局流量采集已关闭（当期流量包奖项自动过滤）');
+                adrHint.textContent = notes.length ? notes.join('；') : '四类真实资产按用户实时账号资格动态过滤。';
+            }
+            updateGamesVisibility(!!data.enable_chat_drop_games);
+        }
+
+        async function saveGamesConfig() {
+            const payload = {
+                cooldown_minutes: parseIntOr('game-cooldown-minutes', 30),
+                min_active_users: parseIntOr('game-min-active-users', 2),
+                min_messages: parseIntOr('game-min-messages', 15),
+                max_messages: parseIntOr('game-max-messages', 50),
+                trigger_probability: parseFloat(document.getElementById('game-trigger-probability').value || '0.15'),
+                daily_award_limit: parseIntOr('game-daily-award-limit', 5),
+                allow_admin_participate: !!document.getElementById('game-allow-admin-participate').checked,
+                allowed_topic_ids: parseIntIdCsv(document.getElementById('game-allowed-topic-ids').value),
+                chest_enabled: !!document.getElementById('game-chest-enabled').checked,
+                chest_weight: parseIntOr('game-chest-weight', 30),
+                chest_duration_seconds: parseIntOr('game-chest-duration', 60),
+                chest_slots: parseIntOr('game-chest-slots', 5),
+                quiz_enabled: !!document.getElementById('game-quiz-enabled').checked,
+                quiz_weight: parseIntOr('game-quiz-weight', 30),
+                quiz_duration_seconds: parseIntOr('game-quiz-duration', 120),
+                quiz_server_ids: parseIntIdCsv(document.getElementById('game-quiz-server-ids').value),
+                quiz_max_attempts: parseIntOr('game-quiz-max-attempts', 5),
+                bomb_enabled: !!document.getElementById('game-bomb-enabled').checked,
+                bomb_weight: parseIntOr('game-bomb-weight', 25),
+                bomb_duration_seconds: parseIntOr('game-bomb-duration', 120),
+                bomb_max_number: parseIntOr('game-bomb-max-number', 100),
+                bomb_participation_reward: !!document.getElementById('game-bomb-participation').checked,
+                sudoku_enabled: !!document.getElementById('game-sudoku-enabled').checked,
+                sudoku_weight: parseIntOr('game-sudoku-weight', 15),
+                sudoku_duration_seconds: parseIntOr('game-sudoku-duration', 300),
+                sudoku_difficulty: document.getElementById('game-sudoku-difficulty').value || 'easy',
+                sudoku_max_winners: parseIntOr('game-sudoku-max-winners', 3),
+                sudoku_min_solve_seconds: parseIntOr('game-sudoku-min-solve', 8),
+                reward_points_enabled: !!document.getElementById('game-reward-points-enabled').checked,
+                reward_points_weight: parseIntOr('game-reward-points-weight', 60),
+                reward_points_min: parseIntOr('game-reward-points-min', 5),
+                reward_points_max: parseIntOr('game-reward-points-max', 15),
+                reward_traffic_enabled: !!document.getElementById('game-reward-traffic-enabled').checked,
+                reward_traffic_weight: parseIntOr('game-reward-traffic-weight', 20),
+                reward_traffic_ratio: parseFloat(document.getElementById('game-reward-traffic-ratio').value || '0.2'),
+                reward_code_signup_enabled: !!document.getElementById('game-reward-code-signup-enabled').checked,
+                reward_code_signup_weight: parseIntOr('game-reward-code-signup-weight', 5),
+                reward_code_renew_enabled: !!document.getElementById('game-reward-code-renew-enabled').checked,
+                reward_code_renew_weight: parseIntOr('game-reward-code-renew-weight', 5),
+                reward_extend_enabled: !!document.getElementById('game-reward-extend-enabled').checked,
+                reward_extend_weight: parseIntOr('game-reward-extend-weight', 10),
+                reward_extend_days: parseIntOr('game-reward-extend-days', 1)
+            };
+            const res = await api('/system/games', 'POST', payload);
+            await loadData();
+            closeModal('games-modal');
+            tg.showAlert('✅ ' + (res.message || '聊天掉落与限时小游戏配置已保存'));
         }
 
         async function saveOpsConfig() {
@@ -3073,7 +3420,8 @@
             enable_mkv_process: 'toggle-mkv-process',
             enable_llm_translate: 'toggle-llm-translate',
             enable_watch_time: 'toggle-watch-time',
-            enable_traffic: 'toggle-traffic'
+            enable_traffic: 'toggle-traffic',
+            enable_chat_drop_games: 'toggle-chat-drop-games'
         };
 
         /**
@@ -3097,6 +3445,8 @@
                 updateWatchTimeVisibility(enabled);
             } else if (key === 'enable_traffic') {
                 updateTrafficVisibility(enabled);
+            } else if (key === 'enable_chat_drop_games') {
+                updateGamesVisibility(enabled);
             }
             if (document.getElementById('server-modal')?.style.display === 'flex') {
                 updateServerPolicyFields();

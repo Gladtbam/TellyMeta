@@ -47,6 +47,9 @@ from models.schemas import (
     PointsDiscountInfoDto,
     RequestLibraryDto,
     RequestSubmitDto,
+    SudokuRoundViewDto,
+    SudokuSubmitDto,
+    SudokuSubmitResponseDto,
     ToggleResponse,
     TrafficPackRedeemDto,
     TrafficPackRedeemResponse,
@@ -64,12 +67,14 @@ from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
 from routes.settings_api import query_recent_ops_logs_page
 from services.account_service import AccountService
+from services.game_service import GameService
 from services.notification_renderer import SelfActionReceiptPayload
 from services.notification_service import (
     NotificationService,
     get_or_create_notification_runtime,
 )
 from services.request_service import RequestService
+from services.score_service import resolve_telegram_display_name
 from services.user_service import UserService
 
 router = APIRouter(prefix="/api/miniapp", tags=["miniapp"])
@@ -1358,3 +1363,50 @@ async def cancel_my_request(
     if not result.success:
         raise ApiError(400, "REQUEST_CANCEL_FAILED", result.message)
     return {"success": True, "message": result.message}
+
+
+@router.get("/games/sudoku/{round_id}", response_model=SudokuRoundViewDto)
+async def get_sudoku_round(
+    request: Request,
+    round_id: int,
+    user_id: int = Depends(require_group_member),
+    session: AsyncSession = Depends(get_db),
+) -> SudokuRoundViewDto:
+    """拉取指定数独游戏局题面与实时完赛榜单（响应严格不暴露答案）。"""
+    view = await GameService(request.app, session).get_sudoku_round_view(
+        round_id, user_id
+    )
+    if view is None:
+        raise ApiError(404, "SUDOKU_ROUND_NOT_FOUND", "未找到对应的数独挑战局。")
+    return SudokuRoundViewDto(**view)
+
+
+@router.post(
+    "/games/sudoku/{round_id}/submit", response_model=SudokuSubmitResponseDto
+)
+async def submit_sudoku_round(
+    request: Request,
+    round_id: int,
+    payload: SudokuSubmitDto,
+    user_id: int = Depends(require_group_member),
+    session: AsyncSession = Depends(get_db),
+    telethon_client: TelethonClientWarper | None = Depends(get_telethon_client),
+) -> SudokuSubmitResponseDto:
+    """校验并提交 81 格数独终盘，按限时内完成先后发放梯度奖励。"""
+    username = await resolve_telegram_display_name(telethon_client, user_id)
+    ok, message, data = await GameService(request.app, session).submit_sudoku_solution(
+        round_id=round_id,
+        user_id=user_id,
+        username=username,
+        grid=payload.grid,
+    )
+    if not ok or data is None:
+        raise ApiError(400, "SUDOKU_SUBMIT_FAILED", message)
+    return SudokuSubmitResponseDto(
+        success=True,
+        message=message,
+        rank=int(data["rank"]),
+        elapsed_seconds=float(data["elapsed_seconds"]),
+        reward_summary=str(data["reward_summary"]),
+        pending_claim=bool(data["pending_claim"]),
+    )

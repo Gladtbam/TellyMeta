@@ -25,6 +25,7 @@ from models.orm import ServerInstance, ServerType
 from models.schemas import (
     ArrServerDto,
     BindingDto,
+    ChatDropGamesConfigUpdateDto,
     LibraryDto,
     LlmConfigUpdateDto,
     MetadataConfigUpdateDto,
@@ -173,6 +174,98 @@ class SettingsServices:
 
         await self.reload_metadata_clients()
         return Result(success=True, message="TMDB/TVDB 元数据配置已保存并生效")
+
+    async def update_chat_drop_games_config(
+        self, payload: ChatDropGamesConfigUpdateDto
+    ) -> Result:
+        """持久化聊天掉落与限时小游戏全量配置并即时同步内存配置缓存。"""
+        repo = self.config_repo
+        pairs: list[tuple[str, str]] = [
+            (repo.KEY_GAME_COOLDOWN_MINUTES, str(payload.cooldown_minutes)),
+            (repo.KEY_GAME_MIN_ACTIVE_USERS, str(payload.min_active_users)),
+            (repo.KEY_GAME_MIN_MESSAGES, str(payload.min_messages)),
+            (repo.KEY_GAME_MAX_MESSAGES, str(payload.max_messages)),
+            (repo.KEY_GAME_TRIGGER_PROBABILITY, f"{payload.trigger_probability:.4f}".rstrip("0").rstrip(".")),
+            (repo.KEY_GAME_DAILY_AWARD_LIMIT, str(payload.daily_award_limit)),
+            (
+                repo.KEY_GAME_ALLOW_ADMIN_PARTICIPATE,
+                "true" if payload.allow_admin_participate else "false",
+            ),
+            (
+                repo.KEY_GAME_ALLOWED_TOPIC_IDS,
+                ",".join(str(x) for x in payload.allowed_topic_ids),
+            ),
+            (repo.KEY_GAME_CHEST_ENABLED, "true" if payload.chest_enabled else "false"),
+            (repo.KEY_GAME_CHEST_WEIGHT, str(payload.chest_weight)),
+            (repo.KEY_GAME_CHEST_DURATION_SECONDS, str(payload.chest_duration_seconds)),
+            (repo.KEY_GAME_CHEST_SLOTS, str(payload.chest_slots)),
+            (repo.KEY_GAME_QUIZ_ENABLED, "true" if payload.quiz_enabled else "false"),
+            (repo.KEY_GAME_QUIZ_WEIGHT, str(payload.quiz_weight)),
+            (repo.KEY_GAME_QUIZ_DURATION_SECONDS, str(payload.quiz_duration_seconds)),
+            (
+                repo.KEY_GAME_QUIZ_SERVER_IDS,
+                ",".join(str(x) for x in payload.quiz_server_ids),
+            ),
+            (repo.KEY_GAME_QUIZ_MAX_ATTEMPTS, str(payload.quiz_max_attempts)),
+            (repo.KEY_GAME_BOMB_ENABLED, "true" if payload.bomb_enabled else "false"),
+            (repo.KEY_GAME_BOMB_WEIGHT, str(payload.bomb_weight)),
+            (repo.KEY_GAME_BOMB_DURATION_SECONDS, str(payload.bomb_duration_seconds)),
+            (repo.KEY_GAME_BOMB_MAX_NUMBER, str(payload.bomb_max_number)),
+            (
+                repo.KEY_GAME_BOMB_PARTICIPATION_REWARD,
+                "true" if payload.bomb_participation_reward else "false",
+            ),
+            (repo.KEY_GAME_SUDOKU_ENABLED, "true" if payload.sudoku_enabled else "false"),
+            (repo.KEY_GAME_SUDOKU_WEIGHT, str(payload.sudoku_weight)),
+            (
+                repo.KEY_GAME_SUDOKU_DURATION_SECONDS,
+                str(payload.sudoku_duration_seconds),
+            ),
+            (repo.KEY_GAME_SUDOKU_DIFFICULTY, payload.sudoku_difficulty),
+            (repo.KEY_GAME_SUDOKU_MAX_WINNERS, str(payload.sudoku_max_winners)),
+            (
+                repo.KEY_GAME_SUDOKU_MIN_SOLVE_SECONDS,
+                str(payload.sudoku_min_solve_seconds),
+            ),
+            (
+                repo.KEY_GAME_REWARD_POINTS_ENABLED,
+                "true" if payload.reward_points_enabled else "false",
+            ),
+            (repo.KEY_GAME_REWARD_POINTS_WEIGHT, str(payload.reward_points_weight)),
+            (repo.KEY_GAME_REWARD_POINTS_MIN, str(payload.reward_points_min)),
+            (repo.KEY_GAME_REWARD_POINTS_MAX, str(payload.reward_points_max)),
+            (
+                repo.KEY_GAME_REWARD_TRAFFIC_ENABLED,
+                "true" if payload.reward_traffic_enabled else "false",
+            ),
+            (repo.KEY_GAME_REWARD_TRAFFIC_WEIGHT, str(payload.reward_traffic_weight)),
+            (repo.KEY_GAME_REWARD_TRAFFIC_RATIO, f"{payload.reward_traffic_ratio:.2f}".rstrip("0").rstrip(".")),
+            (
+                repo.KEY_GAME_REWARD_CODE_SIGNUP_ENABLED,
+                "true" if payload.reward_code_signup_enabled else "false",
+            ),
+            (
+                repo.KEY_GAME_REWARD_CODE_SIGNUP_WEIGHT,
+                str(payload.reward_code_signup_weight),
+            ),
+            (
+                repo.KEY_GAME_REWARD_CODE_RENEW_ENABLED,
+                "true" if payload.reward_code_renew_enabled else "false",
+            ),
+            (
+                repo.KEY_GAME_REWARD_CODE_RENEW_WEIGHT,
+                str(payload.reward_code_renew_weight),
+            ),
+            (
+                repo.KEY_GAME_REWARD_EXTEND_ENABLED,
+                "true" if payload.reward_extend_enabled else "false",
+            ),
+            (repo.KEY_GAME_REWARD_EXTEND_WEIGHT, str(payload.reward_extend_weight)),
+            (repo.KEY_GAME_REWARD_EXTEND_DAYS, str(payload.reward_extend_days)),
+        ]
+        for key, value in pairs:
+            await repo.set_settings(key, value)
+        return Result(success=True, message="聊天掉落与限时小游戏配置已保存并生效")
 
     @property
     def sonarr_clients(self) -> dict[int, SonarrClient]:

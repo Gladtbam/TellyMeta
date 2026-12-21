@@ -546,25 +546,28 @@ def build_eligible_lucky_rewards(
     has_renew_code_servers: bool,
     has_extend_accounts: bool,
     has_traffic_accounts: bool,
+    points_enabled: bool = True,
 ) -> list[LuckyRewardSpec]:
-    """按系统开关生效态与用户当前账号状态动态过滤幸运签到可用奖池。
+    """按系统开关生效态与用户当前账号状态动态过滤可用奖励池。
 
-    积分档位始终入池以保证奖池非空；注册码、续期码、账号延寿与当期流量包
-    仅在对应前置条件成立时才进入抽奖池。
+    积分档位在 ``points_enabled`` 为真时入池；注册码、续期码、账号延寿与当期流量包
+    仅在对应前置条件成立时才进入抽奖池，确保遵循 ADR-0004 独立启停语义。
 
     Args:
         has_signup_servers: 是否存在用户尚未注册的可用 ``DEFAULT`` 媒体服务器。
         has_renew_code_servers: 用户是否持有至少一个可发放续期码的已连接媒体账号。
         has_extend_accounts: 用户是否持有至少一个支持直接延长有效期的有效媒体账号。
         has_traffic_accounts: 用户是否持有至少一个启用有限流量配额的有效媒体账号。
+        points_enabled: 全局积分体系是否启用（默认 ``True``，保持幸运签到向后兼容）。
 
     Returns:
-        满足当前资格条件的 ``LuckyRewardSpec`` 列表（至少包含全部积分档位）。
+        满足当前资格条件的 ``LuckyRewardSpec`` 列表（无可用项时可能为空）。
     """
     eligible: list[LuckyRewardSpec] = []
     for spec in LUCKY_REWARD_SPECS:
         if spec.category == LuckyRewardCategory.POINTS:
-            eligible.append(spec)
+            if points_enabled:
+                eligible.append(spec)
         elif spec.kind == LuckyRewardKind.CODE_SIGNUP:
             if has_signup_servers:
                 eligible.append(spec)

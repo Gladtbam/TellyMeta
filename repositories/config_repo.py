@@ -132,6 +132,51 @@ class ConfigRepository:
     KEY_TRAFFIC_UDP_PORT = "traffic:udp_port"
     KEY_TRAFFIC_FLUSH_INTERVAL_SECONDS = "traffic:flush_interval_seconds"
 
+    # 聊天掉落与限时小游戏配置键（独立于全局积分总开关，遵循 ADR-0006）
+    KEY_ENABLE_CHAT_DROP_GAMES = "system:enable_chat_drop_games"
+    KEY_GAME_COOLDOWN_MINUTES = "game:cooldown_minutes"
+    KEY_GAME_MIN_ACTIVE_USERS = "game:min_active_users"
+    KEY_GAME_MIN_MESSAGES = "game:min_messages"
+    KEY_GAME_MAX_MESSAGES = "game:max_messages"
+    KEY_GAME_TRIGGER_PROBABILITY = "game:trigger_probability"
+    KEY_GAME_DAILY_AWARD_LIMIT = "game:daily_award_limit"
+    KEY_GAME_ALLOW_ADMIN_PARTICIPATE = "game:allow_admin_participate"
+    KEY_GAME_ALLOWED_TOPIC_IDS = "game:allowed_topic_ids"
+    KEY_GAME_CHEST_ENABLED = "game:chest_enabled"
+    KEY_GAME_CHEST_WEIGHT = "game:chest_weight"
+    KEY_GAME_CHEST_DURATION_SECONDS = "game:chest_duration_seconds"
+    KEY_GAME_CHEST_SLOTS = "game:chest_slots"
+    KEY_GAME_QUIZ_ENABLED = "game:quiz_enabled"
+    KEY_GAME_QUIZ_WEIGHT = "game:quiz_weight"
+    KEY_GAME_QUIZ_DURATION_SECONDS = "game:quiz_duration_seconds"
+    KEY_GAME_QUIZ_SERVER_IDS = "game:quiz_server_ids"
+    KEY_GAME_QUIZ_MAX_ATTEMPTS = "game:quiz_max_attempts"
+    KEY_GAME_BOMB_ENABLED = "game:bomb_enabled"
+    KEY_GAME_BOMB_WEIGHT = "game:bomb_weight"
+    KEY_GAME_BOMB_DURATION_SECONDS = "game:bomb_duration_seconds"
+    KEY_GAME_BOMB_MAX_NUMBER = "game:bomb_max_number"
+    KEY_GAME_BOMB_PARTICIPATION_REWARD = "game:bomb_participation_reward"
+    KEY_GAME_SUDOKU_ENABLED = "game:sudoku_enabled"
+    KEY_GAME_SUDOKU_WEIGHT = "game:sudoku_weight"
+    KEY_GAME_SUDOKU_DURATION_SECONDS = "game:sudoku_duration_seconds"
+    KEY_GAME_SUDOKU_DIFFICULTY = "game:sudoku_difficulty"
+    KEY_GAME_SUDOKU_MAX_WINNERS = "game:sudoku_max_winners"
+    KEY_GAME_SUDOKU_MIN_SOLVE_SECONDS = "game:sudoku_min_solve_seconds"
+    KEY_GAME_REWARD_POINTS_ENABLED = "game:reward_points_enabled"
+    KEY_GAME_REWARD_POINTS_WEIGHT = "game:reward_points_weight"
+    KEY_GAME_REWARD_POINTS_MIN = "game:reward_points_min"
+    KEY_GAME_REWARD_POINTS_MAX = "game:reward_points_max"
+    KEY_GAME_REWARD_TRAFFIC_ENABLED = "game:reward_traffic_enabled"
+    KEY_GAME_REWARD_TRAFFIC_WEIGHT = "game:reward_traffic_weight"
+    KEY_GAME_REWARD_TRAFFIC_RATIO = "game:reward_traffic_ratio"
+    KEY_GAME_REWARD_CODE_SIGNUP_ENABLED = "game:reward_code_signup_enabled"
+    KEY_GAME_REWARD_CODE_SIGNUP_WEIGHT = "game:reward_code_signup_weight"
+    KEY_GAME_REWARD_CODE_RENEW_ENABLED = "game:reward_code_renew_enabled"
+    KEY_GAME_REWARD_CODE_RENEW_WEIGHT = "game:reward_code_renew_weight"
+    KEY_GAME_REWARD_EXTEND_ENABLED = "game:reward_extend_enabled"
+    KEY_GAME_REWARD_EXTEND_WEIGHT = "game:reward_extend_weight"
+    KEY_GAME_REWARD_EXTEND_DAYS = "game:reward_extend_days"
+
     @staticmethod
     def parse_exclude_keywords(raw: str | None) -> list[str]:
         """解析 MKV 排除关键词列表（支持逗号或换行分隔）"""
@@ -233,6 +278,49 @@ class ConfigRepository:
             cls.KEY_TRAFFIC_UDP_HOST: "0.0.0.0",
             cls.KEY_TRAFFIC_UDP_PORT: "5140",
             cls.KEY_TRAFFIC_FLUSH_INTERVAL_SECONDS: "10",
+            cls.KEY_ENABLE_CHAT_DROP_GAMES: "false",
+            cls.KEY_GAME_COOLDOWN_MINUTES: "30",
+            cls.KEY_GAME_MIN_ACTIVE_USERS: "2",
+            cls.KEY_GAME_MIN_MESSAGES: "15",
+            cls.KEY_GAME_MAX_MESSAGES: "50",
+            cls.KEY_GAME_TRIGGER_PROBABILITY: "0.15",
+            cls.KEY_GAME_DAILY_AWARD_LIMIT: "5",
+            cls.KEY_GAME_ALLOW_ADMIN_PARTICIPATE: "true",
+            cls.KEY_GAME_ALLOWED_TOPIC_IDS: "",
+            cls.KEY_GAME_CHEST_ENABLED: "true",
+            cls.KEY_GAME_CHEST_WEIGHT: "30",
+            cls.KEY_GAME_CHEST_DURATION_SECONDS: "60",
+            cls.KEY_GAME_CHEST_SLOTS: "5",
+            cls.KEY_GAME_QUIZ_ENABLED: "true",
+            cls.KEY_GAME_QUIZ_WEIGHT: "30",
+            cls.KEY_GAME_QUIZ_DURATION_SECONDS: "120",
+            cls.KEY_GAME_QUIZ_SERVER_IDS: "",
+            cls.KEY_GAME_QUIZ_MAX_ATTEMPTS: "5",
+            cls.KEY_GAME_BOMB_ENABLED: "true",
+            cls.KEY_GAME_BOMB_WEIGHT: "25",
+            cls.KEY_GAME_BOMB_DURATION_SECONDS: "120",
+            cls.KEY_GAME_BOMB_MAX_NUMBER: "100",
+            cls.KEY_GAME_BOMB_PARTICIPATION_REWARD: "true",
+            cls.KEY_GAME_SUDOKU_ENABLED: "true",
+            cls.KEY_GAME_SUDOKU_WEIGHT: "15",
+            cls.KEY_GAME_SUDOKU_DURATION_SECONDS: "300",
+            cls.KEY_GAME_SUDOKU_DIFFICULTY: "easy",
+            cls.KEY_GAME_SUDOKU_MAX_WINNERS: "3",
+            cls.KEY_GAME_SUDOKU_MIN_SOLVE_SECONDS: "8",
+            cls.KEY_GAME_REWARD_POINTS_ENABLED: "true",
+            cls.KEY_GAME_REWARD_POINTS_WEIGHT: "60",
+            cls.KEY_GAME_REWARD_POINTS_MIN: "5",
+            cls.KEY_GAME_REWARD_POINTS_MAX: "15",
+            cls.KEY_GAME_REWARD_TRAFFIC_ENABLED: "true",
+            cls.KEY_GAME_REWARD_TRAFFIC_WEIGHT: "20",
+            cls.KEY_GAME_REWARD_TRAFFIC_RATIO: "0.2",
+            cls.KEY_GAME_REWARD_CODE_SIGNUP_ENABLED: "false",
+            cls.KEY_GAME_REWARD_CODE_SIGNUP_WEIGHT: "5",
+            cls.KEY_GAME_REWARD_CODE_RENEW_ENABLED: "false",
+            cls.KEY_GAME_REWARD_CODE_RENEW_WEIGHT: "5",
+            cls.KEY_GAME_REWARD_EXTEND_ENABLED: "true",
+            cls.KEY_GAME_REWARD_EXTEND_WEIGHT: "10",
+            cls.KEY_GAME_REWARD_EXTEND_DAYS: "1",
         }
 
         new_items = []
@@ -920,3 +1008,225 @@ class ConfigRepository:
             if val is not None:
                 source[key] = val
         return self._build_traffic_config(source)
+
+    @staticmethod
+    def parse_int_id_list(raw: str | None) -> list[int]:
+        """解析逗号或空白分隔的正整数 ID 列表（忽略非法片段并保持去重顺序）。"""
+        if not raw:
+            return []
+        normalized = raw.replace("\r\n", "\n").replace("\n", ",").replace(" ", ",")
+        result: list[int] = []
+        seen: set[int] = set()
+        for part in normalized.split(","):
+            token = part.strip()
+            if not token:
+                continue
+            try:
+                val = int(token)
+            except ValueError:
+                continue
+            if val > 0 and val not in seen:
+                seen.add(val)
+                result.append(val)
+        return result
+
+    @classmethod
+    def _build_chat_drop_games_config(cls, source: dict[str, str]) -> dict[str, Any]:
+        """从键值映射解析聊天掉落与限时小游戏全量配置并执行边界兜底。"""
+        min_messages = cls._parse_int(source.get(cls.KEY_GAME_MIN_MESSAGES), 15, 1)
+        max_messages = cls._parse_int(source.get(cls.KEY_GAME_MAX_MESSAGES), 50, 1)
+        if max_messages < min_messages:
+            max_messages = min_messages
+
+        prob = cls._parse_float(source.get(cls.KEY_GAME_TRIGGER_PROBABILITY), 0.15, 0.01)
+        if prob > 1.0:
+            prob = 1.0
+
+        pts_min = cls._parse_int(source.get(cls.KEY_GAME_REWARD_POINTS_MIN), 5, 1)
+        pts_max = cls._parse_int(source.get(cls.KEY_GAME_REWARD_POINTS_MAX), 15, 1)
+        if pts_max < pts_min:
+            pts_max = pts_min
+
+        traffic_ratio = cls._parse_float(
+            source.get(cls.KEY_GAME_REWARD_TRAFFIC_RATIO), 0.2, 0.05
+        )
+        if traffic_ratio > 5.0:
+            traffic_ratio = 5.0
+
+        difficulty = (
+            source.get(cls.KEY_GAME_SUDOKU_DIFFICULTY) or "easy"
+        ).strip().lower()
+        if difficulty not in ("easy", "medium", "hard"):
+            difficulty = "easy"
+
+        return {
+            "enable_chat_drop_games": (
+                source.get(cls.KEY_ENABLE_CHAT_DROP_GAMES, "false") == "true"
+            ),
+            "cooldown_minutes": cls._parse_int(
+                source.get(cls.KEY_GAME_COOLDOWN_MINUTES), 30, 0
+            ),
+            "min_active_users": cls._parse_int(
+                source.get(cls.KEY_GAME_MIN_ACTIVE_USERS), 2, 1
+            ),
+            "min_messages": min_messages,
+            "max_messages": max_messages,
+            "trigger_probability": round(prob, 4),
+            "daily_award_limit": cls._parse_int(
+                source.get(cls.KEY_GAME_DAILY_AWARD_LIMIT), 5, 1
+            ),
+            "allow_admin_participate": (
+                source.get(cls.KEY_GAME_ALLOW_ADMIN_PARTICIPATE, "true") == "true"
+            ),
+            "allowed_topic_ids": cls.parse_int_id_list(
+                source.get(cls.KEY_GAME_ALLOWED_TOPIC_IDS)
+            ),
+            "chest_enabled": source.get(cls.KEY_GAME_CHEST_ENABLED, "true") == "true",
+            "chest_weight": cls._parse_int(source.get(cls.KEY_GAME_CHEST_WEIGHT), 30, 0),
+            "chest_duration_seconds": cls._parse_int(
+                source.get(cls.KEY_GAME_CHEST_DURATION_SECONDS), 60, 15
+            ),
+            "chest_slots": cls._parse_int(source.get(cls.KEY_GAME_CHEST_SLOTS), 5, 1),
+            "quiz_enabled": source.get(cls.KEY_GAME_QUIZ_ENABLED, "true") == "true",
+            "quiz_weight": cls._parse_int(source.get(cls.KEY_GAME_QUIZ_WEIGHT), 30, 0),
+            "quiz_duration_seconds": cls._parse_int(
+                source.get(cls.KEY_GAME_QUIZ_DURATION_SECONDS), 120, 30
+            ),
+            "quiz_server_ids": cls.parse_int_id_list(
+                source.get(cls.KEY_GAME_QUIZ_SERVER_IDS)
+            ),
+            "quiz_max_attempts": cls._parse_int(
+                source.get(cls.KEY_GAME_QUIZ_MAX_ATTEMPTS), 5, 1
+            ),
+            "bomb_enabled": source.get(cls.KEY_GAME_BOMB_ENABLED, "true") == "true",
+            "bomb_weight": cls._parse_int(source.get(cls.KEY_GAME_BOMB_WEIGHT), 25, 0),
+            "bomb_duration_seconds": cls._parse_int(
+                source.get(cls.KEY_GAME_BOMB_DURATION_SECONDS), 120, 20
+            ),
+            "bomb_max_number": cls._parse_int(
+                source.get(cls.KEY_GAME_BOMB_MAX_NUMBER), 100, 10
+            ),
+            "bomb_participation_reward": (
+                source.get(cls.KEY_GAME_BOMB_PARTICIPATION_REWARD, "true") == "true"
+            ),
+            "sudoku_enabled": source.get(cls.KEY_GAME_SUDOKU_ENABLED, "true") == "true",
+            "sudoku_weight": cls._parse_int(
+                source.get(cls.KEY_GAME_SUDOKU_WEIGHT), 15, 0
+            ),
+            "sudoku_duration_seconds": cls._parse_int(
+                source.get(cls.KEY_GAME_SUDOKU_DURATION_SECONDS), 300, 60
+            ),
+            "sudoku_difficulty": difficulty,
+            "sudoku_max_winners": cls._parse_int(
+                source.get(cls.KEY_GAME_SUDOKU_MAX_WINNERS), 3, 1
+            ),
+            "sudoku_min_solve_seconds": cls._parse_int(
+                source.get(cls.KEY_GAME_SUDOKU_MIN_SOLVE_SECONDS), 8, 1
+            ),
+            "reward_points_enabled": (
+                source.get(cls.KEY_GAME_REWARD_POINTS_ENABLED, "true") == "true"
+            ),
+            "reward_points_weight": cls._parse_int(
+                source.get(cls.KEY_GAME_REWARD_POINTS_WEIGHT), 60, 0
+            ),
+            "reward_points_min": pts_min,
+            "reward_points_max": pts_max,
+            "reward_traffic_enabled": (
+                source.get(cls.KEY_GAME_REWARD_TRAFFIC_ENABLED, "true") == "true"
+            ),
+            "reward_traffic_weight": cls._parse_int(
+                source.get(cls.KEY_GAME_REWARD_TRAFFIC_WEIGHT), 20, 0
+            ),
+            "reward_traffic_ratio": round(traffic_ratio, 2),
+            "reward_code_signup_enabled": (
+                source.get(cls.KEY_GAME_REWARD_CODE_SIGNUP_ENABLED, "false") == "true"
+            ),
+            "reward_code_signup_weight": cls._parse_int(
+                source.get(cls.KEY_GAME_REWARD_CODE_SIGNUP_WEIGHT), 5, 0
+            ),
+            "reward_code_renew_enabled": (
+                source.get(cls.KEY_GAME_REWARD_CODE_RENEW_ENABLED, "false") == "true"
+            ),
+            "reward_code_renew_weight": cls._parse_int(
+                source.get(cls.KEY_GAME_REWARD_CODE_RENEW_WEIGHT), 5, 0
+            ),
+            "reward_extend_enabled": (
+                source.get(cls.KEY_GAME_REWARD_EXTEND_ENABLED, "true") == "true"
+            ),
+            "reward_extend_weight": cls._parse_int(
+                source.get(cls.KEY_GAME_REWARD_EXTEND_WEIGHT), 10, 0
+            ),
+            "reward_extend_days": cls._parse_int(
+                source.get(cls.KEY_GAME_REWARD_EXTEND_DAYS), 1, 1
+            ),
+        }
+
+    @classmethod
+    def is_chat_drop_games_enabled_from_cache(cls) -> bool:
+        """同步读取聊天掉落与限时小游戏模块总开关状态。"""
+        return cls.cache.get(cls.KEY_ENABLE_CHAT_DROP_GAMES, "false") == "true"
+
+    async def is_chat_drop_games_enabled(self) -> bool:
+        """异步读取聊天掉落与限时小游戏模块总开关状态。"""
+        return (
+            await self.get_settings(self.KEY_ENABLE_CHAT_DROP_GAMES, "false") == "true"
+        )
+
+    @classmethod
+    def get_chat_drop_games_config_from_cache(cls) -> dict[str, Any]:
+        """同步读取缓存中的聊天掉落与限时小游戏全量配置。"""
+        return cls._build_chat_drop_games_config(cls.cache)
+
+    async def get_chat_drop_games_config(self) -> dict[str, Any]:
+        """异步读取聊天掉落与限时小游戏全量配置。"""
+        keys = (
+            self.KEY_ENABLE_CHAT_DROP_GAMES,
+            self.KEY_GAME_COOLDOWN_MINUTES,
+            self.KEY_GAME_MIN_ACTIVE_USERS,
+            self.KEY_GAME_MIN_MESSAGES,
+            self.KEY_GAME_MAX_MESSAGES,
+            self.KEY_GAME_TRIGGER_PROBABILITY,
+            self.KEY_GAME_DAILY_AWARD_LIMIT,
+            self.KEY_GAME_ALLOW_ADMIN_PARTICIPATE,
+            self.KEY_GAME_ALLOWED_TOPIC_IDS,
+            self.KEY_GAME_CHEST_ENABLED,
+            self.KEY_GAME_CHEST_WEIGHT,
+            self.KEY_GAME_CHEST_DURATION_SECONDS,
+            self.KEY_GAME_CHEST_SLOTS,
+            self.KEY_GAME_QUIZ_ENABLED,
+            self.KEY_GAME_QUIZ_WEIGHT,
+            self.KEY_GAME_QUIZ_DURATION_SECONDS,
+            self.KEY_GAME_QUIZ_SERVER_IDS,
+            self.KEY_GAME_QUIZ_MAX_ATTEMPTS,
+            self.KEY_GAME_BOMB_ENABLED,
+            self.KEY_GAME_BOMB_WEIGHT,
+            self.KEY_GAME_BOMB_DURATION_SECONDS,
+            self.KEY_GAME_BOMB_MAX_NUMBER,
+            self.KEY_GAME_BOMB_PARTICIPATION_REWARD,
+            self.KEY_GAME_SUDOKU_ENABLED,
+            self.KEY_GAME_SUDOKU_WEIGHT,
+            self.KEY_GAME_SUDOKU_DURATION_SECONDS,
+            self.KEY_GAME_SUDOKU_DIFFICULTY,
+            self.KEY_GAME_SUDOKU_MAX_WINNERS,
+            self.KEY_GAME_SUDOKU_MIN_SOLVE_SECONDS,
+            self.KEY_GAME_REWARD_POINTS_ENABLED,
+            self.KEY_GAME_REWARD_POINTS_WEIGHT,
+            self.KEY_GAME_REWARD_POINTS_MIN,
+            self.KEY_GAME_REWARD_POINTS_MAX,
+            self.KEY_GAME_REWARD_TRAFFIC_ENABLED,
+            self.KEY_GAME_REWARD_TRAFFIC_WEIGHT,
+            self.KEY_GAME_REWARD_TRAFFIC_RATIO,
+            self.KEY_GAME_REWARD_CODE_SIGNUP_ENABLED,
+            self.KEY_GAME_REWARD_CODE_SIGNUP_WEIGHT,
+            self.KEY_GAME_REWARD_CODE_RENEW_ENABLED,
+            self.KEY_GAME_REWARD_CODE_RENEW_WEIGHT,
+            self.KEY_GAME_REWARD_EXTEND_ENABLED,
+            self.KEY_GAME_REWARD_EXTEND_WEIGHT,
+            self.KEY_GAME_REWARD_EXTEND_DAYS,
+        )
+        source: dict[str, str] = {}
+        for key in keys:
+            val = await self.get_settings(key)
+            if val is not None:
+                source[key] = val
+        return self._build_chat_drop_games_config(source)

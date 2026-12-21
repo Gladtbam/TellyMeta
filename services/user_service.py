@@ -28,21 +28,12 @@ from core.economy_policy import (
     calculate_traffic_pack_unit_bytes,
     evaluate_request_access,
     evaluate_traffic_pack_access,
-    expiry_target_tier,
     is_auto_renew_open,
     is_traffic_effective,
-    is_traffic_quota_limited,
     is_watch_time_effective,
-    select_priority_bucket,
-    sync_traffic_alert_flags,
-    traffic_target_tier,
 )
-from core.media_utils import get_account_lock
 from core.scheduler_jobs import (
-    clear_traffic_unsuspend_job,
     remove_account_lifecycle_jobs,
-    schedule_account_lifecycle_jobs,
-    schedule_traffic_unsuspend_retry,
 )
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local, local_today, to_local, utc_now
@@ -58,10 +49,8 @@ from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
 from services.media_service import (
     MediaService,
-    compute_external_disabled_state,
-    sync_external_disabled_state,
 )
-from services.traffic_service import flush_app_traffic
+from services.reward_service import CommunityRewardService, UserRewardEligibility
 from services.watch_time_service import evaluate_watch_time_renewal
 
 settings = get_settings()
@@ -80,18 +69,43 @@ class Result:
 
 @dataclass(slots=True)
 class _LuckyCheckinContext:
-    """单次幸运签到上下文快照（含纯标量标识及过滤后的候选服务器/账号）"""
+    """单次幸运签到上下文快照（组合通用四类资产资格快照与签到连签信息）"""
 
     user_id: int
     username: str | Literal[False] | None
     is_consecutive: bool
     points_cfg: dict[str, Any]
-    signup_servers: list[ServerInstance]
-    renew_code_targets: list[tuple[int, int, datetime, bool, str]]
-    extend_targets: list[tuple[int, int, datetime, bool, str]]
-    traffic_targets: list[tuple[int, int, bool, TrafficBalance, str]]
-    now: datetime
-    renew_advance_days: int
+    eligibility: UserRewardEligibility
+
+    @property
+    def signup_servers(self) -> list[ServerInstance]:
+        """兼容代理：可发放注册码的目标服务器列表。"""
+        return self.eligibility.signup_servers
+
+    @property
+    def renew_code_targets(self) -> list[tuple[int, int, datetime, bool, str]]:
+        """兼容代理：可发放续期码的候选账号列表。"""
+        return self.eligibility.renew_code_targets
+
+    @property
+    def extend_targets(self) -> list[tuple[int, int, datetime, bool, str]]:
+        """兼容代理：可直接延寿的候选账号列表。"""
+        return self.eligibility.extend_targets
+
+    @property
+    def traffic_targets(self) -> list[tuple[int, int, bool, TrafficBalance, str]]:
+        """兼容代理：可发放当期流量包的候选账号列表。"""
+        return self.eligibility.traffic_targets
+
+    @property
+    def now(self) -> datetime:
+        """兼容代理：快照采集时间。"""
+        return self.eligibility.now
+
+    @property
+    def renew_advance_days(self) -> int:
+        """兼容代理：提前续期窗口天数。"""
+        return self.eligibility.renew_advance_days
 
 
 class UserService:
@@ -112,6 +126,7 @@ class UserService:
         self.media_clients: dict[int, MediaService] = (
             getattr(getattr(app, "state", None), "media_clients", None) or {}
         )
+        self.reward_service = CommunityRewardService(app, session)
 
     async def perform_checkin(
         self, user_id: int, username: str | Literal[False] | None
@@ -190,7 +205,7 @@ class UserService:
         target_pairs: list[tuple[int, int]],
         points_cfg: dict[str, Any],
     ) -> _LuckyCheckinContext:
-        """收集幸运签到抽奖所需的服务器能力状态与用户各账号资格快照。
+        """收集幸运签到抽奖所需的服务器能力状态与用户各账号资格快照（委托通用发奖服务）。
 
         Args:
             user_id: Telegram 用户 ID。
@@ -202,82 +217,16 @@ class UserService:
         Returns:
             过滤与刷新后供奖池构建及奖励发放使用的 ``_LuckyCheckinContext``。
         """
-        now = utc_now()
-        enabled_servers = await self.server_repo.get_all_enabled()
-        enabled_media_servers: dict[int, ServerInstance] = {
-            int(s.id): s
-            for s in enabled_servers
-            if s.id is not None
-            and s.server_type in (ServerType.EMBY, ServerType.JELLYFIN)
-        }
-        registered_server_ids = {sid for _, sid in target_pairs}
-        # 注册码仅面向用户尚未注册且处于 DEFAULT（积分/激活码）模式的已连接媒体服务器
-        signup_servers = [
-            srv
-            for sid, srv in enabled_media_servers.items()
-            if sid in self.media_clients
-            and srv.registration_mode == RegistrationMode.DEFAULT
-            and sid not in registered_server_ids
-        ]
-
-        global_traffic_on = await self.config_repo.is_traffic_enabled()
-        policy_cfg = await self.config_repo.get_policy_config()
-        renew_advance_days = int(policy_cfg["account_renew_advance_days"])
-
-        has_potential_traffic = any(
-            is_traffic_quota_limited(global_traffic_on, enabled_media_servers.get(sid))
-            for _, sid in target_pairs
+        eligibility = await self.reward_service.collect_eligibility(
+            user_id=user_id,
+            target_pairs=target_pairs,
         )
-        # 在评估账号流量余额及占用梯队前先刷盘内存缓冲，确保用量判断准确
-        if has_potential_traffic:
-            await flush_app_traffic(self.app)
-
-        renew_code_targets: list[tuple[int, int, datetime, bool, str]] = []
-        extend_targets: list[tuple[int, int, datetime, bool, str]] = []
-        traffic_targets: list[tuple[int, int, bool, TrafficBalance, str]] = []
-
-        for uid, sid in target_pairs:
-            srv = enabled_media_servers.get(sid)
-            if srv is None:
-                continue
-            mu = await self.media_repo.get_by_id(uid, sid, fresh=True)
-            if mu is None:
-                continue
-            srv_name = str(srv.name)
-            if sid in self.media_clients:
-                renew_code_targets.append(
-                    (uid, sid, mu.expires_at, bool(mu.is_banned), srv_name)
-                )
-            # 若账号仅因过期封禁且需外部解封，必须保证所属服务器客户端已连接才纳入直接延寿候选
-            needs_external_unban = bool(
-                mu.is_banned or mu.delete_at is not None
-            ) and not bool(mu.is_traffic_suspended)
-            if not needs_external_unban or sid in self.media_clients:
-                extend_targets.append(
-                    (uid, sid, mu.expires_at, bool(mu.is_banned), srv_name)
-                )
-            if is_traffic_quota_limited(global_traffic_on, srv):
-                bal = calculate_traffic_balances(
-                    srv.traffic_quota_bytes,
-                    mu.cycle_traffic_adjustment_bytes,
-                    mu.cycle_traffic_bytes,
-                    mu.traffic_pack_bytes,
-                )
-                traffic_targets.append(
-                    (uid, sid, bool(mu.is_traffic_suspended), bal, srv_name)
-                )
-
         return _LuckyCheckinContext(
             user_id=user_id,
             username=username,
             is_consecutive=is_consecutive,
             points_cfg=points_cfg,
-            signup_servers=signup_servers,
-            renew_code_targets=renew_code_targets,
-            extend_targets=extend_targets,
-            traffic_targets=traffic_targets,
-            now=now,
-            renew_advance_days=renew_advance_days,
+            eligibility=eligibility,
         )
 
     async def _grant_lucky_points_reward(
@@ -319,44 +268,29 @@ class UserService:
     async def _grant_lucky_code_reward(
         self, ctx: _LuckyCheckinContext, spec: LuckyRewardSpec
     ) -> Result | None:
-        """发放独立区分的注册码或续期码奖励；无可用目标服务器时返回 ``None`` 交由上层兜底。"""
-        if spec.code_type == "signup":
-            if not ctx.signup_servers:
-                return None
-            target_server = choice(ctx.signup_servers)
-            code_type: Literal["signup", "renew"] = "signup"
-            title = "注册码大奖"
-            code_name = "注册码"
-        else:
-            if not ctx.renew_code_targets:
-                return None
-            bucket = select_priority_bucket(
-                ctx.renew_code_targets,
-                lambda item: expiry_target_tier(
-                    item[2], item[3], now=ctx.now, advance_days=ctx.renew_advance_days
-                ),
-            )
-            chosen_sid = choice(bucket)[1]
-            target_server = await self.server_repo.get_by_id(chosen_sid, fresh=True)
-            if target_server is None or not target_server.is_enabled:
-                return None
-            code_type = "renew"
-            title = "续期码大奖"
-            code_name = "续期码"
-
-        if target_server.id is None:
+        """发放独立区分的注册码或续期码奖励（委托通用发奖服务）；无可用目标服务器时返回 ``None``。"""
+        code_type: Literal["signup", "renew"] = (
+            "signup" if spec.code_type == "signup" else "renew"
+        )
+        title = "注册码大奖" if code_type == "signup" else "续期码大奖"
+        code_name = "注册码" if code_type == "signup" else "续期码"
+        granted = await self.reward_service.grant_code(
+            ctx.eligibility,
+            code_type=code_type,
+            label=title,
+            choice_fn=choice,
+        )
+        if granted is None or not granted.code_value or granted.code_expires_at is None:
             return None
 
-        server_name = str(target_server.name)
-        code = await self.code_repo.create(
-            code_type, target_server.code_expiry_days, target_server.id
-        )
         await self.telegram_repo.update_checkin(
             ctx.user_id, 0, is_consecutive=ctx.is_consecutive
         )
         uid = ctx.user_id
         uname = ctx.username
-        exp_str = format_local(code.expires_at, "%Y-%m-%d")
+        server_name = granted.server_name
+        code_value = granted.code_value
+        exp_str = format_local(granted.code_expires_at, "%Y-%m-%d")
         return Result(
             success=True,
             message=TelegramMessage.render_markdown(
@@ -366,7 +300,7 @@ class UserService:
                 🎁 幸运签到·{code_name}奖励！
                 服务器: {server_name}
                 类型: {code_name}
-                代码: `{code.code}`
+                代码: `{code_value}`
                 有效期至: {exp_str}
                 请妥善保管！"""),
         )
@@ -374,186 +308,73 @@ class UserService:
     async def _grant_lucky_extend_reward(
         self, ctx: _LuckyCheckinContext, spec: LuckyRewardSpec
     ) -> Result | None:
-        """随机选取 1 个媒体账号（优先快到期/已过期）直接延长有效期并遵守 ADR-0002。"""
-        remaining = list(ctx.extend_targets)
-        while remaining:
-            bucket = select_priority_bucket(
-                remaining,
-                lambda item: expiry_target_tier(
-                    item[2], item[3], now=ctx.now, advance_days=ctx.renew_advance_days
-                ),
-            )
-            picked = choice(bucket)
-            remaining.remove(picked)
-            uid, sid, _, _, _ = picked
+        """随机选取 1 个媒体账号直接延长有效期（委托通用发奖服务，遵守 ADR-0002）。"""
+        granted = await self.reward_service.grant_extend(
+            ctx.eligibility,
+            extend_days=spec.extend_days,
+            label=spec.label,
+            log_context="签到续期恢复媒体账号",
+            choice_fn=choice,
+        )
+        if granted is None or granted.new_expires_at is None:
+            return None
 
-            async with get_account_lock(uid, sid):
-                await self.media_repo.end_clean_read_tx()
-                fresh_mu = await self.media_repo.get_by_id(uid, sid, fresh=True)
-                fresh_srv = await self.server_repo.get_by_id(sid, fresh=True)
-                if fresh_mu is None or fresh_srv is None or not fresh_srv.is_enabled:
-                    continue
-
-                server_name = str(fresh_srv.name)
-                # 仅当清除过期封禁且账号不同时处于超流停用时才解封外部账户（遵循 ADR-0002）
-                keep_disabled = compute_external_disabled_state(
-                    is_banned=False,
-                    is_traffic_suspended=bool(fresh_mu.is_traffic_suspended),
-                )
-                if (
-                    fresh_mu.is_banned or fresh_mu.delete_at is not None
-                ) and not keep_disabled:
-                    outcome = await sync_external_disabled_state(
-                        self.media_clients.get(sid),
-                        media_id=fresh_mu.media_id,
-                        target_disabled=False,
-                        log_context="签到续期恢复媒体账号",
-                        user_id=uid,
-                        server_id=sid,
-                    )
-                    if not outcome.ok:
-                        continue
-
-                updated_mu = await self.media_repo.extend_expiry(
-                    fresh_mu, spec.extend_days
-                )
-                schedule_account_lifecycle_jobs(
-                    getattr(getattr(self.app, "state", None), "scheduler", None),
-                    updated_mu,
-                )
-                exp_str = format_local(updated_mu.expires_at, "%Y-%m-%d %H:%M")
-                is_traffic_suspended = bool(updated_mu.is_traffic_suspended)
-
-            await self.telegram_repo.update_checkin(
-                ctx.user_id, 0, is_consecutive=ctx.is_consecutive
-            )
-            uname = ctx.username
-            msg = TelegramMessage.render_markdown(
-                t"🎉 **幸运签到·{spec.label}！** [{uname}](tg://user?id={uid})的媒体账号 ({server_name}) 已自动延长 **{spec.extend_days}** 天有效期至 `{exp_str}`！"
-            )
-            if is_traffic_suspended:
-                msg += "\n（提示：该账号当前仍处于超流停用状态，恢复流量额度后即可正常播放）"
-            return Result(success=True, message=msg)
-        return None
+        await self.telegram_repo.update_checkin(
+            ctx.user_id, 0, is_consecutive=ctx.is_consecutive
+        )
+        uid = ctx.user_id
+        uname = ctx.username
+        server_name = granted.server_name
+        exp_str = format_local(granted.new_expires_at, "%Y-%m-%d %H:%M")
+        msg = TelegramMessage.render_markdown(
+            t"🎉 **幸运签到·{spec.label}！** [{uname}](tg://user?id={uid})的媒体账号 ({server_name}) 已自动延长 **{spec.extend_days}** 天有效期至 `{exp_str}`！"
+        )
+        if granted.still_traffic_suspended:
+            msg += "\n（提示：该账号当前仍处于超流停用状态，恢复流量额度后即可正常播放）"
+        return Result(success=True, message=msg)
 
     async def _grant_lucky_traffic_reward(
         self, ctx: _LuckyCheckinContext, spec: LuckyRewardSpec
     ) -> Result | None:
-        """随机选取 1 个有限流媒体账号（优先已停用/高占用）发放当期流量包并安全解封。"""
-        remaining = list(ctx.traffic_targets)
+        """随机选取 1 个有限流媒体账号发放当期流量包并安全解封（委托通用发奖服务）。"""
+        granted = await self.reward_service.grant_traffic_pack(
+            ctx.eligibility,
+            traffic_pack_ratio=spec.traffic_pack_ratio,
+            label=spec.label,
+            log_context="幸运签到流量包解除超流停用",
+            choice_fn=choice,
+        )
+        if granted is None:
+            return None
+
         scheduler = getattr(getattr(self.app, "state", None), "scheduler", None)
-        while remaining:
-            bucket = select_priority_bucket(
-                remaining,
-                lambda item: traffic_target_tier(item[2], item[3]),
+        await self.telegram_repo.update_checkin(
+            ctx.user_id, 0, is_consecutive=ctx.is_consecutive
+        )
+        uid = ctx.user_id
+        uname = ctx.username
+        server_name = granted.server_name
+        added_str = format_traffic_bytes(granted.traffic_added_bytes)
+        pack_total_str = format_traffic_bytes(granted.traffic_pack_total_bytes)
+        reset_clause = (
+            f"将于 {format_local(granted.next_reset_at, '%Y-%m-%d %H:%M')} 账期重置时清零"
+            if granted.next_reset_at is not None
+            else "将于本周期重置时清零"
+        )
+        msg = TelegramMessage.render_markdown(
+            t"🎉 **幸运签到·{spec.label}！** [{uname}](tg://user?id={uid})的媒体账号 ({server_name}) 获得 **{added_str}** 当期流量包（当前流量包余额 {pack_total_str}，{reset_clause}）！"
+        )
+        if granted.unsuspended:
+            msg += "\n✅ 已为您自动解除超流停用，播放权限已恢复！"
+        elif granted.still_banned:
+            msg += "\n（提示：该账号仍处于过期封禁状态，续期后即可恢复播放）"
+        elif granted.retry_scheduled:
+            msg += (
+                "\n（提示：外部解封暂时失败，已登记自动重试任务）"
+                if scheduler is not None
+                else "\n（提示：外部解封暂时失败，请稍后重试或联系管理员处理）"
             )
-            picked = choice(bucket)
-            remaining.remove(picked)
-            uid, sid, _, _, _ = picked
-
-            async with get_account_lock(uid, sid):
-                await self.media_repo.end_clean_read_tx()
-                fresh_mu = await self.media_repo.get_by_id(uid, sid, fresh=True)
-                fresh_srv = await self.server_repo.get_by_id(sid, fresh=True)
-                global_traffic_on = await self.config_repo.is_traffic_enabled()
-                if fresh_mu is None or not is_traffic_quota_limited(
-                    global_traffic_on, fresh_srv
-                ):
-                    continue
-                assert fresh_srv is not None
-
-                unit_bytes = calculate_traffic_pack_unit_bytes(fresh_srv)
-                added_bytes = max(1, round(unit_bytes * spec.traffic_pack_ratio))
-                fresh_mu.traffic_pack_bytes = (
-                    max(0, int(fresh_mu.traffic_pack_bytes or 0)) + added_bytes
-                )
-                bal = calculate_traffic_balances(
-                    fresh_srv.traffic_quota_bytes,
-                    fresh_mu.cycle_traffic_adjustment_bytes,
-                    fresh_mu.cycle_traffic_bytes,
-                    fresh_mu.traffic_pack_bytes,
-                )
-                sync_traffic_alert_flags(fresh_mu, bal)
-
-                was_suspended = bool(fresh_mu.is_traffic_suspended)
-                still_banned = bool(fresh_mu.is_banned)
-                unsuspended = False
-                retry_scheduled = False
-                if was_suspended and (bal.total_remaining_bytes or 0) > 0:
-                    target_disabled = compute_external_disabled_state(
-                        is_banned=still_banned,
-                        is_traffic_suspended=False,
-                    )
-                    if not target_disabled:
-                        outcome = await sync_external_disabled_state(
-                            self.media_clients.get(sid),
-                            media_id=fresh_mu.media_id,
-                            target_disabled=False,
-                            treat_404_as_synced=True,
-                            log_context="幸运签到流量包解除超流停用",
-                            user_id=uid,
-                            server_id=sid,
-                        )
-                        if outcome.ok:
-                            fresh_mu.is_traffic_suspended = False
-                            clear_traffic_unsuspend_job(scheduler, uid, sid)
-                            unsuspended = True
-                        else:
-                            retry_scheduled = True
-                            schedule_traffic_unsuspend_retry(
-                                scheduler,
-                                uid,
-                                sid,
-                                run_date=utc_now() + timedelta(minutes=15),
-                            )
-                    else:
-                        # 账号同时处于过期封禁时仅清除超流标记，严禁外部解封（ADR-0002）
-                        fresh_mu.is_traffic_suspended = False
-                        clear_traffic_unsuspend_job(scheduler, uid, sid)
-
-                try:
-                    await self.media_repo.session.commit()
-                    await self.media_repo.session.refresh(fresh_mu)
-                except SQLAlchemyError as exc:
-                    logger.warning(
-                        "幸运签到发放当期流量包提交失败，尝试回退其他候选: user_id={}, server_id={}, err={}",
-                        uid,
-                        sid,
-                        exc,
-                    )
-                    await self.media_repo.session.rollback()
-                    continue
-
-                server_name = str(fresh_srv.name)
-                pack_total_bytes = int(fresh_mu.traffic_pack_bytes)
-                next_reset_at = fresh_mu.next_reset_at
-
-            await self.telegram_repo.update_checkin(
-                ctx.user_id, 0, is_consecutive=ctx.is_consecutive
-            )
-            added_str = format_traffic_bytes(added_bytes)
-            pack_total_str = format_traffic_bytes(pack_total_bytes)
-            reset_clause = (
-                f"将于 {format_local(next_reset_at, '%Y-%m-%d %H:%M')} 账期重置时清零"
-                if next_reset_at is not None
-                else "将于本周期重置时清零"
-            )
-            uname = ctx.username
-            msg = TelegramMessage.render_markdown(
-                t"🎉 **幸运签到·{spec.label}！** [{uname}](tg://user?id={uid})的媒体账号 ({server_name}) 获得 **{added_str}** 当期流量包（当前流量包余额 {pack_total_str}，{reset_clause}）！"
-            )
-            if unsuspended:
-                msg += "\n✅ 已为您自动解除超流停用，播放权限已恢复！"
-            elif still_banned:
-                msg += "\n（提示：该账号仍处于过期封禁状态，续期后即可恢复播放）"
-            elif retry_scheduled:
-                msg += (
-                    "\n（提示：外部解封暂时失败，已登记自动重试任务）"
-                    if scheduler is not None
-                    else "\n（提示：外部解封暂时失败，请稍后重试或联系管理员处理）"
-                )
-            return Result(success=True, message=msg)
-        return None
+        return Result(success=True, message=msg)
 
     async def _perform_lucky_checkin(
         self,

@@ -44,6 +44,7 @@ from core.time_utils import apply_process_timezone, get_configured_timezone
 from models.orm import ServerType
 from repositories.config_repo import ConfigRepository
 from repositories.server_repo import ServerRepository
+from services.game_service import ChatDropState, recover_active_game_rounds
 from services.notification_service import (
     attach_external_client_hooks,
     get_or_create_notification_runtime,
@@ -81,6 +82,7 @@ async def lifespan(app: FastAPI):
         app.state.task_queue = None
         app.state.mkv_worker = None
     app.state.message_tracker = MessageTrackingState()
+    app.state.chat_drop_state = ChatDropState()
 
     app.state.ai_client = None
     app.state.tmdb_client = None
@@ -236,6 +238,8 @@ async def lifespan(app: FastAPI):
     await recover_registration_announcements_and_schedules(app)
     # 启动恢复积分限时折扣定时启停调度与主群置顶公告状态
     await recover_points_discount_announcement_and_schedules(app)
+    # 启动安全收口重启前遗留进行中的限时小游戏局
+    await recover_active_game_rounds(app, session_factory=async_session)
 
     # 根据全局流量总开关按需绑定 Nginx UDP 日志监听并启动周期刷盘协程
     try:

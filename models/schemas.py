@@ -351,6 +351,8 @@ class SystemConfigResponse(BaseModel):
     traffic_udp_host: str = "0.0.0.0"
     traffic_udp_port: int = 5140
     traffic_flush_interval_seconds: int = 10
+    enable_chat_drop_games: bool = False
+    chat_drop_games_status: ChatDropGamesStatusDto | None = None
 
 
 class OpsConfigUpdateDto(BaseModel):
@@ -1098,3 +1100,136 @@ class NotificationMarkReadResponse(BaseModel):
     marked_count: int
     unread_count: int
     has_unread_mandatory: bool
+
+
+class SudokuWinnerDto(BaseModel):
+    """数独游戏局单条完赛获奖者榜单条目 DTO"""
+
+    rank: int
+    user_id: int
+    user_name: str
+    elapsed_seconds: float | None = None
+    reward_summary: str
+
+
+class SudokuRoundViewDto(BaseModel):
+    """Mini App 数独题面与实时榜单只读响应（严格不包含 solution 字段）"""
+
+    round_id: int
+    status: str
+    difficulty: str
+    difficulty_label: str
+    puzzle: str
+    remaining_seconds: int
+    max_winners: int
+    already_won: bool = False
+    my_reward_summary: str | None = None
+    my_pending_claim: bool = False
+    winners: list[SudokuWinnerDto] = Field(default_factory=list)
+
+
+class SudokuSubmitDto(BaseModel):
+    """Mini App 提交 81 格数独终盘请求体"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    grid: str = Field(..., min_length=81, max_length=81)
+
+
+class SudokuSubmitResponseDto(BaseModel):
+    """Mini App 数独提交成功响应"""
+
+    success: bool
+    message: str
+    rank: int
+    elapsed_seconds: float
+    reward_summary: str
+    pending_claim: bool = False
+
+
+class ChatDropGamesStatusDto(BaseModel):
+    """聊天掉落与限时小游戏实时有效可用态（综合 ADR-0004 与 WebApp 依赖）"""
+
+    master_enabled: bool = False
+    effective_available: bool = False
+    unavailable_reason: str = ""
+    has_any_reward: bool = False
+    points_master_enabled: bool = True
+    traffic_master_enabled: bool = False
+    sudoku_webapp_configured: bool = False
+    playable_games: list[str] = Field(default_factory=list)
+
+
+class ChatDropGamesConfigUpdateDto(BaseModel):
+    """后台更新聊天掉落与限时小游戏全量配置请求体"""
+
+    cooldown_minutes: int = Field(default=30, ge=0, le=1440)
+    min_active_users: int = Field(default=2, ge=1, le=100)
+    min_messages: int = Field(default=15, ge=1, le=5000)
+    max_messages: int = Field(default=50, ge=1, le=5000)
+    trigger_probability: float = Field(default=0.15, ge=0.01, le=1.0)
+    daily_award_limit: int = Field(default=5, ge=1, le=100)
+    allow_admin_participate: bool = True
+    allowed_topic_ids: list[int] = Field(default_factory=list)
+
+    chest_enabled: bool = True
+    chest_weight: int = Field(default=30, ge=0, le=1000)
+    chest_duration_seconds: int = Field(default=60, ge=15, le=1800)
+    chest_slots: int = Field(default=5, ge=1, le=100)
+
+    quiz_enabled: bool = True
+    quiz_weight: int = Field(default=30, ge=0, le=1000)
+    quiz_duration_seconds: int = Field(default=120, ge=30, le=1800)
+    quiz_server_ids: list[int] = Field(default_factory=list)
+    quiz_max_attempts: int = Field(default=5, ge=1, le=50)
+
+    bomb_enabled: bool = True
+    bomb_weight: int = Field(default=25, ge=0, le=1000)
+    bomb_duration_seconds: int = Field(default=120, ge=20, le=1800)
+    bomb_max_number: int = Field(default=100, ge=10, le=10000)
+    bomb_participation_reward: bool = True
+
+    sudoku_enabled: bool = True
+    sudoku_weight: int = Field(default=15, ge=0, le=1000)
+    sudoku_duration_seconds: int = Field(default=300, ge=60, le=3600)
+    sudoku_difficulty: Literal["easy", "medium", "hard"] = "easy"
+    sudoku_max_winners: int = Field(default=3, ge=1, le=20)
+    sudoku_min_solve_seconds: int = Field(default=8, ge=1, le=300)
+
+    reward_points_enabled: bool = True
+    reward_points_weight: int = Field(default=60, ge=0, le=1000)
+    reward_points_min: int = Field(default=5, ge=1, le=100000)
+    reward_points_max: int = Field(default=15, ge=1, le=100000)
+
+    reward_traffic_enabled: bool = True
+    reward_traffic_weight: int = Field(default=20, ge=0, le=1000)
+    reward_traffic_ratio: float = Field(default=0.2, ge=0.05, le=5.0)
+
+    reward_code_signup_enabled: bool = False
+    reward_code_signup_weight: int = Field(default=5, ge=0, le=1000)
+    reward_code_renew_enabled: bool = False
+    reward_code_renew_weight: int = Field(default=5, ge=0, le=1000)
+
+    reward_extend_enabled: bool = True
+    reward_extend_weight: int = Field(default=10, ge=0, le=1000)
+    reward_extend_days: int = Field(default=1, ge=1, le=365)
+
+    @model_validator(mode="after")
+    def _validate_ranges(self) -> ChatDropGamesConfigUpdateDto:
+        """校验消息区间、积分区间及话题/服务器 ID 正整数合法性。"""
+        if self.max_messages < self.min_messages:
+            raise ValueError("保底触发消息上限不能小于最小触发消息数")
+        if self.reward_points_max < self.reward_points_min:
+            raise ValueError("积分奖励最大值不能小于最小值")
+        if any(tid <= 0 for tid in self.allowed_topic_ids):
+            raise ValueError("允许话题 ID 必须为正整数")
+        if any(sid <= 0 for sid in self.quiz_server_ids):
+            raise ValueError("抽题服务器 ID 必须为正整数")
+        return self
+
+
+class ChatDropGamesConfigResponse(ChatDropGamesConfigUpdateDto):
+    """后台查询聊天掉落与限时小游戏配置及有效态响应"""
+
+    enable_chat_drop_games: bool = False
+    status: ChatDropGamesStatusDto

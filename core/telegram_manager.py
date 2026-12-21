@@ -339,6 +339,7 @@ class TelethonClientWarper:
         buttons: MarkupLike | None = None,
         clear_buttons: bool = False,
         parse_mode: str | None = "markdown",
+        file: Any = None,
     ) -> Message:
         """编辑指定聊天中的消息内容。
 
@@ -349,6 +350,7 @@ class TelethonClientWarper:
             buttons: 可选的新内联按钮布局；未传入且 ``clear_buttons=False`` 时保留原按钮。
             clear_buttons: 为 ``True`` 时不携带 ``reply_markup``（传 ``None``），清空原消息附带的内联按钮。
             parse_mode: 文本解析模式，默认启用 ``"markdown"`` 以支持用户提及链接。
+            file: 可选的新媒体文件（用于猜片等场景原地替换图片）。
         """
         if not self.client.is_connected():
             await self.connect()
@@ -363,12 +365,17 @@ class TelethonClientWarper:
                 chat_id, message_id
             )
         try:
+            edit_kwargs: dict[str, Any] = {
+                "buttons": effective_buttons,
+                "parse_mode": parse_mode,
+            }
+            if file is not None:
+                edit_kwargs["file"] = file
             return await self.client.edit_message(
                 chat_id,
                 message_id,
                 new_content,
-                buttons=effective_buttons,
-                parse_mode=parse_mode,
+                **edit_kwargs,
             )
         except errors.MessageEditTimeExpiredError as e:
             logger.error("无法编辑消息 {}：{}", message_id, e)

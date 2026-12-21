@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>限时数独挑战 - TellyMeta</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        :root {
+            --bg-color: var(--tg-theme-bg-color, #ffffff);
+            --text-color: var(--tg-theme-text-color, #111827);
+            --hint-color: var(--tg-theme-hint-color, #6b7280);
+            --button-color: var(--tg-theme-button-color, #2563eb);
+            --button-text-color: var(--tg-theme-button-text-color, #ffffff);
+            --secondary-bg-color: var(--tg-theme-secondary-bg-color, #f3f4f6);
+        }
+        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+        body {
+            margin: 0;
+            padding: 14px;
+            background: var(--bg-color);
+            color: var(--text-color);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 12px;
+        }
+        .header-card, .board-card, .rank-card {
+            width: 100%;
+            max-width: 420px;
+            background: var(--secondary-bg-color);
+            border-radius: 14px;
+            padding: 12px 14px;
+        }
+        .header-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 14px;
+        }
+        .title { font-weight: 700; font-size: 16px; }
+        .badge {
+            font-size: 12px;
+            padding: 2px 8px;
+            border-radius: 999px;
+            background: rgba(37, 99, 235, 0.14);
+            color: var(--button-color);
+            font-weight: 600;
+        }
+        .meta-row {
+            display: flex;
+            justify-content: space-between;
+            margin-top: 8px;
+            font-size: 13px;
+            color: var(--hint-color);
+        }
+        .sudoku-grid {
+            display: grid;
+            grid-template-columns: repeat(9, 1fr);
+            border: 2.5px solid var(--text-color);
+            border-radius: 6px;
+            overflow: hidden;
+            background: var(--bg-color);
+            aspect-ratio: 1 / 1;
+            width: 100%;
+        }
+        .cell {
+            position: relative;
+            border-right: 1px solid rgba(148, 163, 184, 0.45);
+            border-bottom: 1px solid rgba(148, 163, 184, 0.45);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 19px;
+            font-weight: 600;
+            user-select: none;
+            cursor: pointer;
+        }
+        .cell[data-col="2"], .cell[data-col="5"] { border-right: 2px solid var(--text-color); }
+        .cell[data-row="2"], .cell[data-row="5"] { border-bottom: 2px solid var(--text-color); }
+        .cell[data-col="8"] { border-right: none; }
+        .cell[data-row="8"] { border-bottom: none; }
+        .cell.fixed { color: var(--text-color); background: rgba(148, 163, 184, 0.14); font-weight: 700; }
+        .cell.editable { color: var(--button-color); }
+        .cell.related { background: rgba(37, 99, 235, 0.08); }
+        .cell.same-num { background: rgba(37, 99, 235, 0.18); }
+        .cell.selected { background: rgba(37, 99, 235, 0.28); outline: 2px solid var(--button-color); outline-offset: -2px; }
+        .notes-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            width: 100%;
+            height: 100%;
+            padding: 1px;
+            font-size: 9px;
+            line-height: 1;
+            color: var(--hint-color);
+            font-weight: 500;
+        }
+        .notes-grid span { display: flex; align-items: center; justify-content: center; }
+        .toolbar {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 8px;
+            margin-top: 10px;
+        }
+        .numpad {
+            display: grid;
+            grid-template-columns: repeat(9, 1fr);
+            gap: 6px;
+            margin-top: 10px;
+        }
+        button {
+            border: none;
+            border-radius: 10px;
+            padding: 10px 6px;
+            font-size: 15px;
+            font-weight: 600;
+            cursor: pointer;
+            background: var(--bg-color);
+            color: var(--text-color);
+        }
+        button.active-mode { background: var(--button-color); color: var(--button-text-color); }
+        button.primary {
+            width: 100%;
+            margin-top: 10px;
+            padding: 12px;
+            background: var(--button-color);
+            color: var(--button-text-color);
+            font-size: 15px;
+        }
+        button:disabled { opacity: 0.45; cursor: not-allowed; }
+        .status-banner {
+            margin-top: 8px;
+            font-size: 13px;
+            line-height: 1.5;
+            padding: 8px 10px;
+            border-radius: 10px;
+            background: rgba(16, 185, 129, 0.12);
+            color: var(--text-color);
+            display: none;
+        }
+        .status-banner.error { background: rgba(239, 68, 68, 0.14); }
+        .rank-item {
+            display: flex;
+            justify-content: space-between;
+            font-size: 13px;
+            padding: 6px 0;
+            border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+        }
+        .rank-item:last-child { border-bottom: none; }
+    </style>
+</head>
+<body>
+    <div class="header-card">
+        <div class="header-row">
+            <span class="title">🧩 限时数独挑战</span>
+            <span class="badge" id="diff-badge">加载中</span>
+        </div>
+        <div class="meta-row">
+            <span>剩余时间：<strong id="timer-text">--:--</strong></span>
+            <span>步数：<strong id="steps-text">0</strong></span>
+            <span>名额：<strong id="slots-text">0/3</strong></span>
+        </div>
+        <div class="status-banner" id="status-banner"></div>
+    </div>
+
+    <div class="board-card">
+        <div class="sudoku-grid" id="sudoku-grid"></div>
+        <div class="toolbar">
+            <button id="btn-notes" type="button">✏️ 笔记：关</button>
+            <button id="btn-erase" type="button">⌫ 清除</button>
+            <button id="btn-undo" type="button">↩ 撤销</button>
+        </div>
+        <div class="numpad" id="numpad"></div>
+        <button class="primary" id="btn-submit" type="button">提交答案</button>
+    </div>
+
+    <div class="rank-card">
+        <div class="header-row" style="margin-bottom:6px;">
+            <strong>🏆 实时完赛榜</strong>
+            <span style="font-size:12px;color:var(--hint-color);" id="round-status-text"></span>
+        </div>
+        <div id="rank-list" style="font-size:13px;color:var(--hint-color);">暂无完赛记录</div>
+    </div>
+
+    <script>
+        const tg = window.Telegram.WebApp;
+        tg.ready();
+        tg.expand();
+        tg.BackButton.show();
+        tg.BackButton.onClick(() => { tg.close(); });
+
+        const params = new URLSearchParams(window.location.search);
+        const roundId = params.get('round_id') || '';
+
+        let puzzle = '0'.repeat(81);
+        let board = Array(81).fill('0');
+        let notes = Array.from({ length: 81 }, () => new Set());
+        let undoStack = [];
+        let selectedIdx = -1;
+        let noteMode = false;
+        let steps = 0;
+        let remainingSeconds = 0;
+        let roundActive = false;
+        let timerHandle = null;
+
+        function showBanner(msg, isError = false) {
+            const el = document.getElementById('status-banner');
+            el.textContent = msg;
+            el.classList.toggle('error', isError);
+            el.style.display = 'block';
+        }
+
+        function formatSec(sec) {
+            const s = Math.max(0, Math.floor(sec));
+            const mm = String(Math.floor(s / 60)).padStart(2, '0');
+            const ss = String(s % 60).padStart(2, '0');
+            return `${mm}:${ss}`;
+        }
+
+        function renderBoard() {
+            const gridEl = document.getElementById('sudoku-grid');
+            gridEl.innerHTML = '';
+            const selRow = selectedIdx >= 0 ? Math.floor(selectedIdx / 9) : -1;
+            const selCol = selectedIdx >= 0 ? selectedIdx % 9 : -1;
+            const selBox = selectedIdx >= 0 ? Math.floor(selRow / 3) * 3 + Math.floor(selCol / 3) : -1;
+            const selVal = selectedIdx >= 0 ? board[selectedIdx] : '0';
+
+            for (let i = 0; i < 81; i++) {
+                const r = Math.floor(i / 9);
+                const c = i % 9;
+                const b = Math.floor(r / 3) * 3 + Math.floor(c / 3);
+                const cell = document.createElement('div');
+                cell.className = 'cell ' + (puzzle[i] !== '0' ? 'fixed' : 'editable');
+                cell.dataset.row = String(r);
+                cell.dataset.col = String(c);
+                if (i === selectedIdx) {
+                    cell.classList.add('selected');
+                } else if (selectedIdx >= 0) {
+                    if (selVal !== '0' && board[i] === selVal) {
+                        cell.classList.add('same-num');
+                    } else if (r === selRow || c === selCol || b === selBox) {
+                        cell.classList.add('related');
+                    }
+                }
+                if (board[i] !== '0') {
+                    cell.textContent = board[i];
+                } else if (notes[i].size > 0) {
+                    const ng = document.createElement('div');
+                    ng.className = 'notes-grid';
+                    for (let d = 1; d <= 9; d++) {
+                        const sp = document.createElement('span');
+                        sp.textContent = notes[i].has(String(d)) ? String(d) : '';
+                        ng.appendChild(sp);
+                    }
+                    cell.appendChild(ng);
+                }
+                cell.addEventListener('click', () => {
+                    selectedIdx = i;
+                    renderBoard();
+                });
+                gridEl.appendChild(cell);
+            }
+            document.getElementById('steps-text').textContent = String(steps);
+            document.getElementById('btn-undo').disabled = undoStack.length === 0 || !roundActive;
+            document.getElementById('btn-submit').disabled = !roundActive || board.includes('0');
+        }
+
+        function pushUndo(idx) {
+            undoStack.push({ idx, val: board[idx], notes: new Set(notes[idx]) });
+            if (undoStack.length > 200) undoStack.shift();
+        }
+
+        function applyDigit(d) {
+            if (!roundActive || selectedIdx < 0 || puzzle[selectedIdx] !== '0') return;
+            pushUndo(selectedIdx);
+            if (noteMode) {
+                board[selectedIdx] = '0';
+                if (notes[selectedIdx].has(d)) notes[selectedIdx].delete(d);
+                else notes[selectedIdx].add(d);
+            } else {
+                board[selectedIdx] = d;
+                notes[selectedIdx].clear();
+            }
+            steps += 1;
+            renderBoard();
+        }
+
+        function renderRankList(data) {
+            const listEl = document.getElementById('rank-list');
+            document.getElementById('slots-text').textContent = `${data.winners.length}/${data.max_winners}`;
+            document.getElementById('round-status-text').textContent = data.status === 'active' ? '进行中' : '已结束';
+            if (!data.winners.length) {
+                listEl.textContent = '暂无完赛记录';
+                return;
+            }
+            listEl.innerHTML = '';
+            for (const w of data.winners) {
+                const row = document.createElement('div');
+                row.className = 'rank-item';
+                const left = document.createElement('span');
+                left.textContent = `#${w.rank} ${w.user_name}` + (w.elapsed_seconds != null ? ` (${w.elapsed_seconds}s)` : '');
+                const right = document.createElement('strong');
+                right.textContent = w.reward_summary;
+                row.append(left, right);
+                listEl.appendChild(row);
+            }
+        }
+
+        async function loadRound() {
+            if (!/^\d+$/.test(roundId)) {
+                showBanner('无效的数独挑战局链接。', true);
+                return;
+            }
+            try {
+                const res = await fetch(`/api/miniapp/games/sudoku/${roundId}`, {
+                    headers: { 'X-Telegram-Init-Data': tg.initData }
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.detail || '加载数独题面失败');
+
+                puzzle = data.puzzle;
+                board = puzzle.split('');
+                notes = Array.from({ length: 81 }, () => new Set());
+                remainingSeconds = data.remaining_seconds;
+                roundActive = data.status === 'active' && !data.already_won && remainingSeconds > 0;
+
+                document.getElementById('diff-badge').textContent = data.difficulty_label;
+                document.getElementById('timer-text').textContent = formatSec(remainingSeconds);
+                renderRankList(data);
+                if (data.already_won) {
+                    showBanner(
+                        data.my_pending_claim
+                            ? `你已在本局获奖（${data.my_reward_summary}），激活码私聊未送达，请先向 Bot 发送 /start 后在主群卡片点击补领按钮。`
+                            : `你已在本局完赛获奖：${data.my_reward_summary}！`
+                    );
+                } else if (data.status !== 'active') {
+                    showBanner('本局数独挑战已结束。', true);
+                }
+                renderBoard();
+
+                if (timerHandle) clearInterval(timerHandle);
+                if (roundActive) {
+                    timerHandle = setInterval(() => {
+                        remainingSeconds = Math.max(0, remainingSeconds - 1);
+                        document.getElementById('timer-text').textContent = formatSec(remainingSeconds);
+                        if (remainingSeconds <= 0) {
+                            roundActive = false;
+                            clearInterval(timerHandle);
+                            showBanner('倒计时已结束，本局已截止。', true);
+                            renderBoard();
+                        }
+                    }, 1000);
+                }
+            } catch (e) {
+                showBanner(e.message || '加载失败', true);
+            }
+        }
+
+        const numpadEl = document.getElementById('numpad');
+        for (let d = 1; d <= 9; d++) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = String(d);
+            btn.addEventListener('click', () => applyDigit(String(d)));
+            numpadEl.appendChild(btn);
+        }
+
+        document.getElementById('btn-notes').addEventListener('click', () => {
+            noteMode = !noteMode;
+            const btn = document.getElementById('btn-notes');
+            btn.textContent = noteMode ? '✏️ 笔记：开' : '✏️ 笔记：关';
+            btn.classList.toggle('active-mode', noteMode);
+        });
+
+        document.getElementById('btn-erase').addEventListener('click', () => {
+            if (!roundActive || selectedIdx < 0 || puzzle[selectedIdx] !== '0') return;
+            pushUndo(selectedIdx);
+            board[selectedIdx] = '0';
+            notes[selectedIdx].clear();
+            steps += 1;
+            renderBoard();
+        });
+
+        document.getElementById('btn-undo').addEventListener('click', () => {
+            if (!roundActive || undoStack.length === 0) return;
+            const prev = undoStack.pop();
+            board[prev.idx] = prev.val;
+            notes[prev.idx] = prev.notes;
+            selectedIdx = prev.idx;
+            renderBoard();
+        });
+
+        document.getElementById('btn-submit').addEventListener('click', async () => {
+            if (!roundActive) return;
+            const btn = document.getElementById('btn-submit');
+            btn.disabled = true;
+            try {
+                const res = await fetch(`/api/miniapp/games/sudoku/${roundId}/submit`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-Telegram-Init-Data': tg.initData
+                    },
+                    body: JSON.stringify({ grid: board.join('') })
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    showBanner(data.detail || '提交失败，请检查盘面。', true);
+                    btn.disabled = false;
+                    return;
+                }
+                roundActive = false;
+                if (timerHandle) clearInterval(timerHandle);
+                showBanner(data.message);
+                await loadRound();
+            } catch (e) {
+                showBanner(e.message || '网络异常，请重试。', true);
+                btn.disabled = false;
+            }
+        });
+
+        loadRound();
+    </script>
+</body>
+</html>

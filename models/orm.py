@@ -687,3 +687,119 @@ class UserNotificationPreference(Base):
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=utc_now, onupdate=utc_now, nullable=False
     )
+
+
+class GameType(StrEnum):
+    """限时小游戏玩法类型枚举"""
+
+    CHEST = "chest"
+    QUIZ = "quiz"
+    BOMB = "bomb"
+    SUDOKU = "sudoku"
+
+
+class GameRoundStatus(StrEnum):
+    """游戏局生命周期状态枚举"""
+
+    ACTIVE = "active"
+    SETTLED = "settled"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+
+
+class GameAwardClaimStatus(StrEnum):
+    """游戏奖励交付与激活码补领状态枚举"""
+
+    DELIVERED = "delivered"
+    PENDING_CLAIM = "pending_claim"
+    CLAIMED = "claimed"
+    EXPIRED = "expired"
+
+
+class GameRound(Base):
+    """限时小游戏单局持久化记录（支撑互斥并发控制、状态保存与重启收口）"""
+
+    __tablename__ = "game_rounds"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    game_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    trigger_source: Mapped[str] = mapped_column(
+        String(16), default="chat_drop", server_default=text("'chat_drop'"), nullable=False
+    )
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    topic_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16),
+        default=GameRoundStatus.ACTIVE,
+        server_default=text("'active'"),
+        nullable=False,
+        index=True,
+    )
+    state_json: Mapped[str] = mapped_column(
+        Text, default="{}", server_default=text("'{}'"), nullable=False
+    )
+    config_snapshot_json: Mapped[str] = mapped_column(
+        Text, default="{}", server_default=text("'{}'"), nullable=False
+    )
+    triggered_by_user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utc_now, nullable=False, index=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+
+class GameAwardRecord(Base):
+    """限时小游戏获奖与激活码限时补领记录（支撑每日上限统计与 ADR-0005 安全补领）"""
+
+    __tablename__ = "game_award_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    round_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("game_rounds.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("telegram_users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    rank: Mapped[int] = mapped_column(
+        Integer, default=1, server_default=text("1"), nullable=False
+    )
+    elapsed_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    reward_category: Mapped[str] = mapped_column(String(16), nullable=False)
+    reward_label: Mapped[str] = mapped_column(
+        String(64), default="", server_default=text("''"), nullable=False
+    )
+    reward_summary: Mapped[str] = mapped_column(String(256), nullable=False)
+    points_delta: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    server_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("server_instances.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    active_code_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("active_codes.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    claim_status: Mapped[str] = mapped_column(
+        String(16),
+        default=GameAwardClaimStatus.DELIVERED,
+        server_default=text("'delivered'"),
+        nullable=False,
+        index=True,
+    )
+    claim_expires_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utc_now, nullable=False, index=True
+    )
