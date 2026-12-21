@@ -62,7 +62,24 @@ class GameRepository:
         started_at: datetime,
         expires_at: datetime,
     ) -> GameRound:
-        """创建并提交一条新的进行中游戏局记录。"""
+        """创建并提交一条新的进行中游戏局记录。
+
+        Args:
+            game_type: 玩法类型标识（``chest`` / ``quiz`` / ``bomb`` / ``sudoku``）。
+            trigger_source: 触发来源（``chat_drop`` 或 ``manual``）。
+            chat_id: 主群 ID。
+            topic_id: 话题群的话题 ID；普通群或默认话题为 ``None``。
+            state_json: 玩法运行时状态 JSON 字符串。
+            config_snapshot_json: 开局时的配置快照 JSON 字符串。
+            triggered_by_user_id: 触发开局的用户或管理员 ID。
+            started_at: 开局 UTC 时间。
+            expires_at: 截止 UTC 时间。
+
+        Returns:
+            持久化并刷新主键后的 ``GameRound`` 实例。
+
+        副作用：向数据库插入记录并提交事务；若同群已存在 ``active`` 局会触发部分唯一约束异常。
+        """
         round_obj = GameRound(
             game_type=game_type,
             trigger_source=trigger_source,
@@ -138,7 +155,28 @@ class GameRepository:
         claim_expires_at: datetime | None = None,
         created_at: datetime | None = None,
     ) -> GameAwardRecord:
-        """写入并提交一条单局获奖记录（含可选激活码限时补领状态）。"""
+        """写入并提交一条单局获奖记录（含可选激活码限时补领状态）。
+
+        Args:
+            round_id: 所属游戏局 ID。
+            user_id: 获奖 Telegram 用户 ID。
+            rank: 局内名次（从 1 开始）。
+            reward_category: 奖品大类（``points`` / ``code`` / ``extend`` / ``traffic``）。
+            reward_label: 奖品档位展示名称。
+            reward_summary: 脱敏奖品摘要（绝不含明文激活码）。
+            points_delta: 实际发放积分数（非积分类为 0）。
+            elapsed_seconds: 可选解题耗时秒数（数独专用）。
+            server_id: 可选关联媒体服务器 ID。
+            active_code_id: 可选关联激活码主键 ID。
+            claim_status: 交付与补领状态（``delivered`` / ``pending_claim`` / ``claimed`` / ``expired``）。
+            claim_expires_at: 待补领激活码的补领截止 UTC 时间。
+            created_at: 可选创建时间（用于测试注入确定性时钟）。
+
+        Returns:
+            持久化并刷新主键后的 ``GameAwardRecord`` 实例。
+
+        副作用：写入获奖记录并提交数据库事务，计入目标用户的当日获奖次数统计。
+        """
         award = GameAwardRecord(
             round_id=round_id,
             user_id=user_id,

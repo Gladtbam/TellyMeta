@@ -20,7 +20,11 @@ from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
 from core.telegram_message import TelegramMessage
 from repositories.config_repo import ConfigRepository
-from services.game_service import GameService, extract_message_topic_id
+from services.game_service import (
+    GameService,
+    extract_message_topic_id,
+    get_or_create_chat_drop_state,
+)
 from services.notification_renderer import MemberLeftCleanupAuditPayload
 from services.notification_service import NotificationService
 from services.score_service import (
@@ -361,8 +365,6 @@ async def group_message_handler(
     count_score = chat_points_enabled and (not is_ignored_keyword)
 
     flood_state: MessageTrackingState = app.state.message_tracker
-    # 在 ScoreService 更新前记录是否为同一用户连续发言（用于聊天掉落防单人刷屏）
-    is_consecutive_spam = flood_state.last_user_id == user_id
     antiflood_service = ScoreService(session, flood_state)
     flood_result = await antiflood_service.process_message(
         user_id, app.state.admin_ids, count_score=count_score
@@ -370,28 +372,32 @@ async def group_message_handler(
     if flood_result:
         await safe_reply(event, flood_result.message)
 
-    # 接入聊天掉落触发与同话题进行中游戏局作答路由（不豁免上方防刷屏检测）
-    client = getattr(getattr(app, "state", None), "telethon_client", None)
-    sender = getattr(event, "sender", None)
-    sender_name = getattr(sender, "first_name", None) or getattr(
-        sender, "username", None
-    )
-    username = (
-        str(sender_name).strip()
-        if isinstance(sender_name, str) and sender_name.strip()
-        else await resolve_telegram_display_name(client, user_id)
-    )
-    topic_id = extract_message_topic_id(event.message)
-    game_feedback = await GameService(app, session).handle_group_message(
-        user_id=user_id,
-        username=username,
-        text=text,
-        topic_id=topic_id,
-        is_ignored_keyword=is_ignored_keyword,
-        is_consecutive_spam=is_consecutive_spam,
-    )
-    if game_feedback:
-        await safe_reply(event, game_feedback, delete_after=10)
+    # 仅在模块启用或内存标记存在活跃游戏局时进入游戏热路径，避免关闭态下每条群消息查库或查显示名
+    drop_state = get_or_create_chat_drop_state(app)
+    if (
+        drop_state.has_active_round
+        or ConfigRepository.is_chat_drop_games_enabled_from_cache()
+    ):
+        client = getattr(getattr(app, "state", None), "telethon_client", None)
+        sender = getattr(event, "sender", None)
+        sender_name = getattr(sender, "first_name", None) or getattr(
+            sender, "username", None
+        )
+        username = (
+            str(sender_name).strip()
+            if isinstance(sender_name, str) and sender_name.strip()
+            else await resolve_telegram_display_name(client, user_id)
+        )
+        topic_id = extract_message_topic_id(event.message)
+        game_feedback = await GameService(app, session).handle_group_message(
+            user_id=user_id,
+            username=username,
+            text=text,
+            topic_id=topic_id,
+            is_ignored_keyword=is_ignored_keyword,
+        )
+        if game_feedback:
+            await safe_reply(event, game_feedback, delete_after=10)
 
 
 @TelethonClientWarper.handler(

@@ -1,4 +1,4 @@
-"""影视片库竞猜（Ticket 03）：NSFW 排除抽题、Pillow 渐进模糊图、简介脱敏与片名标准化匹配。"""
+"""影视片库竞猜：NSFW 排除抽题、Pillow 渐进模糊图、简介脱敏与片名标准化匹配。"""
 
 from __future__ import annotations
 
@@ -305,7 +305,18 @@ async def pick_quiz_media_candidate(
     tmdb_client: Any = None,
     choice_fn: Callable[[Sequence[Any]], Any] = choice,
 ) -> QuizMediaCandidate | None:
-    """从已启用连通的媒体服务器中抽取 1 部带有效图片的非 NSFW 影视题面；失败返回 ``None``。"""
+    """从已启用连通的媒体服务器中抽取 1 部带有效图片的非 NSFW 影视题面。
+
+    Args:
+        servers: 全部已启用的服务器实例列表。
+        media_clients: 已初始化的媒体服务器客户端映射 ``{server_id: client}``。
+        allowed_server_ids: 可选的抽题服务器白名单；为空时允许从全部已启用连通媒体服抽取。
+        tmdb_client: 可选 TMDB 客户端，用于在条目含 TMDB ID 时补充中英文别名。
+        choice_fn: 随机等权选取函数（支持测试注入）。
+
+    Returns:
+        通过 NSFW 排除与 Pillow 解码校验的 ``QuizMediaCandidate``；无可用片源或拉图失败时返回 ``None``。
+    """
     allowed_set = set(allowed_server_ids or ())
     eligible_servers = [
         srv

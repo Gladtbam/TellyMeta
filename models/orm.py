@@ -749,6 +749,17 @@ class GameRound(Base):
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     ended_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
+    __table_args__ = (
+        # 数据库级部分唯一索引：保证同一主群任意时刻最多存在 1 个 active 游戏局
+        Index(
+            "uq_game_rounds_active_chat",
+            "chat_id",
+            unique=True,
+            sqlite_where=text("status = 'active'"),
+            postgresql_where=text("status = 'active'"),
+        ),
+    )
+
 
 class GameAwardRecord(Base):
     """限时小游戏获奖与激活码限时补领记录（支撑每日上限统计与 ADR-0005 安全补领）"""

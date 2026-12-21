@@ -1,4 +1,4 @@
-"""数独（Ticket 05）：标准 9×9 唯一解生成器、终盘合法性校验器与 Pillow 预览图渲染。"""
+"""数独：标准 9×9 唯一解生成器、终盘合法性校验器与 Pillow 预览图渲染。"""
 
 from __future__ import annotations
 
