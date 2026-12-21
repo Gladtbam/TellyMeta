@@ -1,4 +1,4 @@
-"""add game_rounds and game_award_records tables for chat drop mini-games
+"""新增聊天掉落与限时小游戏单局表及获奖/补领记录表。
 
 Revision ID: e1f2a3b4c5d6
 Revises: d0e1f2a3b4c5
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from alembic import op
 from core.time_utils import UTCDateTime
 
-# revision identifiers, used by Alembic.
+# Alembic 迁移版本标识
 revision: str = "e1f2a3b4c5d6"
 down_revision: str | Sequence[str] | None = "d0e1f2a3b4c5"
 branch_labels: str | Sequence[str] | None = None

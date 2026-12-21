@@ -1365,6 +1365,21 @@ async def cancel_my_request(
     return {"success": True, "message": result.message}
 
 
+@router.get("/games/sudoku/current", response_model=SudokuRoundViewDto)
+async def get_current_sudoku_round(
+    request: Request,
+    user_id: int = Depends(require_group_member),
+    session: AsyncSession = Depends(get_db),
+) -> SudokuRoundViewDto:
+    """获取当前主群正在进行的数独游戏局题面与实时榜单（响应严格不暴露答案）。"""
+    view = await GameService(request.app, session).get_current_sudoku_round_view(
+        user_id
+    )
+    if view is None:
+        raise ApiError(404, "SUDOKU_ROUND_NOT_FOUND", "当前没有进行中的数独挑战局。")
+    return SudokuRoundViewDto(**view)
+
+
 @router.get("/games/sudoku/{round_id}", response_model=SudokuRoundViewDto)
 async def get_sudoku_round(
     request: Request,

@@ -183,13 +183,22 @@ async def _fetch_safe_items_from_client(
     *,
     choice_fn: Callable[[Sequence[Any]], Any] = choice,
 ) -> list[Any]:
-    """从单个 Emby/Jellyfin 客户端拉取排除 NSFW 媒体库后的随机影视候选列表。"""
+    """从单个 Emby/Jellyfin 客户端拉取排除 NSFW 媒体库后的随机影视候选列表。
+
+    安全策略（遵循 ADR-0006 失败即关闭原则）：
+    - 若服务器配置了 NSFW 媒体库或子目录，必须成功读取媒体库列表并限定在非 NSFW 库内查询；
+      一旦 ``get_libraries()`` 失败或返回空，直接返回空列表绝不回退全库遍历。
+    - 对真实 Emby/Jellyfin 客户端（基于 ``BaseClient``）显式传入 ``parser`` 解析 JSON，
+      并通过 ``ParentId`` + ``SortBy=Random`` 直接在安全库内随机抽题。
+    """
     nsfw_ids = _parse_pipe_set(server.nsfw_library_ids)
     nsfw_sub_ids = _parse_pipe_set(server.nsfw_sub_library_ids)
+    has_nsfw_config = bool(nsfw_ids or nsfw_sub_ids)
     nsfw_paths: set[str] = set()
     safe_parent_ids: list[str] = []
 
     get_libs: Any = getattr(client, "get_libraries", None)
+    libs_loaded = False
     if get_libs is not None:
         try:
             libs = await get_libs()
@@ -197,6 +206,7 @@ async def _fetch_safe_items_from_client(
             logger.debug("拉取服务器 {} 媒体库列表失败: {}", server.name, exc)
             libs = None
         if libs:
+            libs_loaded = True
             for lib in libs:
                 item_id = str(_get_attr(lib, "ItemId") or "").strip()
                 guid = str(_get_attr(lib, "Guid") or "").strip()
@@ -219,29 +229,48 @@ async def _fetch_safe_items_from_client(
             if not safe_parent_ids:
                 return []
 
+    # 失败即关闭：存在 NSFW 配置但媒体库列表拉取失败时，绝不回退全库扫描以免泄露 NSFW 条目
+    if has_nsfw_config and not libs_loaded:
+        return []
+
     raw_items: list[Any] = []
-    # 优先使用支持 SortBy=Random 与 ParentId 过滤的轻量分页查询
+    # 优先使用支持 SortBy=Random 与 ParentId 过滤的轻量分页查询，并显式传入 parser 解析 BaseClient JSON
     get_method: Any = getattr(client, "get", None)
-    if get_method is not None and safe_parent_ids:
-        picked_parent = choice_fn(safe_parent_ids)
-        params = {
-            "Recursive": "true",
-            "IncludeItemTypes": "Movie,Series",
-            "SortBy": "Random",
-            "Limit": 15,
-            "ParentId": picked_parent,
-            "Fields": "Overview,ProductionYear,Genres,People,OriginalTitle,ProviderIds,Path,ParentId",
-        }
-        try:
-            resp = await get_method("/Items", params=params)
+    if get_method is not None and (safe_parent_ids or not has_nsfw_config):
+        parent_candidates = list(safe_parent_ids) if safe_parent_ids else [None]
+        while parent_candidates and not raw_items:
+            picked_parent = choice_fn(parent_candidates)
+            parent_candidates.remove(picked_parent)
+            params: dict[str, Any] = {
+                "Recursive": "true",
+                "IncludeItemTypes": "Movie,Series",
+                "SortBy": "Random",
+                "Limit": 15,
+                "Fields": "Overview,ProductionYear,Genres,People,OriginalTitle,ProviderIds,Path,ParentId",
+            }
+            if picked_parent is not None:
+                params["ParentId"] = picked_parent
+            try:
+                resp = await get_method(
+                    "/Items",
+                    parser=lambda data: data if isinstance(data, dict) else {},
+                    params=params,
+                )
+            except TypeError:
+                try:
+                    resp = await get_method("/Items", params=params)
+                except Exception as exc:  # pylint: disable=broad-exception-caught
+                    logger.debug("随机查询服务器 {} 片库条目失败: {}", server.name, exc)
+                    resp = None
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                logger.debug("随机查询服务器 {} 片库条目失败: {}", server.name, exc)
+                resp = None
             items = _get_attr(resp, "Items") if resp is not None else None
             if isinstance(items, list):
                 raw_items = items
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            logger.debug("随机查询服务器 {} 片库条目失败，尝试兜底遍历: {}", server.name, exc)
 
-    # 兼容测试替身或不支持直接 .get("/Items") 的客户端：从 get_all_items 采样前 40 条
-    if not raw_items:
+    # 仅在客户端不支持 .get("/Items")（如轻量测试替身）且安全过滤信息完备时回退 get_all_items
+    if not raw_items and get_method is None:
         get_all: Any = getattr(client, "get_all_items", None)
         if get_all is not None:
             try:

@@ -158,7 +158,8 @@
             <span class="badge" id="diff-badge">加载中</span>
         </div>
         <div class="meta-row">
-            <span>剩余时间：<strong id="timer-text">--:--</strong></span>
+            <span>剩余：<strong id="timer-text">--:--</strong></span>
+            <span>用时：<strong id="elapsed-text">00:00</strong></span>
             <span>步数：<strong id="steps-text">0</strong></span>
             <span>名额：<strong id="slots-text">0/3</strong></span>
         </div>
@@ -192,7 +193,7 @@
         tg.BackButton.onClick(() => { tg.close(); });
 
         const params = new URLSearchParams(window.location.search);
-        const roundId = params.get('round_id') || '';
+        let roundId = params.get('round_id') || '';
 
         let puzzle = '0'.repeat(81);
         let board = Array(81).fill('0');
@@ -202,9 +203,15 @@
         let noteMode = false;
         let steps = 0;
         let remainingSeconds = 0;
+        let elapsedSeconds = 0;
         let roundActive = false;
         let timerHandle = null;
 
+        /**
+         * 在顶部状态栏展示提示或错误横幅。
+         * @param {string} msg 展示给用户的提示文案。
+         * @param {boolean} isError 是否以错误高亮样式展示。
+         */
         function showBanner(msg, isError = false) {
             const el = document.getElementById('status-banner');
             el.textContent = msg;
@@ -212,6 +219,11 @@
             el.style.display = 'block';
         }
 
+        /**
+         * 将秒数格式化为 mm:ss 字符串。
+         * @param {number} sec 秒数。
+         * @returns {string} 格式化后的时间字符串。
+         */
         function formatSec(sec) {
             const s = Math.max(0, Math.floor(sec));
             const mm = String(Math.floor(s / 60)).padStart(2, '0');
@@ -219,6 +231,9 @@
             return `${mm}:${ss}`;
         }
 
+        /**
+         * 重绘 9×9 数独棋盘、关联行列宫高亮、候选笔记及底部按钮可用状态。
+         */
         function renderBoard() {
             const gridEl = document.getElementById('sudoku-grid');
             gridEl.innerHTML = '';
@@ -267,11 +282,19 @@
             document.getElementById('btn-submit').disabled = !roundActive || board.includes('0');
         }
 
+        /**
+         * 将目标格变更前的数值与笔记压入撤销栈（上限 200 步）。
+         * @param {number} idx 棋盘一维索引（0..80）。
+         */
         function pushUndo(idx) {
             undoStack.push({ idx, val: board[idx], notes: new Set(notes[idx]) });
             if (undoStack.length > 200) undoStack.shift();
         }
 
+        /**
+         * 向当前选中的可编辑格子填入数字或切换候选数笔记。
+         * @param {string} d 数字字符（'1'..'9'）。
+         */
         function applyDigit(d) {
             if (!roundActive || selectedIdx < 0 || puzzle[selectedIdx] !== '0') return;
             pushUndo(selectedIdx);
@@ -287,6 +310,10 @@
             renderBoard();
         }
 
+        /**
+         * 渲染本局数独的实时完赛排行榜与名额进度。
+         * @param {object} data 服务端返回的数独游戏局视图 DTO。
+         */
         function renderRankList(data) {
             const listEl = document.getElementById('rank-list');
             document.getElementById('slots-text').textContent = `${data.winners.length}/${data.max_winners}`;
@@ -308,26 +335,31 @@
             }
         }
 
+        /**
+         * 拉取指定或当前活跃数独游戏局题面并启动倒计时与实时耗时计时器。
+         */
         async function loadRound() {
-            if (!/^\d+$/.test(roundId)) {
-                showBanner('无效的数独挑战局链接。', true);
-                return;
-            }
+            const targetPath = /^\d+$/.test(roundId)
+                ? `/api/miniapp/games/sudoku/${roundId}`
+                : '/api/miniapp/games/sudoku/current';
             try {
-                const res = await fetch(`/api/miniapp/games/sudoku/${roundId}`, {
+                const res = await fetch(targetPath, {
                     headers: { 'X-Telegram-Init-Data': tg.initData }
                 });
                 const data = await res.json();
                 if (!res.ok) throw new Error(data.detail || '加载数独题面失败');
 
+                roundId = String(data.round_id);
                 puzzle = data.puzzle;
                 board = puzzle.split('');
                 notes = Array.from({ length: 81 }, () => new Set());
                 remainingSeconds = data.remaining_seconds;
+                elapsedSeconds = 0;
                 roundActive = data.status === 'active' && !data.already_won && remainingSeconds > 0;
 
                 document.getElementById('diff-badge').textContent = data.difficulty_label;
                 document.getElementById('timer-text').textContent = formatSec(remainingSeconds);
+                document.getElementById('elapsed-text').textContent = formatSec(elapsedSeconds);
                 renderRankList(data);
                 if (data.already_won) {
                     showBanner(
@@ -344,7 +376,9 @@
                 if (roundActive) {
                     timerHandle = setInterval(() => {
                         remainingSeconds = Math.max(0, remainingSeconds - 1);
+                        elapsedSeconds += 1;
                         document.getElementById('timer-text').textContent = formatSec(remainingSeconds);
+                        document.getElementById('elapsed-text').textContent = formatSec(elapsedSeconds);
                         if (remainingSeconds <= 0) {
                             roundActive = false;
                             clearInterval(timerHandle);

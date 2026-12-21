@@ -2333,6 +2333,11 @@
             summary.innerText = `积分结算 ${settle} · 备份 ${backup} (${keepText})`;
         }
 
+        /**
+         * 将逗号或空白分隔的正整数文本解析为去重前的正整数 ID 数组。
+         * @param {string} raw 原始输入框文本。
+         * @returns {number[]} 合法正整数数组。
+         */
         function parseIntIdCsv(raw) {
             return String(raw || '')
                 .replace(/\r?\n/g, ',')
@@ -2341,6 +2346,10 @@
                 .filter(n => Number.isInteger(n) && n > 0);
         }
 
+        /**
+         * 根据聊天掉落与限时小游戏总开关及后端有效态，刷新入口显隐与摘要文案。
+         * @param {boolean} enabled 当前模块总开关状态。
+         */
         function updateGamesVisibility(enabled) {
             const btn = document.getElementById('games-config-btn');
             if (btn) btn.style.display = enabled ? 'inline' : 'none';
@@ -2351,7 +2360,7 @@
                 return;
             }
             const st = window._gamesStatus;
-            if (st && !st.effective_available && st.unavailable_reason) {
+            if (st && st.master_enabled && !st.effective_available && st.unavailable_reason) {
                 summary.innerText = `已开启 · 暂未生效（${st.unavailable_reason}）`;
                 return;
             }
@@ -2359,6 +2368,9 @@
             summary.innerText = `已开启 · ${count} 款玩法可用`;
         }
 
+        /**
+         * 当聊天掉落与限时小游戏总开关开启时，拉取最新配置并打开设置弹窗。
+         */
         async function openGamesModalIfEnabled() {
             const toggle = document.getElementById('toggle-chat-drop-games');
             if (!toggle || !toggle.checked) return;
@@ -2366,6 +2378,9 @@
             openModal('games-modal');
         }
 
+        /**
+         * 从后端加载聊天掉落与限时小游戏全量配置与实时有效可用态并回填表单。
+         */
         async function loadGamesConfig() {
             const data = await api('/system/games');
             window._gamesStatus = data.status || null;
@@ -2447,6 +2462,9 @@
             updateGamesVisibility(!!data.enable_chat_drop_games);
         }
 
+        /**
+         * 收集表单参数并提交保存聊天掉落与限时小游戏配置，保存后刷新页面状态。
+         */
         async function saveGamesConfig() {
             const payload = {
                 cooldown_minutes: parseIntOr('game-cooldown-minutes', 30),
@@ -3447,6 +3465,10 @@
                 updateTrafficVisibility(enabled);
             } else if (key === 'enable_chat_drop_games') {
                 updateGamesVisibility(enabled);
+                // 实时刷新后端有效可用态，避免沿用旧开关态缓存造成摘要提示失真
+                if (enabled) {
+                    loadGamesConfig().catch(() => {});
+                }
             }
             if (document.getElementById('server-modal')?.style.display === 'flex') {
                 updateServerPolicyFields();

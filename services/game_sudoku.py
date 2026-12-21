@@ -216,7 +216,6 @@ def validate_sudoku_submission(puzzle: str, submission: str) -> tuple[bool, str]
 def render_sudoku_preview_image(
     puzzle: str,
     *,
-    difficulty: str = "easy",
     filename: str = "sudoku_preview.png",
 ) -> io.BytesIO:
     """使用 Pillow 渲染清晰的 9×9 数独棋盘预览图，供主群挑战卡片展示。"""

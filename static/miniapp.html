@@ -592,22 +592,22 @@
         tg.onEvent('themeChanged', applyTheme);
         tg.expand();
 
-        // 从群组 startapp 深链进入时，若携带 user_info_<uid> 参数则直接跳转到用户卡片页
+        // 从群组 startapp 深链进入时，若携带子页面参数则直接跳转对应页面
         const _startParam = tg?.initDataUnsafe?.start_param
             || new URLSearchParams(tg?.initData || '').get('start_param')
             || new URLSearchParams(window.location.search).get('tgWebAppStartParam')
             || '';
-        let _redirectingToUserInfo = false;
+        let _redirectingToSubpage = false;
         if (_startParam.startsWith('user_info_')) {
             const _targetUid = _startParam.slice('user_info_'.length);
             if (/^\d+$/.test(_targetUid)) {
-                _redirectingToUserInfo = true;
+                _redirectingToSubpage = true;
                 window.location.replace(`user_info.html?user_id=${encodeURIComponent(_targetUid)}`);
             }
         } else if (_startParam.startsWith('sudoku_')) {
             const _targetRoundId = _startParam.slice('sudoku_'.length);
             if (/^\d+$/.test(_targetRoundId)) {
-                _redirectingToUserInfo = true;
+                _redirectingToSubpage = true;
                 window.location.replace(`sudoku.html?round_id=${encodeURIComponent(_targetRoundId)}`);
             }
         }
@@ -1294,7 +1294,7 @@
             return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
         }
 
-        if (!_redirectingToUserInfo) {
+        if (!_redirectingToSubpage) {
             fetchMe();
         }
     </script>
