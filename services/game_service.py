@@ -868,6 +868,18 @@ class GameService:
         buttons = self._build_pending_claim_buttons(awards) if ended_reason else []
         return "\n".join(lines), (buttons or None)
 
+    @staticmethod
+    def _format_user_mentions(
+        user_ids: Sequence[int], names: dict[str, str]
+    ) -> str:
+        """将用户 ID 列表格式化为经过 Markdown 安全转义的 Telegram 提及串。"""
+        return "、".join(
+            TelegramMessage.render_markdown(
+                t"[{names.get(str(uid)) or str(uid)}](tg://user?id={uid})"
+            )
+            for uid in user_ids
+        )
+
     def _render_bomb_card(
         self,
         round_obj: GameRound,
@@ -945,23 +957,13 @@ class GameService:
 
             # 若有胜者或参与者因个体奖池为空未获发奖，按 US #26 明确友好提示且不扣今日次数
             if empty_pool_ids:
-                mentions = "、".join(
-                    TelegramMessage.render_markdown(
-                        t"[{names.get(str(uid)) or str(uid)}](tg://user?id={uid})"
-                    )
-                    for uid in empty_pool_ids
-                )
+                mentions = self._format_user_mentions(empty_pool_ids, names)
                 lines.append(
                     f"ℹ️ {mentions} 当前暂无符合账号资格的可用奖励，本次不消耗今日获奖次数。"
                 )
             # 若因上游媒体服务器异常导致发奖失败，按 US #31 明确区分故障提示而非误报无资格
             if upstream_error_ids:
-                err_mentions = "、".join(
-                    TelegramMessage.render_markdown(
-                        t"[{names.get(str(uid)) or str(uid)}](tg://user?id={uid})"
-                    )
-                    for uid in upstream_error_ids
-                )
+                err_mentions = self._format_user_mentions(upstream_error_ids, names)
                 lines.append(
                     f"⚠️ {err_mentions} 因媒体服务器暂时异常未能发奖，本次不消耗今日获奖次数。"
                 )
@@ -1476,7 +1478,19 @@ class GameService:
         username: str,
         text: str,
     ) -> str | None:
-        """处理「数字炸弹」同话题纯整数报数：范围校验、禁连报、踩雷不扣分与排雷绝杀。"""
+        """处理「数字炸弹」同话题纯整数报数：范围校验、禁连报、踩雷不扣分与排雷绝杀。
+
+        Args:
+            round_id: 当前进行中的数字炸弹游戏局 ID。
+            user_id: 报数的 Telegram 用户 ID。
+            username: 报数者展示名称。
+            text: 消息正文（非 ASCII 纯数字直接忽略）。
+
+        Returns:
+            若命中范围越界、连报或管理员禁参规则则返回 10 秒短提示文案；否则返回 ``None``。
+
+        副作用：更新安全区间并节流编辑主群卡片；踩雷或排雷绝杀时发放奖励并结榜。
+        """
         stripped = text.strip()
         if not stripped.isascii() or not stripped.isdigit():
             return None
@@ -1624,7 +1638,19 @@ class GameService:
         username: str,
         text: str,
     ) -> str | None:
-        """处理「影视片库竞猜」同话题文字抢答：限猜次数，首位命中立即结榜并揭示清晰原图。"""
+        """处理「影视片库竞猜」同话题文字抢答：限猜次数，首位命中立即结榜并揭示清晰原图。
+
+        Args:
+            round_id: 当前进行中的影视片库竞猜游戏局 ID。
+            user_id: 抢答的 Telegram 用户 ID。
+            username: 抢答者展示名称。
+            text: 群聊抢答文本。
+
+        Returns:
+            若用户达到本局最大猜测次数则返回 10 秒短提示文案；否则返回 ``None``。
+
+        副作用：累加用户猜测次数并写库；首位命中时发放主奖、揭示清晰原图并强制结榜。
+        """
         async with self.drop_state.round_lock:
             round_obj = await self.game_repo.get_round_by_id(round_id)
             if (
@@ -1823,8 +1849,12 @@ class GameService:
                 text, buttons = self._render_chest_card(
                     round_obj, state, updated_awards
                 )
+                # 若本次产生待私聊补领的激活码，跳过 1.5s 编辑节流确保补领按钮立即挂载到主群卡片
                 await self._send_or_edit_card(
-                    round_obj, text, buttons=buttons, force=False
+                    round_obj,
+                    text,
+                    buttons=buttons,
+                    force=(award.claim_status == GameAwardClaimStatus.PENDING_CLAIM),
                 )
 
             if award.claim_status == GameAwardClaimStatus.PENDING_CLAIM:
@@ -1895,7 +1925,16 @@ class GameService:
         status: GameRoundStatus,
         ended_reason: str,
     ) -> None:
-        """在持有互斥锁的前提下完成单局收口、取消定时器、清除活跃标记并强制更新主群结榜卡。"""
+        """在持有互斥锁的前提下完成单局收口、取消定时器、清除活跃标记并强制更新主群结榜卡。
+
+        Args:
+            round_obj: 待收口的游戏局 ORM 对象。
+            status: 终态枚举（``SETTLED`` / ``EXPIRED`` / ``CANCELLED``）。
+            ended_reason: 展示在结榜卡片标题中的结束原因文案。
+
+        副作用：持久化游戏局终态与结束时间、移除 APScheduler 内存任务、清空活跃局标记与图片缓存，
+        并强制原地更新主群卡片（含可选补领按钮或清除按钮）。
+        """
         now = self.clock()
         round_obj.status = status.value
         round_obj.ended_at = now
@@ -1947,7 +1986,16 @@ class GameService:
     async def cancel_active_round(
         self, cancelled_by_user_id: int
     ) -> tuple[bool, str]:
-        """管理员强制中止当前进行中的游戏局并清理按钮与定时任务。"""
+        """管理员强制中止当前进行中的游戏局并清理按钮与定时任务。
+
+        Args:
+            cancelled_by_user_id: 发起 ``/drop cancel`` 的管理员 Telegram 用户 ID。
+
+        Returns:
+            ``(cancelled, message)`` 二元组；当前无进行中局时返回 ``(False, 提示文案)``。
+
+        副作用：将活跃游戏局置为 ``cancelled`` 终态、移除定时任务并强制回写主群卡片清除按钮。
+        """
         chat_id = int(get_settings().telegram_chat_id)
         async with self.drop_state.round_lock:
             round_obj = await self.game_repo.get_active_round(chat_id)
@@ -2022,7 +2070,16 @@ class GameService:
     async def get_current_sudoku_round_view(
         self, user_id: int
     ) -> dict[str, Any] | None:
-        """获取当前主群正在进行的数独游戏局只读视图（无进行中数独局时返回 ``None``）。"""
+        """获取当前主群正在进行的数独游戏局 Mini App 视图（无进行中数独局时返回 ``None``）。
+
+        Args:
+            user_id: 打开 Mini App 的 Telegram 用户 ID。
+
+        Returns:
+            脱敏数独视图字典（绝不含 ``solution``）；无进行中数独局时返回 ``None``。
+
+        副作用：委托 ``get_sudoku_round_view``，可能触发超时结榜并首次落库记录 ``first_viewed_at``。
+        """
         chat_id = int(get_settings().telegram_chat_id)
         active = await self.game_repo.get_active_round(chat_id)
         if active is None or active.game_type != GameType.SUDOKU:
@@ -2032,7 +2089,18 @@ class GameService:
     async def get_sudoku_round_view(
         self, round_id: int, user_id: int
     ) -> dict[str, Any] | None:
-        """获取指定数独游戏局面向 Mini App 的脱敏只读视图（严格不暴露 solution）。"""
+        """获取指定数独游戏局面向 Mini App 的脱敏视图（严格不暴露 ``solution``）。
+
+        Args:
+            round_id: 目标数独游戏局 ID。
+            user_id: 打开题面的 Telegram 用户 ID。
+
+        Returns:
+            包含盘面、倒计时、获奖榜单与个人领奖状态的脱敏字典；未找到或非数独局时返回 ``None``。
+
+        副作用：若游戏局已过截止时间会立即触发超时结榜并编辑主群卡片；若用户首次打开进行中局，
+        会向 ``state_json`` 写入并持久化 ``first_viewed_at[user_id]`` 作为防秒解计时起点。
+        """
         async with self.drop_state.round_lock:
             round_obj = await self.game_repo.get_round_by_id(round_id)
             if round_obj is None or round_obj.game_type != GameType.SUDOKU:
@@ -2196,8 +2264,12 @@ class GameService:
                 text, buttons = self._render_sudoku_card(
                     round_obj, state, updated_awards
                 )
+                # 若本次产生待私聊补领的激活码，跳过 1.5s 编辑节流确保补领按钮立即挂载到主群卡片
                 await self._send_or_edit_card(
-                    round_obj, text, buttons=buttons, force=False
+                    round_obj,
+                    text,
+                    buttons=buttons,
+                    force=(award.claim_status == GameAwardClaimStatus.PENDING_CLAIM),
                 )
 
             pending_claim = award.claim_status == GameAwardClaimStatus.PENDING_CLAIM

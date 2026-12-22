@@ -334,14 +334,15 @@ async def verify_handler(
 async def group_message_handler(
     app: FastAPI, event: events.NewMessage.Event, session: AsyncSession
 ) -> None:
-    """群组消息处理器：按开关状态决定是否累计发言积分，并始终执行防刷屏警告检测。
+    """群组消息处理器：按开关状态累计发言积分、执行防刷屏警告检测，并按需驱动限时小游戏热路径。
 
     Args:
-        app: FastAPI 应用实例，用于读取消息状态机与管理员集合。
+        app: FastAPI 应用实例，用于读取消息状态机、聊天掉落状态与管理员集合。
         event: Telegram 群组消息事件对象。
         session: 异步数据库会话。
 
-    副作用：更新内存连续发言与防刷屏状态；触发刷屏阈值时回复警告并记录警告次数。
+    副作用：更新内存连续发言与防刷屏状态；触发刷屏阈值时回复警告并记录警告次数；
+    当小游戏开启或存在进行中游戏局时，更新分话题内存掉落计数、路由同话题作答并在需要时回复 10 秒自毁提示。
     """
     if not event.sender_id or not event.message or not event.message.text:
         return  # 忽略无发送者或无文本的消息
