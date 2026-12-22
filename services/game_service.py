@@ -107,12 +107,14 @@ class ChatDropState:
             self.topic_buckets[topic_id] = bucket
         return bucket
 
-    def reset_drop_counter(self, topic_id: int | None = None) -> None:
-        """清空指定话题（或全部话题）的本轮有效消息与活跃发言人集合。"""
-        if topic_id is not None:
-            if topic_id in self.topic_buckets:
-                self.topic_buckets[topic_id].reset_counter()
-            return
+    def reset_topic_counter(self, topic_id: int | None) -> None:
+        """仅清空指定话题（含 General 话题 ``None``）的掉落计数桶，绝不影响其他话题。"""
+        bucket = self.topic_buckets.get(topic_id)
+        if bucket is not None:
+            bucket.reset_counter()
+
+    def reset_all_drop_counters(self) -> None:
+        """清空全部话题的本轮有效消息与活跃发言人集合。"""
         for bucket in self.topic_buckets.values():
             bucket.reset_counter()
 
@@ -550,6 +552,8 @@ class GameService:
 
         副作用：修改用户积分/媒体账号/激活码表，写入获奖记录；激活码私聊失败时登记 24h 待补领。
         """
+        round_id = round_obj.id
+        game_type = round_obj.game_type
         now = self.clock()
         options = self.build_reward_options(cfg, tier=tier)
         # 确保 Telegram 用户表存在记录以满足外键约束
@@ -561,8 +565,11 @@ class GameService:
             choices_fn=self.choices_fn,
             choice_fn=self.choice_fn,
             randint_fn=self.randint_fn,
-            log_context_prefix=f"限时小游戏({GAME_TYPE_LABELS.get(round_obj.game_type, round_obj.game_type)})",
+            log_context_prefix=f"限时小游戏({GAME_TYPE_LABELS.get(game_type, game_type)})",
         )
+        # grant_extend / grant_traffic_pack 内部 end_clean_read_tx() 会回滚只读快照并使同会话
+        # ORM 对象属性过期，发奖后必须立即刷新 round_obj，防止后续属性读取触发 MissingGreenlet
+        await self.session.refresh(round_obj)
         if not granted.granted or granted.category is None:
             return granted, None
 
@@ -575,7 +582,7 @@ class GameService:
             and granted.code_value
             and granted.code_expires_at is not None
         ):
-            game_title = GAME_TYPE_LABELS.get(round_obj.game_type, "限时小游戏")
+            game_title = GAME_TYPE_LABELS.get(game_type, "限时小游戏")
             ok, err = await self._deliver_code_dm(
                 user_id=user_id,
                 title=f"{game_title}",
@@ -594,21 +601,31 @@ class GameService:
                 claim_expires_at = now + timedelta(hours=CODE_CLAIM_TTL_HOURS)
 
         award = await self.game_repo.create_award(
-            round_id=round_obj.id,
+            round_id=round_id,
             user_id=user_id,
             rank=rank,
             reward_category=granted.category.value,
             reward_label=granted.label,
             reward_summary=granted.summary_text,
             points_delta=granted.points_delta,
+            extend_days=granted.extend_days,
+            traffic_added_bytes=granted.traffic_added_bytes,
             elapsed_seconds=elapsed_seconds,
             server_id=granted.server_id,
+            media_id=granted.media_id or None,
             active_code_id=granted.code_id,
             claim_status=claim_status,
             claim_expires_at=claim_expires_at,
             created_at=now,
         )
         return granted, award
+
+    @staticmethod
+    def _format_ungranted_hint(granted: GrantedReward) -> str:
+        """根据发奖失败原因区分「上游媒体服异常」与「个体账号无资格空奖池」提示文案。"""
+        if granted.upstream_error:
+            return "媒体服务器暂时异常，发奖未成功（不消耗今日获奖次数）。"
+        return "本局暂无符合你当前账号资格的奖励（不消耗每日次数）。"
 
     def _build_pending_claim_buttons(
         self, awards: Sequence[GameAwardRecord]
@@ -910,6 +927,7 @@ class GameService:
                 )
 
             empty_pool_ids: list[int] = state.get("empty_pool_user_ids") or []
+            upstream_error_ids: list[int] = state.get("upstream_error_user_ids") or []
             if awards:
                 lines.append("")
                 lines.append("🏆 获奖名单：")
@@ -922,7 +940,7 @@ class GameService:
                             t"- [{role}] [{uname}](tg://user?id={award.user_id}) — **{award.reward_summary}**{pending_note}"
                         )
                     )
-            elif not empty_pool_ids:
+            elif not empty_pool_ids and not upstream_error_ids:
                 lines.append("本局无获奖记录。")
 
             # 若有胜者或参与者因个体奖池为空未获发奖，按 US #26 明确友好提示且不扣今日次数
@@ -935,6 +953,17 @@ class GameService:
                 )
                 lines.append(
                     f"ℹ️ {mentions} 当前暂无符合账号资格的可用奖励，本次不消耗今日获奖次数。"
+                )
+            # 若因上游媒体服务器异常导致发奖失败，按 US #31 明确区分故障提示而非误报无资格
+            if upstream_error_ids:
+                err_mentions = "、".join(
+                    TelegramMessage.render_markdown(
+                        t"[{names.get(str(uid)) or str(uid)}](tg://user?id={uid})"
+                    )
+                    for uid in upstream_error_ids
+                )
+                lines.append(
+                    f"⚠️ {err_mentions} 因媒体服务器暂时异常未能发奖，本次不消耗今日获奖次数。"
                 )
 
         buttons = self._build_pending_claim_buttons(awards) if ended_reason else []
@@ -1240,7 +1269,8 @@ class GameService:
                 self._schedule_quiz_stage_jobs(round_obj, duration_seconds)
             bucket = self.drop_state.get_topic_bucket(topic_id)
             bucket.last_triggered_at = now
-            self.drop_state.reset_drop_counter(topic_id)
+            # 仅重置当前开局所在话题（含 General 话题 None），绝不误清其他话题已累计进度
+            bucket.reset_counter()
             title = GAME_TYPE_LABELS.get(chosen_type, chosen_type.value)
             return True, f"已开启限时小游戏：**{title}**！", round_obj
 
@@ -1383,6 +1413,7 @@ class GameService:
         ``state["empty_pool_user_ids"]`` 供结榜卡片展示友好提示且不消耗每日获奖次数。
         """
         empty_pool_user_ids: list[int] = []
+        upstream_error_user_ids: list[int] = []
         if winner_user_id is not None:
             ok_elig, _ = await self._check_user_award_eligibility(
                 round_obj=round_obj, user_id=winner_user_id, cfg=cfg
@@ -1395,8 +1426,11 @@ class GameService:
                     tier=winner_tier,
                     cfg=cfg,
                 )
-                if granted.empty_pool or award is None:
-                    empty_pool_user_ids.append(winner_user_id)
+                if not granted.granted or award is None:
+                    if granted.upstream_error:
+                        upstream_error_user_ids.append(winner_user_id)
+                    else:
+                        empty_pool_user_ids.append(winner_user_id)
 
         if include_participation:
             rank = 2
@@ -1415,14 +1449,22 @@ class GameService:
                     tier="participation",
                     cfg=cfg,
                 )
-                if granted.empty_pool or award is None:
-                    if uid not in empty_pool_user_ids:
-                        empty_pool_user_ids.append(uid)
+                if not granted.granted or award is None:
+                    target_list = (
+                        upstream_error_user_ids
+                        if granted.upstream_error
+                        else empty_pool_user_ids
+                    )
+                    if uid not in target_list:
+                        target_list.append(uid)
                 elif granted.granted and award is not None:
                     rank += 1
 
-        if empty_pool_user_ids:
-            state["empty_pool_user_ids"] = empty_pool_user_ids
+        if empty_pool_user_ids or upstream_error_user_ids:
+            if empty_pool_user_ids:
+                state["empty_pool_user_ids"] = empty_pool_user_ids
+            if upstream_error_user_ids:
+                state["upstream_error_user_ids"] = upstream_error_user_ids
             round_obj.state_json = json.dumps(state, ensure_ascii=False)
             await self.game_repo.save_round(round_obj)
 
@@ -1632,9 +1674,9 @@ class GameService:
                     tier="grand",
                     cfg=cfg,
                 )
-                if granted.empty_pool or award is None:
+                if not granted.granted or award is None:
                     state["winner_no_reward_note"] = (
-                        "（本局暂无符合你当前账号资格的奖励，不消耗每日次数）"
+                        f"（{self._format_ungranted_hint(granted).rstrip('。')}）"
                     )
             else:
                 state["winner_no_reward_note"] = f"（{reason}）"
@@ -1762,8 +1804,8 @@ class GameService:
                 tier="standard",
                 cfg=cfg,
             )
-            if granted.empty_pool or award is None:
-                return False, "本局暂无符合你当前账号资格的奖励（不消耗每日次数）。"
+            if not granted.granted or award is None:
+                return False, self._format_ungranted_hint(granted)
 
             winner_names: dict[str, str] = state.setdefault("winner_names", {})
             winner_names[str(user_id)] = username or str(user_id)
@@ -2135,8 +2177,8 @@ class GameService:
                 cfg=cfg,
                 elapsed_seconds=round(elapsed, 1),
             )
-            if granted.empty_pool or award is None:
-                return False, "本局暂无符合你当前账号资格的奖励（不消耗每日次数）。", None
+            if not granted.granted or award is None:
+                return False, self._format_ungranted_hint(granted), None
 
             winner_names: dict[str, str] = state.setdefault("winner_names", {})
             winner_names[str(user_id)] = username or str(user_id)

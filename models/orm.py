@@ -791,11 +791,18 @@ class GameAwardRecord(Base):
     points_delta: Mapped[int] = mapped_column(
         Integer, default=0, server_default=text("0"), nullable=False
     )
+    extend_days: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    traffic_added_bytes: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default=text("0"), nullable=False
+    )
     server_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("server_instances.id", ondelete="SET NULL"),
         nullable=True,
     )
+    media_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     active_code_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("active_codes.id", ondelete="SET NULL"),

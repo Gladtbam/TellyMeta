@@ -148,14 +148,17 @@ class GameRepository:
         reward_label: str,
         reward_summary: str,
         points_delta: int = 0,
+        extend_days: int = 0,
+        traffic_added_bytes: int = 0,
         elapsed_seconds: float | None = None,
         server_id: int | None = None,
+        media_id: str | None = None,
         active_code_id: int | None = None,
         claim_status: str = GameAwardClaimStatus.DELIVERED,
         claim_expires_at: datetime | None = None,
         created_at: datetime | None = None,
     ) -> GameAwardRecord:
-        """写入并提交一条单局获奖记录（含可选激活码限时补领状态）。
+        """写入并提交一条单局获奖记录（含结构化实发值、账号追溯 ID 与激活码限时补领状态）。
 
         Args:
             round_id: 所属游戏局 ID。
@@ -165,8 +168,11 @@ class GameRepository:
             reward_label: 奖品档位展示名称。
             reward_summary: 脱敏奖品摘要（绝不含明文激活码）。
             points_delta: 实际发放积分数（非积分类为 0）。
+            extend_days: 实际发放媒体账号延寿天数（非延寿类为 0）。
+            traffic_added_bytes: 实际发放流量包字节数（非流量包类为 0）。
             elapsed_seconds: 可选解题耗时秒数（数独专用）。
             server_id: 可选关联媒体服务器 ID。
+            media_id: 可选目标媒体账号 ID（便于账号删除后仍可结构化追溯）。
             active_code_id: 可选关联激活码主键 ID。
             claim_status: 交付与补领状态（``delivered`` / ``pending_claim`` / ``claimed`` / ``expired``）。
             claim_expires_at: 待补领激活码的补领截止 UTC 时间。
@@ -186,7 +192,10 @@ class GameRepository:
             reward_label=reward_label,
             reward_summary=reward_summary,
             points_delta=points_delta,
+            extend_days=extend_days,
+            traffic_added_bytes=traffic_added_bytes,
             server_id=server_id,
+            media_id=media_id,
             active_code_id=active_code_id,
             claim_status=claim_status,
             claim_expires_at=claim_expires_at,
