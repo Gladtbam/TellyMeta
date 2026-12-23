@@ -33,12 +33,6 @@ class BindingRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
-    async def get_by_arr_id(self, arr_id: int) -> list[LibraryBinding]:
-        """通过 Sonarr/Radarr server_id 获取所有绑定"""
-        stmt = select(LibraryBinding).where(LibraryBinding.arr_id == arr_id)
-        result = await self.session.execute(stmt)
-        return list(result.scalars().all())
-
     async def save(self, binding: LibraryBinding) -> LibraryBinding:
         """保存（创建或更新）绑定"""
         self.session.add(binding)

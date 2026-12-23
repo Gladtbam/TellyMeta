@@ -222,7 +222,6 @@ class RenderedNotification:
     buttons: list[Any] | None = None
     image: Any = None
     action_url: str | None = None
-    dedupe_hint: str | None = None
 
 
 def _make_rendered(
@@ -234,7 +233,6 @@ def _make_rendered(
     buttons: list[Any] | None = None,
     image: Any = None,
     action_url: str | None = None,
-    dedupe_hint: str | None = None,
 ) -> RenderedNotification:
     """统一标准化换行、裁剪标题长度并生成安全双端通知输出。"""
     normalized_html = TelegramMessage.collapse_blank_lines(telegram_html)
@@ -252,7 +250,6 @@ def _make_rendered(
         buttons=buttons,
         image=image,
         action_url=action_url,
-        dedupe_hint=dedupe_hint,
     )
 
 
@@ -341,7 +338,6 @@ def _render_ops_card(
     fields: Sequence[tuple[str, Any]],
     blocks: Sequence[str] = (),
     hashtag: str = "#运维告警",
-    dedupe_hint: str | None = None,
     action_url: str | None = None,
 ) -> RenderedNotification:
     """共享渲染系统运维告警与定时摘要卡片，统一转义键值并折叠空白行。"""
@@ -371,5 +367,4 @@ def _render_ops_card(
         title=title,
         telegram_html=html_text,
         action_url=action_url,
-        dedupe_hint=dedupe_hint,
     )

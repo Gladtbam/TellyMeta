@@ -39,28 +39,6 @@ class CachedTvdbClient(TvdbClient):
         )
 
     @override
-    async def seasons_translations(
-        self, season_id: int, language: str = "zho"
-    ) -> TvdbPayload | None:
-        fetch = super().seasons_translations
-        return await fetch_with_cache(
-            f"tvdb:season:{season_id}:translations:{language}",
-            TvdbPayload,
-            self.cache_ttl,
-            lambda: fetch(season_id, language),
-        )
-
-    @override
-    async def seasons_extended(self, season_id: int) -> TvdbPayload | None:
-        fetch = super().seasons_extended
-        return await fetch_with_cache(
-            f"tvdb:season:{season_id}:extended",
-            TvdbPayload,
-            self.cache_ttl,
-            lambda: fetch(season_id),
-        )
-
-    @override
     async def series_extended(
         self, series_id: int, meta: str = "translations"
     ) -> TvdbSeriesData | None:

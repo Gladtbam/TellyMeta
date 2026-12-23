@@ -17,19 +17,6 @@ DEFAULT_TRAFFIC_PACK_COST_SCORE = 50
 DEFAULT_TRAFFIC_PACK_SIZE_GIB = 10.0
 
 PricingMode = Literal["fixed", "ratio"]
-VALID_PRICING_MODES: tuple[PricingMode, ...] = ("fixed", "ratio")
-
-
-def normalize_pricing_mode(mode: str | None) -> PricingMode:
-    """将请求或库中的积分定价模式字符串归一化为合法的 ``PricingMode`` 值。
-
-    Args:
-        mode: 原始定价模式字符串（如 ``"fixed"``、``"ratio"`` 或历史空值）。
-
-    Returns:
-        合法的 ``"fixed"`` 或 ``"ratio"``，未知值回退为 ``"fixed"``。
-    """
-    return mode if mode in VALID_PRICING_MODES else "fixed"  # type: ignore[return-value]
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,26 +135,6 @@ def is_traffic_quota_limited(
         is_traffic_effective(global_traffic_enabled, server)
         and server is not None
         and max(0, int(server.traffic_quota_bytes or 0)) > 0
-    )
-
-
-def is_traffic_alert_effective(
-    global_traffic_enabled: bool,
-    server: ServerInstance | None,
-) -> bool:
-    """按逐级一票否决规则判断目标服务器当前是否生效 80%/100% 超流告警。
-
-    Args:
-        global_traffic_enabled: 全局 ``traffic:enable`` 开关状态。
-        server: 目标媒体服务器实例。
-
-    Returns:
-        有限配额流量生效且单服开启超流告警时返回 ``True``。
-    """
-    return bool(
-        is_traffic_quota_limited(global_traffic_enabled, server)
-        and server is not None
-        and bool(server.enable_traffic_alert)
     )
 
 

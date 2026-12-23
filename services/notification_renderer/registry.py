@@ -286,11 +286,6 @@ class NotificationRenderer:
     """强类型通知渲染器入口类。"""
 
     @staticmethod
-    def registered_events() -> tuple[NotificationEvent, ...]:
-        """返回当前渲染器已注册处理的通知事件元组。"""
-        return tuple(_RENDERERS.keys())
-
-    @staticmethod
     def render(payload: NotificationPayload) -> RenderedNotification:
         """将强类型通知载荷渲染为 Telegram HTML 与站内摘要产物。
 
@@ -307,8 +302,3 @@ class NotificationRenderer:
         if renderer is None:
             raise ValueError(f"未注册通知事件渲染器: {payload.event.value}")
         return renderer(payload)
-
-
-def render_notification(payload: NotificationPayload) -> RenderedNotification:
-    """渲染强类型通知载荷为统一的 Telegram HTML 与纯文本摘要结果。"""
-    return NotificationRenderer.render(payload)

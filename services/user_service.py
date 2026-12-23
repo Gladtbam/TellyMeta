@@ -1110,14 +1110,6 @@ class UserService:
             extra_data={"score": user.score, "user": user},
         )
 
-    async def get_rank_list(self) -> Result:
-        """获取排行榜"""
-        users = await self.telegram_repo.get_top_users(10)
-        if not users:
-            return Result(True, "暂无排名数据。")
-
-        return Result(True, "排行榜获取成功", extra_data=users)
-
     async def delete_account(
         self,
         user_id: int,

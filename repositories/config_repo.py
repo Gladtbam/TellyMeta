@@ -764,11 +764,6 @@ class ConfigRepository:
             ),
         }
 
-    @classmethod
-    def get_policy_config_from_cache(cls) -> dict[str, int]:
-        """同步读取内存缓存中的验证超时与账号/求片宽限期配置。"""
-        return cls._build_policy_config(cls.cache)
-
     async def get_policy_config(self) -> dict[str, int]:
         """读取数据库/缓存中的验证超时与账号/求片宽限期配置。"""
         keys = (
@@ -909,11 +904,6 @@ class ConfigRepository:
                 source.get(cls.KEY_WATCH_TIME_DISCONNECT_GRACE_SECONDS), 45, 5
             ),
         }
-
-    @classmethod
-    def get_watch_time_config_from_cache(cls) -> dict[str, int]:
-        """同步读取内存缓存中的播放时长与心跳配置。"""
-        return cls._build_watch_time_config(cls.cache)
 
     @classmethod
     def is_watch_time_enabled_from_cache(cls) -> bool:

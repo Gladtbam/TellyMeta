@@ -1,7 +1,7 @@
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.time_utils import utc_now
@@ -11,17 +11,6 @@ from models.orm import ActiveCode
 class CodeRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
-
-    async def get_by_code(self, code: str) -> ActiveCode | None:
-        """通过注册码获取激活码
-        Args:
-            code (str): 注册码
-        Returns:
-            ActiveCode | None: 如果找到激活码则返回激活码对象，否则返回None
-        """
-        stmt = select(ActiveCode).where(ActiveCode.code == code)
-        result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
 
     async def create(
         self, code_type: str, expires: int | None, server_id: int
@@ -89,22 +78,6 @@ class CodeRepository:
                 ActiveCode.used_at == expected_used_at,
             )
             .values(used_at=None)
-        )
-        await self.session.execute(stmt)
-        await self.session.commit()
-
-    async def mark_used(self, code: ActiveCode) -> None:
-        """标记激活码为已使用
-        Args:
-            code (ActiveCode): 需要标记为已使用的激活码对象
-        """
-        stmt = (
-            update(ActiveCode)
-            .where(
-                ActiveCode.code == code.code,
-                ActiveCode.used_at.is_(None),
-            )
-            .values(used_at=utc_now())
         )
         await self.session.execute(stmt)
         await self.session.commit()

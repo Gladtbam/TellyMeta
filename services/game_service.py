@@ -107,17 +107,6 @@ class ChatDropState:
             self.topic_buckets[topic_id] = bucket
         return bucket
 
-    def reset_topic_counter(self, topic_id: int | None) -> None:
-        """仅清空指定话题（含 General 话题 ``None``）的掉落计数桶，绝不影响其他话题。"""
-        bucket = self.topic_buckets.get(topic_id)
-        if bucket is not None:
-            bucket.reset_counter()
-
-    def reset_all_drop_counters(self) -> None:
-        """清空全部话题的本轮有效消息与活跃发言人集合。"""
-        for bucket in self.topic_buckets.values():
-            bucket.reset_counter()
-
 
 def get_or_create_chat_drop_state(app: FastAPI) -> ChatDropState:
     """获取或延迟初始化挂载于 ``app.state`` 的内存热态聊天掉落追踪器。"""

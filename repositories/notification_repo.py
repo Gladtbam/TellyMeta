@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.time_utils import to_utc, utc_now
 from models.events import (
-    DEFAULT_GLOBAL_ROUTE_TARGETS,
     USER_PREFERENCE_KEYS,
     NotificationRouteCategory,
     NotificationRouteScope,
@@ -69,31 +68,6 @@ class NotificationRouteRepository:
         if not cleaned:
             return None
         return json.dumps(cleaned, ensure_ascii=False)
-
-    async def get_global_routes(self) -> Sequence[NotificationRoute]:
-        """获取全部全局默认路由规则，按类别升序返回"""
-        stmt = (
-            select(NotificationRoute)
-            .where(NotificationRoute.scope_type == NotificationRouteScope.GLOBAL)
-            .order_by(NotificationRoute.category.asc())
-            .execution_options(populate_existing=True)
-        )
-        result = await self.session.execute(stmt)
-        return result.scalars().all()
-
-    async def get_server_routes(self, server_id: int) -> Sequence[NotificationRoute]:
-        """获取指定服务器实例的全部覆盖路由规则"""
-        stmt = (
-            select(NotificationRoute)
-            .where(
-                NotificationRoute.scope_type == NotificationRouteScope.SERVER,
-                NotificationRoute.server_id == server_id,
-            )
-            .order_by(NotificationRoute.category.asc())
-            .execution_options(populate_existing=True)
-        )
-        result = await self.session.execute(stmt)
-        return result.scalars().all()
 
     async def get_all_routes(self) -> Sequence[NotificationRoute]:
         """获取全部全局与单服覆盖路由规则"""
@@ -239,32 +213,6 @@ class NotificationRouteRepository:
         result = await self.session.execute(stmt)
         await self.session.commit()
         return _rowcount(result) > 0
-
-    async def ensure_default_global_routes(
-        self, now: datetime | None = None
-    ) -> Sequence[NotificationRoute]:
-        """补全缺失的 5 类全局默认路由规则并提交"""
-        existing = await self.get_global_routes()
-        existing_cats = {route.category for route in existing}
-        effective_now = to_utc(now) if now is not None else utc_now()
-        added = False
-        for category, default_target in DEFAULT_GLOBAL_ROUTE_TARGETS.items():
-            if category.value in existing_cats:
-                continue
-            self.session.add(
-                NotificationRoute(
-                    scope_type=NotificationRouteScope.GLOBAL,
-                    server_id=None,
-                    category=category,
-                    target_type=default_target,
-                    escalate_admin_dm=False,
-                    updated_at=effective_now,
-                )
-            )
-            added = True
-        if added:
-            await self.session.commit()
-        return await self.get_global_routes()
 
 
 class NotificationInboxRepository:

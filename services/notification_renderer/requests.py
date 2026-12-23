@@ -378,11 +378,6 @@ def _render_request_submit(payload: RequestSubmitPayload) -> RenderedNotificatio
         buttons=buttons,
         image=payload.image if payload.image is not None else payload.poster_url,
         action_url=payload.action_url,
-        dedupe_hint=(
-            f"request_submit:{payload.request_id}"
-            if payload.request_id is not None
-            else None
-        ),
     )
 
 
@@ -445,7 +440,6 @@ def _render_request_dm_card(
         title=f"{summary_title}：{media_title}{year_part}",
         telegram_html=html_text,
         action_url=action_url or "miniapp.html?tab=requests#requests",
-        dedupe_hint=(f"{event.value}:{request_id}" if request_id is not None else None),
     )
 
 

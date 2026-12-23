@@ -28,7 +28,6 @@ from models.sonarr_webhook import (
     SonarrWebhookSeriesAddPayload,
     SonarrWebhookSeriesDeletePayload,
 )
-from services.notification_renderer.account import _EPISODE_TITLE_MAX_CHARS
 from services.notification_renderer.base import (
     RenderedNotification,
     _format_expandable_quote,
@@ -151,6 +150,10 @@ def _extract_custom_format_fields(
         cf.name.strip() for cf in cf_info.customFormats if cf.name and cf.name.strip()
     )
     return cf_info.customFormatScore, names
+
+
+# 带图消息的说明文字上限为 1024 字符，多集列表须限制单集标题长度
+_EPISODE_TITLE_MAX_CHARS = 40
 
 
 def _format_episodes_html(episodes: list[EpisodeDetail], *, max_items: int = 8) -> str:

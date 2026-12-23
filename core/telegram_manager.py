@@ -278,20 +278,6 @@ class TelethonClientWarper:
             logger.error("Failed to send message: {}", e)
             raise
 
-    async def delete_message(self, chat_id: str | int, message_id: int) -> None:
-        """删除指定聊天中的消息
-        Args:
-            chat_id (str | int): 目标聊天ID
-            message_id (int): 要删除的消息ID
-        """
-        if not self.client.is_connected():
-            await self.connect()
-        try:
-            await self.client.delete_messages(chat_id, message_id)
-        except errors.MessageDeleteForbiddenError as e:
-            logger.error("无法删除消息 {}：{}", message_id, e)
-            raise
-
     async def _resolve_existing_inline_markup(
         self, chat_id: str | int, message_id: int
     ) -> ReplyInlineMarkup | None:

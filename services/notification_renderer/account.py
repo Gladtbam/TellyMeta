@@ -17,9 +17,6 @@ from services.notification_renderer.base import (
     _truncate_text,
 )
 
-# 带图消息的说明文字上限为 1024 字符，多集列表须限制单集标题长度
-_EPISODE_TITLE_MAX_CHARS = 40
-
 
 @dataclass(frozen=True, slots=True)
 class PreExpiryReminderPayload:
@@ -404,7 +401,6 @@ def _render_pre_expiry_reminder(
         title=f"临近到期提醒：{payload.server_name} / {payload.media_name}",
         telegram_html=html_text,
         action_url=payload.action_url or "miniapp.html?tab=accounts#accounts",
-        dedupe_hint=f"pre_expiry:{payload.server_name}:{payload.media_name}",
     )
 
 
@@ -455,7 +451,6 @@ def _render_auto_renew_success(
         title=f"自动续期成功：{payload.server_name} / {payload.media_name}",
         telegram_html=html_text,
         action_url=payload.action_url or "miniapp.html?tab=accounts#accounts",
-        dedupe_hint=f"auto_renew_success:{payload.server_name}:{payload.media_name}",
     )
 
 
@@ -519,7 +514,6 @@ def _render_auto_renew_failed(payload: AutoRenewFailedPayload) -> RenderedNotifi
         title=f"自动续期失败：{payload.server_name} / {payload.media_name}",
         telegram_html=html_text,
         action_url=payload.action_url or "miniapp.html?tab=accounts#accounts",
-        dedupe_hint=f"auto_renew_failed:{payload.server_name}:{payload.media_name}",
     )
 
 
@@ -555,7 +549,6 @@ def _render_expiry_ban(payload: ExpiryBanPayload) -> RenderedNotification:
         title=f"账号已过期封禁：{payload.server_name} / {payload.media_name}",
         telegram_html=html_text,
         action_url=payload.action_url or "miniapp.html?tab=accounts#accounts",
-        dedupe_hint=f"expiry_ban:{payload.server_name}:{payload.media_name}",
     )
 
 
@@ -586,7 +579,6 @@ def _render_grace_delete_reminder(
         title=f"删号最后提醒：{payload.server_name} / {payload.media_name}",
         telegram_html=html_text,
         action_url=payload.action_url or "miniapp.html?tab=accounts#accounts",
-        dedupe_hint=f"grace_delete:{payload.server_name}:{payload.media_name}",
     )
 
 
@@ -617,7 +609,6 @@ def _render_account_deleted(payload: AccountDeletedPayload) -> RenderedNotificat
         title=f"媒体账号已删除：{payload.server_name} / {payload.media_name}",
         telegram_html=html_text,
         action_url=payload.action_url or "miniapp.html?tab=accounts#accounts",
-        dedupe_hint=f"account_deleted:{payload.server_name}:{payload.media_name}",
     )
 
 
@@ -651,7 +642,6 @@ def _render_watch_time_renewal_eligible(
         title=f"保活续期达标：{payload.server_name} / {payload.media_name}",
         telegram_html=html_text,
         action_url=payload.action_url or "miniapp.html?tab=accounts#accounts",
-        dedupe_hint=f"wt_eligible:{payload.server_name}:{payload.media_name}",
     )
 
 
@@ -714,7 +704,6 @@ def _render_billing_cycle_reset(
         title=f"账期已重置：{payload.server_name} / {payload.media_name}",
         telegram_html=html_text,
         action_url=payload.action_url or "miniapp.html?tab=accounts#accounts",
-        dedupe_hint=f"cycle_reset:{payload.server_name}:{payload.media_name}:{reset_str}",
     )
 
 
@@ -765,7 +754,6 @@ def _render_traffic_quota_alert_card(
         title=f"{summary_title}：{server_name} / {media_name}",
         telegram_html=html_text,
         action_url=action_url or "miniapp.html?tab=accounts#accounts",
-        dedupe_hint=f"{event.value}:{server_name}:{media_name}",
     )
 
 
@@ -940,9 +928,6 @@ def _render_traffic_unsuspended(
         title=f"超流停用已解除：{payload.server_name} / {payload.media_name}",
         telegram_html=html_text,
         action_url=payload.action_url or "miniapp.html?tab=accounts#accounts",
-        dedupe_hint=(
-            f"traffic_unsuspended:{payload.server_name}:{payload.media_name}:{payload.recovery_reason}"
-        ),
     )
 
 
@@ -1051,9 +1036,6 @@ def _render_admin_user_action(payload: AdminUserActionPayload) -> RenderedNotifi
         title=f"{header}{scope_suffix}",
         telegram_html=html_text,
         action_url=payload.action_url or "miniapp.html?tab=accounts#accounts",
-        dedupe_hint=(
-            f"admin_action:{payload.action_type}:{payload.target_user_id}:{payload.server_name or 'global'}"
-        ),
     )
 
 
@@ -1140,7 +1122,4 @@ def _render_self_action_receipt(
         title=f"{header}{title_scope}",
         telegram_html=html_text,
         action_url=payload.action_url or "miniapp.html?tab=accounts#accounts",
-        dedupe_hint=(
-            f"self_receipt:{payload.action_type}:{payload.server_name or 'global'}:{payload.media_name or ''}"
-        ),
     )

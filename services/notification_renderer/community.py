@@ -160,7 +160,6 @@ def _render_verification_reject_audit(
         title=f"入群验证清理审计：{display_name} ({action_label})",
         telegram_html=html_text,
         action_url=payload.action_url,
-        dedupe_hint=f"verify_reject:{payload.user_id}",
     )
 
 
@@ -198,5 +197,4 @@ def _render_member_left_cleanup_audit(
         title=f"退群清理审计：{display_name} ({status_label})",
         telegram_html=html_text,
         action_url=payload.action_url,
-        dedupe_hint=f"member_left:{payload.user_id}",
     )

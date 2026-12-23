@@ -139,25 +139,6 @@ def _format_watch_progress_percent(progress_percent: float) -> str:
     return f"{progress_percent:.1f}%"
 
 
-def format_watch_duration_cn(seconds: int) -> str:
-    """将有效播放时长秒数格式化为可读中文时长字符串
-
-    Args:
-        seconds: 时长秒数
-
-    Returns:
-        形如 ``10 小时``、``1 小时 30 分钟`` 或 ``45 秒`` 的中文描述
-    """
-    total = max(0, int(seconds))
-    hours, rem = divmod(total, 3600)
-    minutes, secs = divmod(rem, 60)
-    if hours > 0:
-        return f"{hours} 小时 {minutes} 分钟" if minutes > 0 else f"{hours} 小时"
-    if minutes > 0:
-        return f"{minutes} 分钟"
-    return f"{secs} 秒"
-
-
 def evaluate_watch_time_renewal(
     server: ServerInstance | None,
     media_user: MediaUser,

@@ -541,7 +541,6 @@ def _render_arr_manual_interaction(
         title=f"Arr 人工干预：{payload.server_name}",
         telegram_html=html_text,
         action_url=payload.action_url,
-        dedupe_hint=f"arr_manual:{payload.server_name}:{payload.download_title or payload.media_title}",
     )
 
 
@@ -592,7 +591,6 @@ def _render_arr_health_card(
         title=f"{header}：{payload.server_name} ({payload.check_type or payload.level})",
         telegram_html=html_text,
         action_url=payload.action_url,
-        dedupe_hint=f"arr_health:{payload.server_name}:{payload.check_type}",
     )
 
 
@@ -643,7 +641,6 @@ def _render_arr_test(payload: ArrTestPayload) -> RenderedNotification:
         title=f"Arr 测试：{payload.server_name}",
         telegram_html=html_text,
         action_url=payload.action_url,
-        dedupe_hint=f"arr_test:{payload.server_name}",
     )
 
 
@@ -690,7 +687,6 @@ def _render_media_auth_risk(payload: MediaAuthRiskPayload) -> RenderedNotificati
         title=f"认证风控告警：{payload.server_name}",
         telegram_html=html_text,
         action_url=payload.action_url,
-        dedupe_hint=f"media_auth_risk:{payload.server_name}:{payload.remote_ip or payload.username}",
     )
 
 
@@ -717,7 +713,6 @@ def _render_media_user_locked_out(
         title=f"账号锁定告警：{payload.server_name} / {payload.media_user_name}",
         telegram_html=html_text,
         action_url=payload.action_url,
-        dedupe_hint=f"media_lockout:{payload.server_name}:{payload.media_user_name}",
     )
 
 
@@ -746,7 +741,6 @@ def _render_media_task_failed(payload: MediaTaskFailedPayload) -> RenderedNotifi
         title=f"任务失败：{payload.server_name} / {payload.task_name}",
         telegram_html=html_text,
         action_url=payload.action_url,
-        dedupe_hint=f"media_task_failed:{payload.server_name}:{payload.task_name}",
     )
 
 
@@ -791,7 +785,6 @@ def _render_media_subtitle_failed(
         title=f"字幕下载失败：{payload.item_name}",
         telegram_html=html_text,
         action_url=payload.action_url,
-        dedupe_hint=f"media_sub_failed:{payload.server_name}:{payload.item_name}",
     )
 
 
@@ -816,7 +809,6 @@ def _render_media_system_test(payload: MediaSystemTestPayload) -> RenderedNotifi
         title=f"媒体服测试：{payload.server_name}",
         telegram_html=html_text,
         action_url=payload.action_url,
-        dedupe_hint=f"media_test:{payload.server_name}",
     )
 
 
@@ -835,7 +827,6 @@ def _render_mkv_process_failed(
         ],
         blocks=[_render_labeled_text_block("诊断信息", payload.error_message)],
         hashtag="#运维告警 #MKV",
-        dedupe_hint=f"mkv_failed:{payload.file_path}",
         action_url=payload.action_url,
     )
 
@@ -853,7 +844,6 @@ def _render_mkv_path_unmapped(payload: MkvPathUnmappedPayload) -> RenderedNotifi
         ],
         blocks=[_render_labeled_text_block("诊断说明", payload.diagnostic)],
         hashtag="#运维告警 #MKV",
-        dedupe_hint=f"mkv_unmapped:{payload.server_name}:{payload.remote_path}",
         action_url=payload.action_url,
     )
 
@@ -874,7 +864,6 @@ def _render_nfo_process_failed(
         ],
         blocks=[_render_labeled_text_block("异常详情", payload.error_message)],
         hashtag="#运维告警 #NFO",
-        dedupe_hint=f"nfo_failed:{payload.target_path}",
         action_url=payload.action_url,
     )
 
@@ -894,7 +883,6 @@ def _render_translator_error(payload: TranslatorErrorPayload) -> RenderedNotific
         ],
         blocks=[_render_labeled_text_block("异常信息", payload.error_message)],
         hashtag="#运维告警 #Translator",
-        dedupe_hint=f"translator_error:{payload.server_name}:{payload.stage}",
         action_url=payload.action_url,
     )
 
@@ -915,7 +903,6 @@ def _render_qb_share_limit_failed(
         ],
         blocks=[_render_labeled_text_block("错误详情", payload.error_message)],
         hashtag="#运维告警 #qBittorrent",
-        dedupe_hint=f"qb_share_limit:{payload.qb_server_name or payload.server_name}",
         action_url=payload.action_url,
     )
 
@@ -937,7 +924,6 @@ def _render_external_server_error(
         ],
         blocks=[_render_labeled_text_block("错误详情", payload.error_message)],
         hashtag="#运维告警 #服务异常",
-        dedupe_hint=f"ext_error:{payload.server_type}:{payload.server_name}",
         action_url=payload.action_url,
     )
 
@@ -958,7 +944,6 @@ def _render_external_server_recovered(
         ],
         blocks=[_render_labeled_text_block("恢复说明", payload.detail, limit=260)],
         hashtag="#运维恢复 #服务状态",
-        dedupe_hint=f"ext_recovered:{payload.server_type}:{payload.server_name}",
         action_url=payload.action_url,
     )
 
@@ -981,7 +966,6 @@ def _render_lifecycle_retry_alert(
         ],
         blocks=[_render_labeled_text_block("错误详情", payload.error_message)],
         hashtag="#运维告警 #生命周期",
-        dedupe_hint=f"lifecycle_retry:{payload.server_name}:{payload.user_id}:{payload.job_kind}",
         action_url=payload.action_url,
     )
 
@@ -1002,7 +986,6 @@ def _render_nsfw_revoke_retry_alert(
         ],
         blocks=[_render_labeled_text_block("异常详情", payload.error_message)],
         hashtag="#运维告警 #NSFW",
-        dedupe_hint=f"nsfw_retry:{payload.server_name}",
         action_url=payload.action_url,
     )
 
@@ -1017,7 +1000,6 @@ def _render_db_backup_failed(payload: DbBackupFailedPayload) -> RenderedNotifica
         fields=[("备份路径", _truncate_text(payload.backup_path, 180))],
         blocks=[_render_labeled_text_block("错误详情", payload.error_message)],
         hashtag="#运维告警 #数据库备份",
-        dedupe_hint="db_backup_failed",
         action_url=payload.action_url,
     )
 
@@ -1040,7 +1022,6 @@ def _render_cleanup_inactive_summary(
         ],
         blocks=[cleaned_block, failed_block],
         hashtag="#运维摘要 #成员清理",
-        dedupe_hint="cleanup_inactive_summary",
         action_url=payload.action_url,
     )
 
@@ -1066,7 +1047,6 @@ def _render_startup_calibration_summary(
         ],
         blocks=[detail_block],
         hashtag="#运维摘要 #启动校准",
-        dedupe_hint="startup_calibration_summary",
         action_url=payload.action_url,
     )
 
@@ -1088,7 +1068,6 @@ def _render_orphan_sessions_summary(
         ],
         blocks=[detail_block],
         hashtag="#运维摘要 #会话清理",
-        dedupe_hint="orphan_sessions_summary",
         action_url=payload.action_url,
     )
 
@@ -1113,7 +1092,6 @@ def _render_user_policy_sync_summary(
             _render_labeled_text_block("失败摘要", payload.error_summary, limit=300)
         ],
         hashtag="#运维摘要 #UserPolicy",
-        dedupe_hint=f"policy_sync:{payload.server_name}",
         action_url=payload.action_url,
     )
 
@@ -1139,7 +1117,6 @@ def _render_batch_traffic_release_summary(
         ],
         blocks=[accounts_block],
         hashtag="#运维摘要 #超流解除",
-        dedupe_hint=f"batch_traffic_release:{payload.server_name}:{payload.trigger_reason}",
         action_url=payload.action_url,
     )
 
@@ -1160,7 +1137,6 @@ def _render_telegram_delivery_degraded(
         ],
         blocks=[_render_labeled_text_block("最后错误", payload.error_message)],
         hashtag="#运维告警 #Telegram投递",
-        dedupe_hint=f"tg_degraded:{payload.target_label}",
         action_url=payload.action_url,
     )
 
@@ -1215,5 +1191,4 @@ def _render_system_test(payload: SystemTestPayload) -> RenderedNotification:
         title=f"系统通知通路测试：{payload.server_name}",
         telegram_html=html_text,
         action_url=payload.action_url,
-        dedupe_hint=f"system_test:{payload.server_name}:{payload.category}",
     )

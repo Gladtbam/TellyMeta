@@ -1,4 +1,3 @@
-import json
 from typing import override
 
 import httpx2
@@ -9,7 +8,6 @@ from clients.base_client import (
     RequestErrorHook,
     RequestRecoveredHook,
 )
-from models.qbittorrent import BuildInfo, Preference, TorrentProperties
 
 
 class QbittorrentClient(AuthenticatedClient):
@@ -88,108 +86,6 @@ class QbittorrentClient(AuthenticatedClient):
         """获取 qBittorrent 的版本信息"""
         response = await self.get("/api/v2/app/version", raw=True)
         return tuple(map(int, response.text.strip("vV").split(".")))
-
-    async def app_webapi_version(self):
-        """获取 qBittorrent Web API 的版本信息"""
-        response = await self.get("/api/v2/app/webapiVersion", raw=True)
-        return tuple(map(int, response.text.split(".")))
-
-    async def app_build_info(self) -> BuildInfo | None:
-        """获取 qBittorrent 的构建信息"""
-        return await self.get("/api/v2/app/buildInfo", response_model=BuildInfo)
-
-    async def app_shutdown(self) -> None:
-        """关闭 qBittorrent"""
-        await self.post("/api/v2/app/shutdown")
-
-    async def app_preferences(self) -> Preference | None:
-        """获取 qBittorrent 的首选项"""
-        return await self.get("/api/v2/app/preferences", response_model=Preference)
-
-    async def app_set_preferences(self, preferences: Preference) -> None:
-        """设置 qBittorrent 的首选项"""
-        payload = preferences.model_dump(exclude_unset=True, mode="json")
-        if not payload:
-            raise ValueError("无设置首选项设置")
-        data = {"json": json.dumps(payload)}
-        await self.post("/api/v2/app/setPreferences", data=data)
-
-    async def torrents_properties(self, torrent_hash: str) -> TorrentProperties | None:
-        """获取指定 torrent 的属性"""
-        return await self.get(
-            "/api/v2/torrents/properties",
-            params={"hash": torrent_hash},
-            response_model=TorrentProperties,
-        )
-
-    async def torrents_stop(self, torrent_hash: list[str] | str) -> None:
-        """停止指定的 torrent"""
-        if not torrent_hash:
-            raise ValueError("请提供 torrent 哈希值")
-
-        hashes = [torrent_hash] if isinstance(torrent_hash, str) else torrent_hash
-        if not all(isinstance(h, str) for h in hashes):
-            raise ValueError("torrent 哈希值必须是字符串")
-        params = {"hashes": "|".join(hashes)}
-        await self.post("/api/v2/torrents/stop", params=params)
-
-    async def torrents_start(self, torrent_hash: list[str] | str) -> None:
-        """恢复指定的 torrent"""
-        if not torrent_hash:
-            raise ValueError("请提供 torrent 哈希值")
-
-        hashes = [torrent_hash] if isinstance(torrent_hash, str) else torrent_hash
-        if not all(isinstance(h, str) for h in hashes):
-            raise ValueError("torrent 哈希值必须是字符串")
-        params = {"hashes": "|".join(hashes)}
-        await self.post("/api/v2/torrents/start", params=params)
-
-    async def torrents_delete(
-        self, torrent_hash: list[str] | str, delete_files: bool = False
-    ) -> None:
-        """删除指定的 torrent"""
-        if not torrent_hash:
-            raise ValueError("请提供 torrent 哈希值")
-
-        hashes = [torrent_hash] if isinstance(torrent_hash, str) else torrent_hash
-        if not all(isinstance(h, str) for h in hashes):
-            raise ValueError("torrent 哈希值必须是字符串")
-        params = {
-            "hashes": "|".join(hashes),
-            "deleteFiles": "true" if delete_files else "false",
-        }
-        await self.post("/api/v2/torrents/delete", params=params)
-
-    async def torrents_download_limit(
-        self, torrent_hash: list[str] | str
-    ) -> dict[str, int] | None:
-        """获取指定 torrent 的下载限速"""
-        if not torrent_hash:
-            raise ValueError("请提供 torrent 哈希值")
-
-        hashes = [torrent_hash] if isinstance(torrent_hash, str) else torrent_hash
-        if not all(isinstance(h, str) for h in hashes):
-            raise ValueError("torrent 哈希值必须是字符串")
-        params = {"hashes": "|".join(hashes)}
-        response = await self.get(
-            "/api/v2/torrents/downloadLimit", params=params, raw=True
-        )
-        return response.json() if response else None
-
-    async def torrents_set_download_limit(
-        self, torrent_hash: list[str] | str, limit: int
-    ) -> None:
-        """设置指定 torrent 的下载限速"""
-        if not torrent_hash:
-            raise ValueError("请提供 torrent 哈希值")
-
-        hashes = [torrent_hash] if isinstance(torrent_hash, str) else torrent_hash
-        if not all(isinstance(h, str) for h in hashes):
-            raise ValueError("torrent 哈希值必须是字符串")
-        if not isinstance(limit, int) or limit < 0:
-            raise ValueError("下载限制必须是非负整数")
-        params = {"hashes": "|".join(hashes), "limit": limit}
-        await self.post("/api/v2/torrents/setDownloadLimit", params=params)
 
     async def torrents_set_share_limits(
         self,

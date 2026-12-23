@@ -67,37 +67,6 @@ class TvdbClient(MetadataClient):
             return response.data
         return None
 
-    async def seasons_translations(
-        self, season_id: int, language: str = "zho"
-    ) -> TvdbPayload | None:
-        """获取指定季的翻译信息
-
-        Args:
-            season_id (int): 季ID
-            language (str): 语言代码，默认为 'zho'
-        Returns:
-            TvdbPayload: 包含翻译信息的响应数据
-        """
-        return await self.get(
-            f"/seasons/{season_id}/translations/{language}",
-            headers={"Accept": "application/json"},
-            response_model=TvdbPayload,
-        )
-
-    async def seasons_extended(self, season_id: int) -> TvdbPayload | None:
-        """获取指定季的扩展信息
-
-        Args:
-            season_id (int): 季ID
-        Returns:
-            TvdbPayload: 包含扩展信息的响应数据
-        """
-        return await self.get(
-            f"/seasons/{season_id}/extended",
-            headers={"Accept": "application/json"},
-            response_model=TvdbPayload,
-        )
-
     async def series_extended(
         self, series_id: int, meta: str = "translations"
     ) -> TvdbSeriesData | None:

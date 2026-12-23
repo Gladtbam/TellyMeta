@@ -466,14 +466,3 @@ class MediaRepository:
         await self.session.commit()
         await self.session.refresh(media_user)
         return media_user
-
-    async def ban(self, user: MediaUser | Sequence[MediaUser]) -> None:
-        """封禁 Media 用户
-        Args:
-            user (MediaUser | Sequence[MediaUser]): 需要封禁的Emby用户对象或用户列表
-        """
-        if isinstance(user, MediaUser):
-            user = [user]
-        for u in user:
-            u.is_banned = True
-        await self.session.commit()

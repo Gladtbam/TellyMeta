@@ -1,6 +1,5 @@
 import asyncio
 
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import Depends, Header, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,11 +20,6 @@ from services.notification_service import NotificationService
 def get_task_queue(request: Request) -> asyncio.Queue | None:
     """取共享的任务队列实例。"""
     return request.app.state.task_queue
-
-
-def get_mkv_worker(request: Request) -> asyncio.Task | None:
-    """获取 MKV 合并任务的工作线程。"""
-    return request.app.state.mkv_worker
 
 
 def get_ai_client(request: Request) -> AIClientWarper | None:
@@ -61,11 +55,6 @@ def get_sonarr_clients(request: Request) -> dict[int, SonarrClient]:
 def get_radarr_clients(request: Request) -> dict[int, RadarrClient]:
     """获取所有 Radarr 客户端实例。"""
     return request.app.state.radarr_clients
-
-
-def get_scheduler(request: Request) -> AsyncIOScheduler:
-    """获取任务调度器实例。"""
-    return request.app.state.scheduler
 
 
 def get_notification_service(request: Request) -> NotificationService:

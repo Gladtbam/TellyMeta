@@ -85,7 +85,6 @@ from services.notification_renderer.ops import (
 from services.notification_renderer.registry import (
     NotificationPayload,
     NotificationRenderer,
-    render_notification,
 )
 from services.notification_renderer.requests import (
     RequestApprovedPayload,
@@ -171,6 +170,5 @@ __all__ = [
     "extract_arr_poster_url",
     "extract_emby_media_spec",
     "extract_jellyfin_extra_media_spec",
-    "render_notification",
     "render_request_topic_card_status",
 ]

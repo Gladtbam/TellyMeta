@@ -26,20 +26,6 @@ class RadarrClient(ArrClient[RootFolderResource, QualityProfileResource]):
             movie.movieFile.path = self.to_local_path(movie.movieFile.path)
         return movie
 
-    async def lookup_by_tmdb(self, tmdb_id: int) -> MovieResource | None:
-        """根据 TMDB ID 查找 The Movie Database 获取的电影信息。
-        Args:
-            tmdb_id (int): TMDB 电影 ID。
-        Returns:
-            MovieResource | None: 返回电影信息，如果查询失败则返回 None。
-        """
-        url = "/api/v3/movie/lookup/tmdb"
-        params = {"tmdbId": tmdb_id}
-        movie = await self.get(url, params=params, response_model=MovieResource)
-        if movie:
-            movie.path = self.to_local_path(movie.path)
-        return movie
-
     async def lookup(self, term: str) -> AsyncGenerator[MovieResource]:
         """根据电影名称查找 Radarr 中的电影信息。
         Args:

@@ -112,16 +112,6 @@ class CacheService:
                 await session.rollback()
 
     @staticmethod
-    async def delete(key: str) -> None:
-        """删除缓存"""
-        async with async_session() as session:
-            try:
-                await session.execute(delete(ApiCache).where(ApiCache.key == key))
-                await session.commit()
-            except SQLAlchemyError as e:
-                logger.error("缓存删除期间发生数据库错误：{}", e)
-
-    @staticmethod
     async def cleanup_expired() -> None:
         """清理过期缓存"""
         async with async_session() as session:
