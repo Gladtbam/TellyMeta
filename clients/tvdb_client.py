@@ -1,8 +1,6 @@
 from typing import override
 
 import httpx2
-from loguru import logger
-from pydantic import ValidationError
 
 from clients.metadata_client import MetadataClient
 from models.tvdb import TvdbData, TvdbEpisodesData, TvdbPayload, TvdbSeriesData
@@ -20,18 +18,14 @@ class TvdbClient(MetadataClient):
     async def _login(self):
         payload = {"apikey": self.api_key}
         headers = {"accept": "application/json", "Content-Type": "application/json"}
-        if self._client is None:
-            logger.warning("Tvdb 客户端未初始化。请先调用 login()。")
+        self._token = None
         response = await self._client.post("login", json=payload, headers=headers)
         response.raise_for_status()
-        try:
-            response_model = TvdbPayload.model_validate(response.json())
-            if isinstance(response_model.data, TvdbData):
-                self._token = response_model.data.token
-                logger.info("成功登录 TVDB。")
-        except ValidationError:
-            self._token = None
-            logger.error("登录 TVDB 失败。检查您的 API 密钥。")
+        data = TvdbPayload.model_validate(response.json()).data
+        token = data.token if isinstance(data, TvdbData) else None
+        if not token:
+            raise ValueError("TVDB 登录响应未包含令牌，请检查 API 密钥")
+        self._token = token
 
     @override
     async def _apply_auth(self):

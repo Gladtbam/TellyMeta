@@ -1,9 +1,10 @@
 import asyncio
+import contextlib
 import re
 import shutil
 import zipfile
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import aiofiles.tempfile
 from httpx2 import HTTPError
@@ -256,7 +257,7 @@ class SubtitleService:
 
         new_sub_path = media_dir / f"{media_basename}{suffixes}"
 
-        return self._safe_move(sub_file_path, new_sub_path)
+        return self._safe_write(sub_file_path, new_sub_path)
 
     async def _handle_movie(
         self,
@@ -332,7 +333,7 @@ class SubtitleService:
 
         new_sub_path = media_dir / f"{media_basename}{suffixes}"
 
-        return self._safe_move(sub_file_path, new_sub_path)
+        return self._safe_write(sub_file_path, new_sub_path)
 
     def _is_allowed_extension(self, suffix_str: str) -> bool:
         """检查后缀是否在白名单中 (检查最后一个点后的部分)"""
@@ -341,17 +342,68 @@ class SubtitleService:
         ext = Path(suffix_str).suffix.lower()
         return ext in ALLOWED_EXTENSIONS
 
-    def _safe_move(self, src: Path, dst: Path) -> str | None:
-        """安全移动文件：检查存在性、防止覆盖、设置权限"""
+    def _safe_write(self, src: Path, dst: Path) -> str | None:
+        """将字幕写入媒体目录：检查存在性、防止覆盖、设置权限"""
         if dst.exists():
             return f"跳过: 目标位置已存在文件 {dst.name}"
 
         try:
-            shutil.move(str(src), str(dst))
-            dst.chmod(0o644)
-            return None
+            # 仅复制内容：部分网络文件系统不支持复制属性或 chmod，不应因此判定失败
+            shutil.copyfile(src, dst)
         except OSError as e:
-            return f"文件移动失败: {e}"
+            with contextlib.suppress(OSError):
+                dst.unlink(missing_ok=True)
+            return f"文件写入失败: {e}"
+        try:
+            dst.chmod(0o644)
+        except OSError as e:
+            logger.warning("设置字幕文件权限失败 {}: {}", dst, e)
+        return None
+
+    @staticmethod
+    def _extract_zip(zip_path: str, target_dir: str) -> str | None:
+        """校验并解压字幕压缩包，返回拒绝原因；成功时返回 ``None``。"""
+        try:
+            with zipfile.ZipFile(zip_path, "r") as zip_ref:
+                entries = zip_ref.infolist()
+                for zinfo in entries:
+                    entry_path = PurePosixPath(zinfo.filename.replace("\\", "/"))
+                    if entry_path.is_absolute() or ".." in entry_path.parts:
+                        return f"发现不安全的文件路径: {zinfo.filename}"
+                    if zinfo.flag_bits & 0x1:
+                        return "不支持加密的压缩包，请移除密码后重新上传。"
+                    if zinfo.file_size > MAX_SINGLE_FILE_SIZE:
+                        return f"文件 {zinfo.filename} 过大 (超过 {MAX_SINGLE_FILE_SIZE // 1024 // 1024}MB)"
+
+                if sum(zinfo.file_size for zinfo in entries) > MAX_TOTAL_EXTRACT_SIZE:
+                    return f"压缩包解压后总大小过大 (超过 {MAX_TOTAL_EXTRACT_SIZE // 1024 // 1024}MB)"
+
+                zip_ref.extractall(target_dir)
+        except zipfile.BadZipFile:
+            return "无效的 Zip 文件。"
+        except NotImplementedError:
+            return "压缩包使用了不支持的压缩算法，请以标准 Zip 格式重新打包。"
+        return None
+
+    @staticmethod
+    def _process_files(
+        source_dir: str, process_func: Callable[[Path], str | None]
+    ) -> tuple[int, list[str]]:
+        """逐个处理已解压的文件，返回 ``(成功数量, 失败或跳过原因)``。"""
+        files_processed = 0
+        errors: list[str] = []
+        for full_path in sorted(p for p in Path(source_dir).rglob("*") if p.is_file()):
+            if "__MACOSX" in full_path.parts or full_path.name.startswith("."):
+                continue
+            try:
+                error = process_func(full_path)
+            except (OSError, ValueError) as e:
+                error = f"处理文件 {full_path.name} 时出错: {e!s}"
+            if error:
+                errors.append(error)
+            else:
+                files_processed += 1
+        return files_processed, errors
 
     async def _extract_and_process(
         self,
@@ -361,52 +413,16 @@ class SubtitleService:
     ) -> Result:
         """通用解压和遍历逻辑"""
         async with aiofiles.tempfile.TemporaryDirectory() as temp_dir:
-            try:
-                with zipfile.ZipFile(zip_path, "r") as zip_ref:
-                    total_size = 0
-                    for zinfo in zip_ref.infolist():
-                        if zinfo.filename.startswith("/") or ".." in zinfo.filename:
-                            return Result(
-                                False, f"发现不安全的文件路径: {zinfo.filename}"
-                            )
-
-                        if zinfo.file_size > MAX_SINGLE_FILE_SIZE:
-                            return Result(
-                                False,
-                                f"文件 {zinfo.filename} 过大 (超过 {MAX_SINGLE_FILE_SIZE // 1024 // 1024}MB)",
-                            )
-
-                        total_size += zinfo.file_size
-
-                    if total_size > MAX_TOTAL_EXTRACT_SIZE:
-                        return Result(
-                            False,
-                            f"压缩包解压后总大小过大 (超过 {MAX_TOTAL_EXTRACT_SIZE // 1024 // 1024}MB)",
-                        )
-
-                    zip_ref.extractall(temp_dir)
-            except zipfile.BadZipFile:
-                return Result(False, "无效的 Zip 文件。")
-
-            files_processed = 0
-            errors = []
-
-            # 在线程池中遍历解压目录，避免阻塞事件循环
-            extracted_files = await asyncio.to_thread(
-                lambda: sorted(p for p in Path(temp_dir).rglob("*") if p.is_file())
+            # 解压与写入媒体库均为阻塞操作，放入线程池执行
+            reject_reason = await asyncio.to_thread(
+                self._extract_zip, zip_path, temp_dir
             )
-            for full_path in extracted_files:
-                if "__MACOSX" in full_path.parts or full_path.name.startswith("."):
-                    continue
+            if reject_reason:
+                return Result(False, reject_reason)
 
-                try:
-                    error = process_func(full_path)
-                    if error:
-                        errors.append(error)
-                    else:
-                        files_processed += 1
-                except (OSError, ValueError) as e:
-                    errors.append(f"处理文件 {full_path.name} 时出错: {e!s}")
+            files_processed, errors = await asyncio.to_thread(
+                self._process_files, temp_dir, process_func
+            )
 
             if files_processed == 0:
                 if not errors:

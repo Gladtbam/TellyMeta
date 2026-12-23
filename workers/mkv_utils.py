@@ -1,6 +1,8 @@
 import asyncio
+import contextlib
 import json
 import os
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -8,30 +10,55 @@ from typing import Any
 import aiofiles.os as aio_os
 from loguru import logger
 
+PROBE_TIMEOUT_SECONDS = 300.0
+MERGE_TIMEOUT_SECONDS = 4 * 3600.0
+_CHINESE_LANGUAGES = frozenset({"chi", "zho", "zh", "cmn", "yue"})
+_UNKNOWN_LANGUAGES = frozenset({"", "und"})
+
+
+async def _run_mkvmerge(*args: str, timeout_seconds: float) -> tuple[str, str | None]:
+    """执行 mkvmerge，返回 ``(标准输出, 错误信息)``。
+
+    退出码 1 表示已完成但有警告，视为成功；超时或任务取消时终止子进程，避免其在后台继续写入。
+    """
+    process = await asyncio.create_subprocess_exec(
+        "mkvmerge",
+        *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        async with asyncio.timeout(timeout_seconds):
+            raw_out, raw_err = await process.communicate()
+    except TimeoutError:
+        return "", f"mkvmerge 执行超过 {timeout_seconds:.0f} 秒，已终止"
+    finally:
+        if process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+
+    stdout = raw_out.decode(errors="replace")
+    if process.returncode not in (0, 1):
+        detail = raw_err.decode(errors="replace").strip() or stdout.strip()
+        return stdout, f"mkvmerge 执行失败 (code={process.returncode}): {detail}"
+    if process.returncode == 1:
+        logger.warning("mkvmerge 完成但有警告: {}", stdout.strip()[-500:])
+    return stdout, None
+
 
 async def _probe_mkv_json(
     file_path: Path,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """调用 mkvmerge -J 探测 MKV 元数据，返回 (JSON 数据, 错误信息)"""
-    process = await asyncio.create_subprocess_exec(
-        "mkvmerge",
-        "-J",
-        str(file_path),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+    stdout, err = await _run_mkvmerge(
+        "-J", str(file_path), timeout_seconds=PROBE_TIMEOUT_SECONDS
     )
-    stdout, stderr = await process.communicate()
-    if process.returncode != 0:
-        err = (
-            stderr.decode(errors="replace").strip()
-            or stdout.decode(errors="replace").strip()
-        )
-        return None, f"mkvmerge -J 执行失败 (code={process.returncode}): {err}"
+    if err is not None:
+        return None, err
 
     try:
-        loop = asyncio.get_running_loop()
-        mkvinfo_json = await loop.run_in_executor(None, json.loads, stdout.decode())
-        return mkvinfo_json, None
+        return json.loads(stdout), None
     except json.JSONDecodeError as e:
         return None, f"无法解析 mkvmerge JSON 输出: {e}"
 
@@ -145,6 +172,35 @@ def _cleanup_temp_file(temp_path: Path) -> None:
         logger.warning("清理 MKV 临时文件失败 {}: {}", temp_path, e)
 
 
+def _should_keep_subtitle(track: dict[str, Any]) -> bool:
+    """判断字幕轨道是否保留：中文轨道，以及未标注语言、无法确认不是中文的轨道。"""
+    ietf = str(track.get("language_ietf") or "").lower()
+    language = str(track.get("language") or "").lower()
+    if ietf.partition("-")[0] in _CHINESE_LANGUAGES or language in _CHINESE_LANGUAGES:
+        return True
+    return language in _UNKNOWN_LANGUAGES and ietf in _UNKNOWN_LANGUAGES
+
+
+def _file_identity(path: Path) -> tuple[int, int, int]:
+    """返回用于判断文件是否被替换或改写的标识 ``(inode, 大小, 修改时间)``。"""
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def _replace_if_unchanged(
+    output_path: Path, target_path: Path, identity: tuple[int, int, int]
+) -> bool:
+    """原文件自处理开始后未变化时，以输出文件原子替换并沿用其权限；已变化则不替换。"""
+    try:
+        if _file_identity(target_path) != identity:
+            return False
+    except FileNotFoundError:
+        return False
+    shutil.copymode(target_path, output_path)
+    output_path.replace(target_path)
+    return True
+
+
 async def mkv_merge(
     episode_path: Path,
     *,
@@ -159,106 +215,81 @@ async def mkv_merge(
     Returns:
         tuple[bool, str | None]: (是否成功或无需处理, 失败时的可诊断错误信息)
     """
+    try:
+        err = await _clean_subtitles(
+            episode_path, stability_wait=stability_wait, timeout_seconds=timeout
+        )
+    except OSError as e:
+        err = f"处理失败: {e}"
+    if err is None:
+        return True, None
+    logger.error("{}: {}（原文件保持完整）", episode_path, err)
+    return False, err
+
+
+async def _clean_subtitles(
+    episode_path: Path, *, stability_wait: float, timeout_seconds: float
+) -> str | None:
+    """清理冗余字幕，返回失败原因；成功或无需处理时返回 ``None``。"""
     if not await aio_os.path.exists(episode_path):
-        err = f"目标文件不存在（请检查路径映射）: {episode_path}"
-        logger.error(err)
-        return False, err
+        return f"目标文件不存在（请检查路径映射）: {episode_path}"
 
     # 权限预检：目录写/执行权限或文件读写权限不足时，绝不尝试破坏性处理或替换
-    parent_dir = episode_path.parent
-    if not os.access(parent_dir, os.W_OK | os.X_OK) or not os.access(
+    if not os.access(episode_path.parent, os.W_OK | os.X_OK) or not os.access(
         episode_path, os.R_OK | os.W_OK
     ):
-        err = f"目录或文件权限不足，已拒绝处理并保持原文件完整: {episode_path}"
-        logger.error(err)
-        return False, err
+        return f"目录或文件权限不足，已拒绝处理: {episode_path}"
 
     mkv_info = await get_mkv_info(
-        episode_path, stability_wait=stability_wait, timeout=timeout
+        episode_path, stability_wait=stability_wait, timeout=timeout_seconds
     )
     if mkv_info is None:
-        err = f"无法获取 MKV 轨道信息（文件未就绪或损坏），已保持原文件完整: {episode_path}"
-        logger.error(err)
-        return False, err
+        return f"无法获取 MKV 轨道信息（文件未就绪或损坏）: {episode_path}"
+    identity = await asyncio.to_thread(_file_identity, episode_path)
 
-    subtitle_tracks = [
-        track for track in mkv_info["tracks"] if track.get("type") == "subtitles"
-    ]
-    if not subtitle_tracks or all(
-        track.get("language") in ["chi", "zh"]
-        or track.get("language_ietf") in ["zh-Hans", "zh-Hant"]
-        for track in subtitle_tracks
-    ):
-        logger.info("{} 中未找到字幕或只有中文字幕，正在跳过合并", episode_path)
-        return True, None
+    tracks = mkv_info["tracks"]
+    subtitle_tracks = [t for t in tracks if t.get("type") == "subtitles"]
+    kept_tracks = [t for t in subtitle_tracks if _should_keep_subtitle(t)]
+    if len(kept_tracks) == len(subtitle_tracks):
+        logger.info("{} 中没有需要清理的字幕，正在跳过合并", episode_path)
+        return None
+
+    if kept_tracks:
+        # 保留中文与未标注语言的字幕、全部非字幕轨道和附件
+        track_ids = ",".join(str(track["id"]) for track in kept_tracks)
+        options = ["--subtitle-tracks", track_ids]
+    else:
+        options = ["--no-subtitles", "--no-attachments"]
 
     # 在同目录生成独立临时输出文件，确保校验通过后可同一文件系统原子替换
     output_path = episode_path.with_name(
         f".{episode_path.stem}.merging.{os.getpid()}.{int(time.time())}.mkv"
     )
-    cmd = ["mkvmerge", "-o", str(output_path)]
-
-    chinese_subtitle_tracks = [
-        track
-        for track in subtitle_tracks
-        if track.get("language") in ["chi", "zh"]
-        or track.get("language_ietf") in ["zh-Hans", "zh-Hant"]
-    ]
-
-    if not chinese_subtitle_tracks:
-        # 没有中文字幕轨道，仅保留非字幕轨道，并删除所有附件
-        cmd.extend(["--no-subtitles", "--no-attachments", str(episode_path)])
-    else:
-        # 有中文字幕轨道和其它字幕轨道，保留中文字幕轨道、非字幕轨道和附件
-        track_ids = ",".join(str(track["id"]) for track in chinese_subtitle_tracks)
-        cmd.extend(["--subtitle-tracks", track_ids, str(episode_path)])
-
     try:
-        process = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        _, err = await _run_mkvmerge(
+            "-o",
+            str(output_path),
+            *options,
+            str(episode_path),
+            timeout_seconds=MERGE_TIMEOUT_SECONDS,
         )
-        stdout, stderr = await process.communicate()
-    except OSError as e:
-        _cleanup_temp_file(output_path)
-        err = f"启动 mkvmerge 失败（原文件保持完整）: {e}"
-        logger.error("{}: {}", episode_path, err)
-        return False, err
+        if err is not None:
+            return err
 
-    if process.returncode != 0:
-        _cleanup_temp_file(output_path)
-        detail = (
-            stderr.decode(errors="replace").strip()
-            or stdout.decode(errors="replace").strip()
+        verified, verify_err = await _verify_merged_output(
+            output_path, len(tracks) - len(subtitle_tracks)
         )
-        err = f"mkvmerge 生成输出文件失败 (code={process.returncode})，原文件保持完整: {detail}"
-        logger.error("{}: {}", episode_path, err)
-        return False, err
+        if not verified:
+            return f"独立输出文件校验失败: {verify_err}"
 
-    expected_non_sub_count = sum(
-        1 for track in mkv_info["tracks"] if track.get("type") != "subtitles"
-    )
-    verified, verify_err = await _verify_merged_output(
-        output_path, expected_non_sub_count
-    )
-    if not verified:
+        if await asyncio.to_thread(
+            _replace_if_unchanged, output_path, episode_path, identity
+        ):
+            logger.info("已成功生成、验证并安全替换 MKV 文件: {}", episode_path)
+        else:
+            # 通常是 Arr 升级了文件，新文件会由其自身的 Webhook 触发处理
+            logger.warning("处理期间原文件已被更新或移除，放弃替换: {}", episode_path)
+        return None
+    finally:
+        # 替换成功后临时文件已不存在；失败、超时或取消时在此清理
         _cleanup_temp_file(output_path)
-        err = f"独立输出文件校验失败，原文件保持完整: {verify_err}"
-        logger.error("{}: {}", episode_path, err)
-        return False, err
-
-    try:
-        await aio_os.replace(output_path, episode_path)
-        logger.info("已成功生成、验证并安全替换 MKV 文件: {}", episode_path)
-        return True, None
-    except PermissionError as e:
-        _cleanup_temp_file(output_path)
-        err = f"权限不足，无法安全替换原文件（原文件保持完整）: {e}"
-        logger.error("{}: {}", episode_path, err)
-        return False, err
-    except OSError as e:
-        _cleanup_temp_file(output_path)
-        err = f"安全替换原文件失败（原文件保持完整）: {e}"
-        logger.error("{}: {}", episode_path, err)
-        return False, err

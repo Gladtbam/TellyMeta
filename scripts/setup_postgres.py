@@ -111,11 +111,12 @@ async def create_postgresql_user_and_database(
             if not user_exists:
                 if target_password:
                     pwd_lit = _quote_pg_literal(target_password)
-                    await conn.execute(
-                        text(f"CREATE USER {user_ident} WITH PASSWORD {pwd_lit}")
+                    # 密码可能含冒号，不能经 text() 解析，否则会被当作绑定参数
+                    await conn.exec_driver_sql(
+                        f"CREATE USER {user_ident} WITH PASSWORD {pwd_lit}"
                     )
                 else:
-                    await conn.execute(text(f"CREATE USER {user_ident}"))
+                    await conn.exec_driver_sql(f"CREATE USER {user_ident}")
 
             db_exists = await conn.scalar(
                 text("SELECT 1 FROM pg_database WHERE datname = :db"),
@@ -123,8 +124,8 @@ async def create_postgresql_user_and_database(
             )
             if not db_exists:
                 db_ident = _quote_pg_identifier(target_database)
-                await conn.execute(
-                    text(f"CREATE DATABASE {db_ident} OWNER {user_ident}")
+                await conn.exec_driver_sql(
+                    f"CREATE DATABASE {db_ident} OWNER {user_ident}"
                 )
                 return (
                     True,

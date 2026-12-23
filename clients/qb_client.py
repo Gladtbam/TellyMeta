@@ -60,13 +60,18 @@ class QbittorrentClient(AuthenticatedClient):
         try:
             response = await self._client.post("/api/v2/auth/login", data=data)
             response.raise_for_status()
+            # 凭据错误时 qBittorrent 仍返回 200，仅以正文 "Fails." 表示失败
+            if response.text.strip() == "Fails.":
+                error = "qBittorrent 用户名或密码错误"
+                await self._notify_request_error(
+                    operation=operation, status_code=401, error_message=error
+                )
+                raise httpx2.HTTPStatusError(
+                    error, request=response.request, response=response
+                )
             await self._notify_request_recovered(operation=operation)
             return response.text  # 登录成功时返回会话 Cookie 文本
-        except (
-            httpx2.TimeoutException,
-            httpx2.HTTPStatusError,
-            httpx2.RequestError,
-        ) as e:
+        except (httpx2.HTTPStatusError, httpx2.RequestError) as e:
             await self._notify_http_exception(operation, e)
             raise
 

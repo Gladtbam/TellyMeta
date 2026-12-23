@@ -19,6 +19,8 @@ from services.notification_renderer import TranslatorErrorPayload
 from services.notification_service import NotificationService, resolve_active_app
 
 TRANSLATE_JOB_PREFIX = "translate_media_item_"
+_AI_SUFFIX = "（AI翻译）"
+_CHINESE_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
 def remove_server_translate_jobs(
@@ -161,6 +163,7 @@ async def translate_media_item(server_id: int, item_id: str) -> None:
         return
     server_name = str(getattr(media_client, "server_name", "") or f"Server-{server_id}")
     is_translated = False
+    needs_retry = False
 
     try:
         item_info: BaseItem | None = await media_client.get_item_info(item_id)
@@ -242,58 +245,43 @@ async def translate_media_item(server_id: int, item_id: str) -> None:
         if (
             not text
             or not isinstance(text, str)
-            or (re.search(r"[\u4e00-\u9fff]", text) and "（AI翻译）" not in text)
+            or (_CHINESE_CHAR_RE.search(text) and _AI_SUFFIX not in text)
         ):
             updates[field] = text
             continue
 
-        is_translated = True
-        translated_text = None
+        # TMDB 的中文文本为正式译文，直接采用；仅 AI 译文带后缀，供后续重试时识别并替换
+        tmdb_text = tmdb_name if field == "Name" else tmdb_overview
+        if tmdb_text and _CHINESE_CHAR_RE.search(tmdb_text):
+            updates[field] = tmdb_text
+            is_translated = True
+            continue
 
-        # 优先使用 TMDB 数据
-        if field == "Name" and tmdb_name:
-            translated_text = tmdb_name
-        elif field == "Overview" and tmdb_overview:
-            translated_text = tmdb_overview
-
-        # 如果 TMDB 没有数据，使用 AI 翻译
-        source_text = text[:-6] if text.endswith("（AI翻译）") else text
-
-        if not translated_text:
-            try:
-                translated_text = await ai_client.translate(field, source_text)
-            except Exception as exc:  # pylint: disable=broad-exception-caught
-                logger.error("调用 AI 翻译异常: item_id={}, err={}", item_id, exc)
-                await _emit_translator_error(
-                    app,
-                    server_id=server_id,
-                    server_name=server_name,
-                    item_id=item_id,
-                    item_name=item_display_name,
-                    stage="translate",
-                    error_message=str(exc) or type(exc).__name__,
-                )
-                return
-
-            ai_last_err = getattr(ai_client, "last_error", None)
-            if ai_last_err is not None:
-                await _emit_translator_error(
-                    app,
-                    server_id=server_id,
-                    server_name=server_name,
-                    item_id=item_id,
-                    item_name=item_display_name,
-                    stage="translate",
-                    error_message=str(ai_last_err) or type(ai_last_err).__name__,
-                )
-                return
+        # 没有正式译文时稍后重试，以便在 TMDB 补全后替换 AI 译文
+        needs_retry = True
+        source_text = text.removesuffix(_AI_SUFFIX)
+        try:
+            translated_text = await ai_client.translate(field, source_text)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.error("调用 AI 翻译异常: item_id={}, err={}", item_id, exc)
+            await _emit_translator_error(
+                app,
+                server_id=server_id,
+                server_name=server_name,
+                item_id=item_id,
+                item_name=item_display_name,
+                stage="translate",
+                error_message=str(exc) or type(exc).__name__,
+            )
+            return
 
         if translated_text:
-            updates[field] = f"{translated_text}（AI翻译）"
+            updates[field] = f"{translated_text}{_AI_SUFFIX}"
+            is_translated = True
         else:
-            updates[field] = source_text
+            updates[field] = text
             logger.warning(
-                "项目 {} 中的字段 {} 翻译失败：{}", field, item_id, source_text
+                "项目 {} 中的字段 {} 翻译失败：{}", item_id, field, source_text
             )
 
     if item.Genres:
@@ -306,8 +294,6 @@ async def translate_media_item(server_id: int, item_id: str) -> None:
         logger.info("[{}]正在翻译项目 {}：{}", server_id, item_id, item.Name)
         try:
             await media_client.post_item_info(item_id, item)
-            await add_translate_media_item(server_id, item_id, days=8)
-            logger.info("[{}]计划在 8 天后重试项目 {}", server_id, item_id)
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.error(
                 "回写翻译后元数据失败: server={}, item_id={}, err={}",
@@ -324,7 +310,12 @@ async def translate_media_item(server_id: int, item_id: str) -> None:
                 stage="post_item_info",
                 error_message=str(exc) or type(exc).__name__,
             )
-    else:
+            return
+
+    if needs_retry:
+        await add_translate_media_item(server_id, item_id, days=8)
+        logger.info("[{}]计划在 8 天后重试项目 {}", server_id, item_id)
+    elif not is_translated:
         logger.info("[{}]无需翻译ID: {}", server_id, item_id)
 
 
@@ -349,6 +340,7 @@ async def add_translate_media_item(server_id: int, item_id: str, days: int) -> N
         run_date=utc_now() + timedelta(days=days),
         id=f"{TRANSLATE_JOB_PREFIX}{server_id}_{item_id}",
         replace_existing=True,
+        misfire_grace_time=None,
         args=[server_id, item_id],
     )
     logger.info("已为项目 {} 添加翻译任务", item_id)

@@ -113,7 +113,7 @@ class TmdbMovie(BaseModel):
     original_title: str
     overview: str
     popularity: float | None = None
-    poster_path: str
+    poster_path: str | None = None
     release_date: str
     runtime: int | None = None
     status: str

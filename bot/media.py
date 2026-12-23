@@ -60,9 +60,7 @@ async def request_approve_by_id_handler(
 
     post_req = await request_service.request_repo.get_by_id(request_id)
     if was_pending_with_topic and post_req and post_req.status != "pending":
-        # RequestService 已同步更新原审核卡片并移除按钮，此处仅在失败时保留弹窗提示
-        if not result.success:
-            await event.answer(result.message, alert=True)
+        # RequestService 已同步更新原审核卡片（含失败原因）并移除按钮
         return
 
     msg = await event.get_message()
@@ -72,15 +70,16 @@ async def request_approve_by_id_handler(
             t"\n\n✅ **已批准**: {result.message:raw}"
         )
         await event.edit(new_text, buttons=None)
+    elif post_req and post_req.status != "pending":
+        # 请求已不再处于 pending（例如失败释分、已撤销或已超时），移除操作按钮避免误点
+        await event.edit(
+            original_text
+            + TelegramMessage.render_markdown(t"\n\n⚠️ **{result.message:raw}**"),
+            buttons=None,
+        )
     else:
-        await event.answer(result.message, alert=True)
-        # 若请求已不再处于 pending（例如失败释分、已撤销或已超时），移除操作按钮避免误点
-        if post_req and post_req.status != "pending":
-            await event.edit(
-                original_text
-                + TelegramMessage.render_markdown(t"\n\n⚠️ **{result.message:raw}**"),
-                buttons=None,
-            )
+        # 回调只能应答一次，进度提示已占用，失败原因改为回复消息
+        await event.reply(result.message)
 
 
 @TelethonClientWarper.handler(
@@ -114,7 +113,7 @@ async def request_approve_handler(
         )
         await event.edit(new_text, buttons=None)
     else:
-        await event.answer(result.message, alert=True)
+        await event.reply(result.message)
 
 
 @TelethonClientWarper.handler(events.CallbackQuery(pattern=b"^req_deny_(\\d+)$"))
@@ -227,7 +226,7 @@ async def run_subtitle_upload_flow(
                         )
                         continue
 
-                    if not response_msg.file.name.lower().endswith(".zip"):
+                    if not (response_msg.file.name or "").lower().endswith(".zip"):
                         await intro_msg.edit(
                             "❌ 格式错误！仅支持 `.zip` 格式的压缩包，请重新发送。"
                         )

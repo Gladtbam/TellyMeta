@@ -3,6 +3,7 @@ import contextlib
 import os
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Awaitable
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,7 @@ from models.sonarr_webhook import (
     SonarrWebhookSeriesAddPayload,
 )
 from models.tmdb import TmdbEpisode
-from models.tvdb import TvdbData, TvdbEpisodesData
+from models.tvdb import TvdbData, TvdbEpisodesData, TvdbPayload
 from services.notification_renderer import NfoProcessFailedPayload
 from services.notification_service import NotificationService, resolve_active_app
 
@@ -35,11 +36,13 @@ async def _emit_nfo_failure(
     *,
     target_path: str,
     nfo_kind: str,
-    error_message: str,
+    error: Exception | str,
     server_name: str = "",
     server_id: int | None = None,
 ) -> None:
-    """当主应用已初始化时通过统一通知管线发射 NFO 生成异常告警（隔离测试安全跳过）。"""
+    """记录 NFO 生成异常，并在主应用已初始化时通过统一通知管线发射告警。"""
+    error_message = str(error) or type(error).__name__
+    logger.error("处理 {} NFO 失败: {} - {}", nfo_kind, target_path, error_message)
     app = resolve_active_app()
     if app is None:
         return
@@ -74,10 +77,10 @@ VIDEO_EXTENSIONS = {
 
 @contextlib.asynccontextmanager
 async def _temporary_ignore_file(path: Path):
-    """创建临时 .ignore 文件上下文管理器"""
+    """创建临时 .ignore 文件上下文管理器；目录不存在时不做任何事"""
     ignore_file = path / ".ignore"
     created = False
-    if not await aio_os.path.exists(ignore_file):
+    if await aio_os.path.isdir(path) and not await aio_os.path.exists(ignore_file):
         try:
             async with aiofiles.open(ignore_file, "w", encoding="utf-8") as f:
                 await f.write("# Ignore file created by TellyMeta.\n")
@@ -218,33 +221,40 @@ async def _generate_and_save_nfo(
     context: dict[str, Any],
     file_path: Path,
     *,
+    has_metadata: bool = True,
     server_name: str = "",
     server_id: int | None = None,
 ) -> bool:
-    """通用 NFO 生成与安全保存逻辑：先校验目标路径为 .nfo，再通过同目录临时文件原子写入"""
+    """通用 NFO 生成与安全保存逻辑：先校验目标路径为 .nfo，再通过同目录临时文件原子写入
+
+    ``has_metadata`` 为 ``False`` 表示元数据源没有返回内容：此时仅在文件不存在时写入只含
+    外部 ID 的 NFO，不会覆盖已有的完整 NFO。
+    """
     kind = (
         template_name.removesuffix(".j2").removesuffix(".nfo").strip().lower() or "nfo"
     )
     try:
         _validate_nfo_target_path(file_path)
     except ValueError as e:
-        logger.error("拒绝写入 NFO，已保护原媒体文件不被损坏: {}", e)
         await _emit_nfo_failure(
             target_path=str(file_path),
             nfo_kind=kind,
-            error_message=str(e),
+            error=e,
             server_name=server_name,
             server_id=server_id,
         )
         return False
 
+    if not has_metadata and await aio_os.path.exists(file_path):
+        logger.warning("未获取到元数据，保留现有 NFO: {}", file_path)
+        return False
+
     nfo_content = _render_nfo_xml(template_name, context)
     if not nfo_content:
-        logger.error("{} 模板渲染返回空，跳过文件创建", template_name)
         await _emit_nfo_failure(
             target_path=str(file_path),
             nfo_kind=kind,
-            error_message=f"未知或空的 NFO 模板类型: {template_name}",
+            error=f"未知或空的 NFO 模板类型: {template_name}",
             server_name=server_name,
             server_id=server_id,
         )
@@ -261,15 +271,26 @@ async def _generate_and_save_nfo(
         with contextlib.suppress(OSError):
             if tmp_path.exists():
                 tmp_path.unlink()
-        logger.error("写入 NFO 文件失败 (IO错误): {} - {}", file_path, e)
         await _emit_nfo_failure(
             target_path=str(file_path),
             nfo_kind=kind,
-            error_message=str(e) or type(e).__name__,
+            error=e,
             server_name=server_name,
             server_id=server_id,
         )
         return False
+
+
+async def _tvdb_translation(
+    request: Awaitable[TvdbPayload | None],
+) -> TvdbData | None:
+    """读取 TVDB 中文翻译；TVDB 只是补充来源，失败时降级为仅使用 TMDB。"""
+    try:
+        payload = await request
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.warning("获取 TVDB 翻译失败，仅使用 TMDB 元数据: {}", exc)
+        return None
+    return payload.data if payload and isinstance(payload.data, TvdbData) else None
 
 
 async def _get_episode_context(
@@ -289,9 +310,7 @@ async def _get_episode_context(
     tvdb_ext_data: TvdbEpisodesData | None = None
 
     if tvdb and tvdb_id is not None:
-        trans_payload = await tvdb.episodes_translations(tvdb_id)
-        if trans_payload and isinstance(trans_payload.data, TvdbData):
-            tvdb_data = trans_payload.data
+        tvdb_data = await _tvdb_translation(tvdb.episodes_translations(tvdb_id))
         if not tvdb_data:
             with contextlib.suppress(Exception):
                 tvdb_ext_data = await tvdb.episodes_extended(tvdb_id)
@@ -360,6 +379,10 @@ async def create_series_nfo_from_resource(
     """从剧集资源对象创建 NFO"""
     if not series.path:
         return
+    if not await aio_os.path.isdir(series.path):
+        # Sonarr 默认在首次导入时才创建剧集目录
+        logger.info("剧集目录尚不存在，跳过 NFO: {}", series.path)
+        return
 
     nfo_path = Path(series.path) / "tvshow.nfo"
     if await aio_os.path.exists(nfo_path) and not is_override:
@@ -367,8 +390,8 @@ async def create_series_nfo_from_resource(
         return
 
     try:
-        tvdb_payload = (
-            await tvdb.series_translations(series.tvdbId)
+        tvdb_data = (
+            await _tvdb_translation(tvdb.series_translations(series.tvdbId))
             if tvdb and series.tvdbId is not None
             else None
         )
@@ -378,22 +401,23 @@ async def create_series_nfo_from_resource(
             else None
         )
     except Exception as e:  # pylint: disable=broad-exception-caught
-        logger.error("获取剧集 NFO 元数据失败: {} - {}", nfo_path, e)
         await _emit_nfo_failure(
             target_path=str(nfo_path),
             nfo_kind="tvshow",
-            error_message=str(e) or type(e).__name__,
+            error=e,
             server_name=server_name,
             server_id=server_id,
         )
         return
 
     context = {
-        "title": getattr(tvdb_payload, "name", None)
-        or (tmdb_payload.name if tmdb_payload else series.title),
+        "title": (tvdb_data.name if tvdb_data else None)
+        or (tmdb_payload.name if tmdb_payload else None)
+        or series.title,
         "original_title": getattr(tmdb_payload, "original_name", None),
-        "plot": getattr(tvdb_payload, "overview", None)
-        or (tmdb_payload.overview if tmdb_payload else series.overview),
+        "plot": (tvdb_data.overview if tvdb_data else None)
+        or (tmdb_payload.overview if tmdb_payload else None)
+        or series.overview,
         "genres": (
             list(tmdb_payload.genres)
             if tmdb_payload and tmdb_payload.genres
@@ -406,7 +430,12 @@ async def create_series_nfo_from_resource(
     }
 
     await _generate_and_save_nfo(
-        "tvshow", context, nfo_path, server_name=server_name, server_id=server_id
+        "tvshow",
+        context,
+        nfo_path,
+        has_metadata=bool(tvdb_data or tmdb_payload),
+        server_name=server_name,
+        server_id=server_id,
     )
 
 
@@ -432,17 +461,72 @@ async def create_episode_nfo_from_resource(
     try:
         context = await _get_episode_context(tmdb, tvdb, series.tmdbId or 0, episode)
     except Exception as e:  # pylint: disable=broad-exception-caught
-        logger.error("获取单集 NFO 元数据失败: {} - {}", nfo_path, e)
         await _emit_nfo_failure(
             target_path=str(nfo_path),
             nfo_kind="episode",
-            error_message=str(e) or type(e).__name__,
+            error=e,
             server_name=server_name,
             server_id=server_id,
         )
         return
     await _generate_and_save_nfo(
-        "episode", context, nfo_path, server_name=server_name, server_id=server_id
+        "episode",
+        context,
+        nfo_path,
+        has_metadata=bool(context["title"] or context["plot"]),
+        server_name=server_name,
+        server_id=server_id,
+    )
+
+
+async def _rebuild_series_nfo(
+    series: SeriesResource,
+    sonarr_client: SonarrClient,
+    tmdb_client: TmdbClient,
+    tvdb_client: TvdbClient | None,
+    server_id: int | None,
+) -> bool:
+    """重建单部剧集及其全部已有单集文件的 NFO；已有文件但目录不可访问时返回 ``False``。"""
+    assert series.id is not None
+    await create_series_nfo_from_resource(
+        series,
+        tmdb_client,
+        tvdb_client,
+        server_name=sonarr_client.server_name,
+        server_id=server_id,
+    )
+    episodes = [
+        ep
+        for ep in await sonarr_client.get_episode_by_series_id(series.id) or []
+        if ep.hasFile and ep.episodeFile
+    ]
+    if episodes and series.path and not await aio_os.path.isdir(series.path):
+        return False
+    for ep in episodes:
+        await create_episode_nfo_from_resource(
+            series,
+            ep,
+            tmdb_client,
+            tvdb_client,
+            server_name=sonarr_client.server_name,
+            server_id=server_id,
+        )
+        await asyncio.sleep(0.2)
+    return True
+
+
+async def _report_unreachable_folders(
+    unreachable: list[str], *, nfo_kind: str, server_name: str, server_id: int | None
+) -> None:
+    """将重建期间已有文件但目录不可访问的媒体汇总为一条告警（通常为路径映射或挂载问题）。"""
+    if not unreachable:
+        return
+    await _emit_nfo_failure(
+        target_path=unreachable[0],
+        nfo_kind=nfo_kind,
+        error=f"{len(unreachable)} 个已有文件的媒体目录不可访问，请检查路径映射或挂载",
+        server_name=server_name,
+        server_id=server_id,
     )
 
 
@@ -469,43 +553,42 @@ async def rebuild_sonarr_metadata_task(
         total = len(all_series)
         logger.info("共获取到 {} 部剧集，开始处理...", total)
 
+        unreachable: list[str] = []
         for index, series in enumerate(all_series, 1):
             if series.id is None:
                 continue
             logger.info("[{}/{}] 处理剧集: {}", index, total, series.title)
 
-            await create_series_nfo_from_resource(
-                series,
-                tmdb_client,
-                tvdb_client,
-                server_name=sonarr_client.server_name,
-                server_id=server_id,
-            )
-
-            episodes = await sonarr_client.get_episode_by_series_id(series.id)
-            if episodes:
-                for ep in episodes:
-                    if ep.hasFile and ep.episodeFile:
-                        await create_episode_nfo_from_resource(
-                            series,
-                            ep,
-                            tmdb_client,
-                            tvdb_client,
-                            server_name=sonarr_client.server_name,
-                            server_id=server_id,
-                        )
-                        await asyncio.sleep(0.2)
+            try:
+                if not await _rebuild_series_nfo(
+                    series, sonarr_client, tmdb_client, tvdb_client, server_id
+                ):
+                    unreachable.append(str(series.path))
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                # 单部剧集失败不应中断其余剧集
+                await _emit_nfo_failure(
+                    target_path=series.path or str(series.title),
+                    nfo_kind="episode",
+                    error=e,
+                    server_name=sonarr_client.server_name,
+                    server_id=server_id,
+                )
 
             await asyncio.sleep(1)
 
+        await _report_unreachable_folders(
+            unreachable,
+            nfo_kind="tvshow",
+            server_name=sonarr_client.server_name,
+            server_id=server_id,
+        )
         logger.info("Sonarr ({}) 元数据重建完成。", sonarr_client.server_name)
 
     except Exception as e:  # pylint: disable=broad-exception-caught
-        logger.exception("重建元数据任务异常: {}", e)
         await _emit_nfo_failure(
             target_path=f"sonarr:{sonarr_client.server_name}",
             nfo_kind="tvshow",
-            error_message=str(e) or type(e).__name__,
+            error=e,
             server_name=sonarr_client.server_name,
             server_id=server_id,
         )
@@ -548,17 +631,21 @@ async def create_episode_nfo(
     try:
         context = await _get_episode_context(tmdb, tvdb, payload.series.tmdbId, episode)
     except Exception as e:  # pylint: disable=broad-exception-caught
-        logger.error("Webhook 获取单集 NFO 元数据失败: {} - {}", nfo_path, e)
         await _emit_nfo_failure(
             target_path=str(nfo_path),
             nfo_kind="episode",
-            error_message=str(e) or type(e).__name__,
+            error=e,
             server_name=server_name,
             server_id=server_id,
         )
         return
     await _generate_and_save_nfo(
-        "episode", context, nfo_path, server_name=server_name, server_id=server_id
+        "episode",
+        context,
+        nfo_path,
+        has_metadata=bool(context["title"] or context["plot"]),
+        server_name=server_name,
+        server_id=server_id,
     )
 
 
@@ -606,11 +693,10 @@ async def handle_series_add_metadata(
                         count,
                     )
         except Exception as e:  # pylint: disable=broad-exception-caught
-            logger.error("为新剧集生成单集 NFO 失败: {}", e)
             await _emit_nfo_failure(
                 target_path=payload.series.path,
                 nfo_kind="episode",
-                error_message=str(e) or type(e).__name__,
+                error=e,
                 server_name=client.server_name,
                 server_id=server_id,
             )
@@ -629,11 +715,10 @@ async def create_movie_nfo(
     try:
         _validate_nfo_target_path(nfo_path)
     except ValueError as e:
-        logger.error("拒绝生成电影 NFO，已保护原文件: {}", e)
         await _emit_nfo_failure(
             target_path=str(nfo_path),
             nfo_kind="movie",
-            error_message=str(e),
+            error=e,
             server_name=server_name,
             server_id=server_id,
         )
@@ -648,11 +733,10 @@ async def create_movie_nfo(
     try:
         movie_info = await tmdb.get_movie_details(tmdb_id)
     except Exception as e:  # pylint: disable=broad-exception-caught
-        logger.error("获取电影 NFO 元数据失败: {} - {}", nfo_path, e)
         await _emit_nfo_failure(
             target_path=str(nfo_path),
             nfo_kind="movie",
-            error_message=str(e) or type(e).__name__,
+            error=e,
             server_name=server_name,
             server_id=server_id,
         )
@@ -674,7 +758,12 @@ async def create_movie_nfo(
         "tmdb_id": tmdb_id,
     }
     await _generate_and_save_nfo(
-        "movie", context, nfo_path, server_name=server_name, server_id=server_id
+        "movie",
+        context,
+        nfo_path,
+        has_metadata=movie_info is not None,
+        server_name=server_name,
+        server_id=server_id,
     )
 
 
@@ -696,6 +785,9 @@ async def handle_movie_add_metadata(
 ) -> None:
     """处理电影添加事件"""
     folder_path = Path(payload.movie.folderPath)
+    if not await aio_os.path.isdir(folder_path):
+        logger.info("电影目录尚不存在，跳过 NFO: {}", folder_path)
+        return
     async with _temporary_ignore_file(folder_path):
         logger.info("正在为新添加的电影 {} 检查现有文件...", payload.movie.title)
         try:
@@ -710,11 +802,10 @@ async def handle_movie_add_metadata(
                     server_id=server_id,
                 )
         except Exception as e:  # pylint: disable=broad-exception-caught
-            logger.error("为新电影生成 NFO 失败: {}", e)
             await _emit_nfo_failure(
                 target_path=str(folder_path),
                 nfo_kind="movie",
-                error_message=str(e) or type(e).__name__,
+                error=e,
                 server_name=server_name,
                 server_id=server_id,
             )
@@ -731,6 +822,9 @@ async def create_movie_nfo_from_resource(
     if not movie.path or movie.tmdbId is None:
         return
     folder_path = Path(movie.path)
+    if not await aio_os.path.isdir(folder_path):
+        logger.info("电影目录尚不存在，跳过 NFO: {}", folder_path)
+        return
     async with _temporary_ignore_file(folder_path):
         try:
             video_files = await asyncio.to_thread(_iter_video_files, folder_path)
@@ -743,11 +837,10 @@ async def create_movie_nfo_from_resource(
                     server_id=server_id,
                 )
         except OSError as e:
-            logger.error("为电影生成 NFO 失败: {}", e)
             await _emit_nfo_failure(
                 target_path=str(folder_path),
                 nfo_kind="movie",
-                error_message=str(e) or type(e).__name__,
+                error=e,
                 server_name=server_name,
                 server_id=server_id,
             )
@@ -774,8 +867,12 @@ async def rebuild_radarr_metadata_task(
         total = len(all_movies)
         logger.info("共获取到 {} 部电影，开始处理...", total)
 
-        for index, movie in enumerate(all_movies):
+        unreachable: list[str] = []
+        for index, movie in enumerate(all_movies, 1):
             if movie.id is None:
+                continue
+            if movie.hasFile and movie.path and not await aio_os.path.isdir(movie.path):
+                unreachable.append(movie.path)
                 continue
             logger.info("[{}/{}] 处理电影: {}", index, total, movie.title)
             await create_movie_nfo_from_resource(
@@ -785,13 +882,18 @@ async def rebuild_radarr_metadata_task(
                 server_id=server_id,
             )
 
+        await _report_unreachable_folders(
+            unreachable,
+            nfo_kind="movie",
+            server_name=radarr_client.server_name,
+            server_id=server_id,
+        )
         logger.info("Radarr ({}) 元数据重建完成。", radarr_client.server_name)
     except Exception as e:  # pylint: disable=broad-exception-caught
-        logger.error("重建 Radarr 元数据失败: {}", e)
         await _emit_nfo_failure(
             target_path=f"radarr:{radarr_client.server_name}",
             nfo_kind="movie",
-            error_message=str(e) or type(e).__name__,
+            error=e,
             server_name=radarr_client.server_name,
             server_id=server_id,
         )

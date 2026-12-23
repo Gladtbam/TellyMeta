@@ -15,7 +15,6 @@
 
 import argparse
 import asyncio
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -64,15 +63,7 @@ def run_target_alembic_migrations(target_url: str) -> None:
     command.upgrade(alembic_cfg, "head")
 
 
-def _normalize_row(row: dict[str, Any]) -> dict[str, Any]:
-    """统一处理跨方言行数据（如将带时区的 datetime 转为 naive datetime）"""
-    normalized: dict[str, Any] = {}
-    for key, val in row.items():
-        if isinstance(val, datetime) and val.tzinfo is not None:
-            normalized[key] = val.replace(tzinfo=None)
-        else:
-            normalized[key] = val
-    return normalized
+_ALEMBIC_SEEDED_TABLES = frozenset({"notification_routes"})
 
 
 async def _reset_postgres_sequences(target_conn: Any) -> None:
@@ -130,22 +121,27 @@ async def migrate_database(
 
             async with target_engine.begin() as dst_conn:
                 # 先检查目标库是否已有数据
-                non_empty_tables: list[str] = []
+                non_empty_tables: dict[str, int] = {}
                 for table in tables:
-                    dst_count = await dst_conn.scalar(
-                        select(literal_column("COUNT(*)")).select_from(table)
+                    dst_count = int(
+                        await dst_conn.scalar(
+                            select(literal_column("COUNT(*)")).select_from(table)
+                        )
+                        or 0
                     )
-                    if int(dst_count or 0) > 0:
-                        non_empty_tables.append(f"{table.name}({dst_count})")
+                    if dst_count > 0:
+                        non_empty_tables[table.name] = dst_count
 
-                if non_empty_tables and not truncate:
+                # 全新目标库仅含 Alembic 写入的种子数据，以源库数据替换即可
+                only_seeded = non_empty_tables.keys() <= _ALEMBIC_SEEDED_TABLES
+                if not only_seeded and not truncate:
                     raise RuntimeError(
                         "目标数据库以下表已存在数据: "
-                        + ", ".join(non_empty_tables)
+                        + ", ".join(f"{k}({v})" for k, v in non_empty_tables.items())
                         + "。如需覆盖请添加 --truncate 参数。"
                     )
 
-                if truncate:
+                if non_empty_tables:
                     for table in reversed(tables):
                         await dst_conn.execute(table.delete())
 
@@ -153,7 +149,7 @@ async def migrate_database(
                     if counts[table.name] == 0:
                         continue
                     result = await src_conn.execute(select(table))
-                    rows = [_normalize_row(dict(r)) for r in result.mappings().all()]
+                    rows = [dict(r) for r in result.mappings().all()]
 
                     # 识别自引用可空外键（如 server_instances.qb_server_id），先置空插入再回填，避免同表行序导致的外键冲突
                     self_fk_cols = [

@@ -31,6 +31,17 @@ class DirMigrationStats:
     overwritten: int = 0
 
 
+_SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+
+
+def _sqlite_main_file(path: Path) -> Path | None:
+    """若为 SQLite 附属文件则返回其主数据库文件路径，否则返回 ``None``。"""
+    for suffix in _SQLITE_SIDECAR_SUFFIXES:
+        if path.name.endswith(suffix):
+            return path.with_name(path.name.removesuffix(suffix))
+    return None
+
+
 def migrate_directory(
     src_dir: Path,
     dst_dir: Path,
@@ -39,7 +50,11 @@ def migrate_directory(
     overwrite: bool = False,
     dry_run: bool = False,
 ) -> DirMigrationStats:
-    """将 src_dir 下的全部文件迁移到 dst_dir，保留相对目录结构"""
+    """将 src_dir 下的全部文件迁移到 dst_dir，保留相对目录结构
+
+    SQLite 数据库与其 ``-wal`` / ``-shm`` 文件作为整体迁移或跳过：混用两个数据库的文件会
+    丢失尚未合并的写入，甚至损坏数据库。
+    """
     stats = DirMigrationStats()
     if not src_dir.exists():
         return stats
@@ -50,15 +65,22 @@ def migrate_directory(
     if not dry_run:
         dst_dir.mkdir(parents=True, exist_ok=True)
 
+    kept_databases: set[Path] = set()
+    # 按名称排序保证数据库主文件先于其附属文件处理
     for src_file in sorted(p for p in src_dir.rglob("*") if p.is_file()):
         rel_path = src_file.relative_to(src_dir)
         dst_file = dst_dir / rel_path
         existed = dst_file.exists()
 
-        if existed and not overwrite:
+        if (existed and not overwrite) or _sqlite_main_file(dst_file) in kept_databases:
+            kept_databases.add(dst_file)
             stats.skipped_existing += 1
             print(f"  [跳过] {rel_path}（目标已存在）")
             continue
+
+        if not dry_run and _sqlite_main_file(dst_file) is None:
+            for suffix in _SQLITE_SIDECAR_SUFFIXES:
+                dst_file.with_name(dst_file.name + suffix).unlink(missing_ok=True)
 
         action = "移动" if move else "复制"
         suffix = "（覆盖）" if existed else ""

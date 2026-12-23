@@ -33,6 +33,7 @@ from repositories.config_repo import ConfigRepository
 from repositories.server_repo import ServerRepository
 from services.game_service import ChatDropState, recover_active_game_rounds
 from services.notification_service import get_or_create_notification_runtime
+from services.request_service import RequestService
 from services.score_service import MessageTrackingState
 from services.server_clients import (
     init_client_maps,
@@ -105,6 +106,17 @@ def _start_scheduler(app: FastAPI) -> None:
     scheduler.start()
 
 
+async def _release_interrupted_requests(app: FastAPI) -> None:
+    """退回上次进程退出时仍在审批途中的求片积分；失败只记录日志，不阻断启动。"""
+    try:
+        async with async_session() as session:
+            released = await RequestService(app, session).release_interrupted_requests()
+        if released:
+            logger.warning("已关闭 {} 条因重启中断的求片审批并退回积分", released)
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.exception("清理中断的求片审批失败: {}", exc)
+
+
 async def _recover_runtime_state(app: FastAPI) -> None:
     """恢复停机期间中断的心跳、账号生命周期、公告、小游戏与流量监听。"""
     # 若重启前存在未收尾的 Emby 活跃播放会话，恢复其内存心跳并由对账逻辑兜底结算
@@ -115,6 +127,7 @@ async def _recover_runtime_state(app: FastAPI) -> None:
     await recover_registration_announcements_and_schedules(app)
     # 启动恢复积分限时折扣定时启停调度与主群置顶公告状态
     await recover_points_discount_announcement_and_schedules(app)
+    await _release_interrupted_requests(app)
     # 启动安全收口重启前遗留进行中的限时小游戏局
     await recover_active_game_rounds(app, session_factory=async_session)
 

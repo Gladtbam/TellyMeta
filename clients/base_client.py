@@ -15,6 +15,9 @@ RequestErrorHook = Callable[[str, int | None, str], Awaitable[None]]
 RequestRecoveredHook = Callable[[str], Awaitable[None]]
 
 
+_IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
 def list_parser[ItemT](item_type: type[ItemT]) -> Callable[[Any], list[ItemT]]:
     """构造将 JSON 数组响应校验为 ``list[item_type]`` 的解析回调。"""
     return TypeAdapter(list[item_type]).validate_python  # type: ignore
@@ -52,6 +55,8 @@ class RateLimiter:
                 wait_time = (amount - self.allowance) * (self.per / self.rate)
                 if wait_time > 0:
                     await asyncio.sleep(wait_time)
+                # 等待期间产生的配额已用于本次请求，须从此刻重新计时，否则实际速率会翻倍
+                self.last_check = monotonic()
                 self.allowance = 0.0
             else:
                 self.allowance -= amount
@@ -195,10 +200,10 @@ class BaseClient:
             raise RuntimeError("HTTP 客户端未初始化。首先调用 login()。")
 
         # 设置识别程序的 User-Agent
-        headers = kwargs.get("headers", {})
-        if "User-Agent" not in headers:
-            headers["User-Agent"] = "TellyMeta/1.0"
-        kwargs["headers"] = headers
+        kwargs["headers"] = {
+            "User-Agent": "TellyMeta/1.0",
+            **(kwargs.get("headers") or {}),
+        }
 
         max_retries = 3
         operation = f"{method.upper()} {url}"
@@ -240,8 +245,12 @@ class BaseClient:
                 logger.error("响应验证错误: {}", repr(e.errors()))
                 raise
             except httpx2.TimeoutException as e:
-                if attempt == max_retries:
-                    logger.error("请求超时（已重试{}次）：{}", max_retries, e)
+                # 写请求在读超时后可能已被服务端执行，仅在确定未发出时才重试
+                retryable = method.upper() in _IDEMPOTENT_METHODS or isinstance(
+                    e, (httpx2.ConnectTimeout, httpx2.PoolTimeout)
+                )
+                if attempt == max_retries or not retryable:
+                    logger.error("请求超时（已重试{}次）：{}", attempt, e)
                     await self._notify_http_exception(operation, e)
                     raise
                 logger.warning(

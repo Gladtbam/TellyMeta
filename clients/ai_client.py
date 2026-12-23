@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 
 import httpx2
 from loguru import logger
-from openai import AsyncOpenAI, OpenAIError
+from openai import AsyncOpenAI
 
 from clients.base_client import RateLimiter
 
@@ -61,21 +61,22 @@ class AIClientWarper:
         )
         self.model = model
         self.temperature = temperature
-        self.last_error: OpenAIError | None = None
         self._limiter = AIRateLimiter(
             rpm=rpm, rpd=rpd, tpm=tpm, concurrency=concurrency
         )
 
-    async def translate(self, key: str, text: str):
+    async def translate(self, key: str, text: str) -> str | None:
         """使用AI翻译日本动画元数据的指定字段内容为中文。
 
         Args:
             key (str): 要翻译的字段名称。
             text (str): 要翻译的文本内容。
         Returns:
-            str: 翻译后的文本，如果翻译失败则返回原文本。
+            翻译后的文本；模型未返回有效中文时返回 ``None``。
+
+        Raises:
+            OpenAIError: 接口调用失败。
         """
-        self.last_error = None
         async with self._limiter.acquire(tokens=len(text)):
             prompt = textwrap.dedent(f"""
                 你是一个资深的日本动画（ACG）本地化翻译专家。
@@ -93,32 +94,25 @@ class AIClientWarper:
             """).strip()
 
             logger.info("AI翻译请求，字段：{}，内容：{}", key, text)
-            try:
-                response = await self.client.chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {"role": "user", "content": prompt},
-                    ],
-                    max_tokens=1000,
-                    temperature=self.temperature,
-                )
-                response_text = response.choices[0].message.content
+            response = await self.client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {"role": "user", "content": prompt},
+                ],
+                max_tokens=1000,
+                temperature=self.temperature,
+            )
+            response_text = response.choices[0].message.content
 
-                if response_text and any(
-                    "\u4e00" <= char <= "\u9fff" for char in response_text
-                ):
-                    if response_text.startswith("【待翻译内容】"):
-                        response_text = response_text.replace(
-                            "【待翻译内容】", ""
-                        ).strip()
-                    return response_text
+            if response_text and any(
+                "\u4e00" <= char <= "\u9fff" for char in response_text
+            ):
+                if response_text.startswith("【待翻译内容】"):
+                    response_text = response_text.replace("【待翻译内容】", "").strip()
+                return response_text
 
-                logger.warning("翻译未返回有效的中文文本：{}", response_text)
-                return text
-            except OpenAIError as e:
-                self.last_error = e
-                logger.error("AI 翻译期间出错：{}", e)
-                return text
+            logger.warning("翻译未返回有效的中文文本：{}", response_text)
+            return None
 
     async def close(self) -> None:
         """关闭底层 AsyncOpenAI 客户端以释放连接资源。"""

@@ -1127,7 +1127,7 @@ async def radarrarr_webhook(
                 unmapped_diag = mkv_diag
 
         if getattr(server_instance, "allow_nfo", True) and (
-            local_movie_file := client.to_local_path(payload.movieFile.path)
+            local_movie_file := payload.movieFile and payload.movieFile.path
         ):
             create_background_task(
                 create_movie_nfo(

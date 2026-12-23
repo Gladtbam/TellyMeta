@@ -398,16 +398,8 @@ class RequestService:
         )
         economy = EffectiveEconomyContext.from_cache(media_server)
 
-        # 仅当单服求片定价 > 0 时检查并原子预留积分；0 分免费求片完全不触碰积分余额
-        if fixed_cost > 0 and not await self.telegram_repo.deduct_score_if_sufficient(
-            user_id, fixed_cost
-        ):
-            user = await self.telegram_repo.get_or_create(user_id)
-            return Result(
-                False,
-                f"积分不足，需要 {fixed_cost} 积分，您当前仅有 {user.score} 积分。",
-            )
-
+        # 预留积分与创建记录在同一事务内完成；0 分免费求片完全不触碰积分余额
+        await self.telegram_repo.get_or_create(user_id)
         try:
             req = await self.request_repo.create_request(
                 user_id=user_id,
@@ -420,13 +412,16 @@ class RequestService:
                 reserved_cost=fixed_cost,
             )
         except IntegrityError:
-            # 并发场景下触发同 Arr 实例同媒体 pending 唯一索引，退还预留积分
-            await self.request_repo.session.rollback()
-            if fixed_cost > 0:
-                await self.telegram_repo.update_score(user_id, fixed_cost)
+            # 并发场景下触发同 Arr 实例同媒体 pending 唯一索引
             return Result(
                 False,
                 "该媒体在目标 Arr 实例已有待审核的求片申请，请勿重复提交。",
+            )
+        if req is None:
+            user = await self.telegram_repo.get_or_create(user_id)
+            return Result(
+                False,
+                f"积分不足，需要 {fixed_cost} 积分，您当前仅有 {user.score} 积分。",
             )
 
         req_id = req.id
@@ -470,7 +465,6 @@ class RequestService:
                 fail_reason="管理员话题通知发送失败",
             )
             if fixed_cost > 0:
-                await self.telegram_repo.update_score(user_id, fixed_cost)
                 logger.warning(
                     "求片通知发送失败，已释放预留积分: request_id={}, user_id={}, cost={}",
                     req_id,
@@ -527,37 +521,51 @@ class RequestService:
 
         prefix = "tvdb" if isinstance(client, SonarrClient) else "tmdb"
 
-        target_item = None
-        async for item in client.lookup(f"{prefix}:{media_id}"):
-            if item:
-                target_item = item
-                break
-
-        if not target_item:
-            return False, "无法从服务器获取媒体元数据。", ""
-
-        target_item.qualityProfileId = binding.quality_profile_id
-        target_item.rootFolderPath = binding.root_folder
-
-        if hasattr(target_item, "monitored"):
-            target_item.monitored = True
-
         try:
-            result = None
-            if isinstance(client, SonarrClient) and isinstance(
-                target_item, SeriesResource
-            ):
-                result = await client.post_series(target_item)
-            elif isinstance(client, RadarrClient) and isinstance(
-                target_item, MovieResource
-            ):
-                result = await client.post_movie(target_item)
+            target_item = await self._lookup_arr_item(client, prefix, media_id)
+            if target_item is None:
+                return False, "无法从服务器获取媒体元数据。", ""
+            already_present = bool(target_item.id)
 
-            if result:
-                return True, getattr(result, "title", str(media_id)), ""
-            return False, "添加失败，接口未返回确认数据。", ""
+            target_item.qualityProfileId = binding.quality_profile_id
+            target_item.rootFolderPath = binding.root_folder
+            if hasattr(target_item, "monitored"):
+                target_item.monitored = True
+
+            try:
+                result = None
+                if isinstance(client, SonarrClient) and isinstance(
+                    target_item, SeriesResource
+                ):
+                    result = await client.post_series(target_item)
+                elif isinstance(client, RadarrClient) and isinstance(
+                    target_item, MovieResource
+                ):
+                    result = await client.post_movie(target_item)
+                if result:
+                    return True, getattr(result, "title", str(media_id)), ""
+                error = "添加失败，接口未返回确认数据。"
+            except (HTTPError, ValueError, KeyError, TypeError) as e:
+                error = f"添加失败: {e}"
+
+            # 响应超时或解析失败时媒体可能已经加入，确认后再决定是否退款
+            if not already_present:
+                current = await self._lookup_arr_item(client, prefix, media_id)
+                if current is not None and current.id:
+                    return True, current.title or str(media_id), ""
+            return False, error, error
         except (HTTPError, ValueError, KeyError, TypeError) as e:
             return False, f"添加失败: {e}", str(e)
+
+    @staticmethod
+    async def _lookup_arr_item(
+        client: SonarrClient | RadarrClient, prefix: str, media_id: int
+    ) -> SeriesResource | MovieResource | None:
+        """按外部 ID 查询 Arr 媒体；返回对象的 ``id`` 非零表示已在 Arr 库中。"""
+        async for item in client.lookup(f"{prefix}:{media_id}"):
+            if item:
+                return item
+        return None
 
     async def handle_approval(
         self,
@@ -654,6 +662,127 @@ class RequestService:
                 exc,
             )
 
+    async def _announce_outcome(
+        self,
+        req: MediaRequest,
+        *,
+        stage: Literal["approved", "rejected", "failed", "expired"],
+        payload_type: type[
+            RequestApprovedPayload
+            | RequestRejectedPayload
+            | RequestArrFailedPayload
+            | RequestExpiredPayload
+        ],
+        approver_name: str | None = None,
+        detail_text: str | None = None,
+        media_title: str | None = None,
+        **payload_fields: Any,
+    ) -> None:
+        """同步群内审核卡片并私聊告知申请人处理结果。"""
+        server_name, economy = await self._resolve_media_server_and_economy(
+            req.media_server_id
+        )
+        await self._sync_topic_card_status(
+            req,
+            stage=stage,
+            server_name=server_name,
+            economy=economy,
+            approver_name=approver_name,
+            detail_text=detail_text,
+        )
+        if approver_name is not None:
+            payload_fields["approver_name"] = approver_name
+        await self._emit_requester_dm(
+            req.id,
+            req.user_id,
+            stage,
+            payload_type(
+                server_name=server_name,
+                media_title=media_title or req.title or str(req.media_id),
+                library_name=req.library_name,
+                reserved_cost=req.reserved_cost,
+                request_id=req.id,
+                economy=economy,
+                **payload_fields,
+            ),
+            server_id=req.media_server_id,
+        )
+
+    async def _expire_request(
+        self, request_id: int, expire_days: int, now: datetime
+    ) -> MediaRequest | None:
+        """将超期的待审核求片标记为已过期、退回积分并通知；已被其他操作处理时返回 ``None``。"""
+        expired = await self.request_repo.atomic_transition(
+            request_id,
+            from_status="pending",
+            to_status="expired",
+            cost_status="released",
+            fail_reason=f"待审核超过{expire_days}天自动取消",
+            now=now,
+        )
+        if expired is None:
+            return None
+        logger.info(
+            "求片超时自动取消并释放积分: request_id={}, user_id={}, released_cost={}",
+            expired.id,
+            expired.user_id,
+            expired.reserved_cost,
+        )
+        await self._announce_outcome(
+            expired,
+            stage="expired",
+            payload_type=RequestExpiredPayload,
+            detail_text=expired.fail_reason,
+            expire_days=expire_days,
+        )
+        return expired
+
+    async def _fail_processing_request(
+        self, request_id: int, reason: str, approver_name: str | None = None
+    ) -> MediaRequest | None:
+        """将审批中的求片标记为失败、退回积分并通知申请人。"""
+        failed = await self.request_repo.atomic_transition(
+            request_id,
+            from_status="processing",
+            to_status="failed",
+            cost_status="released",
+            approver_name=approver_name,
+            fail_reason=reason[:500],
+        )
+        if failed is None:
+            return None
+        logger.warning(
+            "Arr 添加失败: request_id={}, user_id={}, released_cost={}, reason={}",
+            request_id,
+            failed.user_id,
+            failed.reserved_cost,
+            reason,
+        )
+        await self._announce_outcome(
+            failed,
+            stage="failed",
+            payload_type=RequestArrFailedPayload,
+            approver_name=approver_name or failed.approver_name or "管理员",
+            detail_text=reason,
+            fail_reason=reason,
+        )
+        return failed
+
+    async def release_interrupted_requests(self) -> int:
+        """启动时关闭上次进程退出时仍在审批中的求片，退回其预留积分。"""
+        released = 0
+        for request_id in await self.request_repo.get_interrupted_ids():
+            if await self._fail_processing_request(
+                request_id, "服务重启导致审批中断，请重新提交求片"
+            ):
+                released += 1
+        return released
+
+    @staticmethod
+    def _valid_days(req: MediaRequest) -> int:
+        """求片提交时约定的有效天数。"""
+        return max(1, (req.expires_at - req.created_at).days)
+
     async def handle_approval_by_request_id(
         self, request_id: int, approver_name: str = "管理员"
     ) -> Result:
@@ -671,60 +800,16 @@ class RequestService:
         now = utc_now()
         if req.expires_at <= now:
             # 已超期但定时任务尚未扫描到时，在此直接触发超时释放，禁止再批准
-            default_expire_days = (await self.config_repo.get_policy_config())[
-                "request_expire_days"
-            ]
-            req_days = (
-                max(1, (req.expires_at - req.created_at).days)
-                if req.expires_at and req.created_at
-                else default_expire_days
+            expire_days = self._valid_days(req)
+            expired_req = await self._expire_request(request_id, expire_days, now)
+            released_text = (
+                "，已释放预留积分"
+                if expired_req is not None and expired_req.reserved_cost > 0
+                else ""
             )
-            expired_req = await self.request_repo.atomic_transition(
-                request_id,
-                from_status="pending",
-                to_status="expired",
-                cost_status="released",
-                fail_reason=f"待审核超过{req_days}天自动取消",
-                now=now,
-            )
-            if expired_req:
-                if expired_req.reserved_cost > 0:
-                    await self.telegram_repo.update_score(
-                        expired_req.user_id, expired_req.reserved_cost
-                    )
-                server_name, economy = await self._resolve_media_server_and_economy(
-                    expired_req.media_server_id
-                )
-                await self._sync_topic_card_status(
-                    expired_req,
-                    stage="expired",
-                    server_name=server_name,
-                    economy=economy,
-                    detail_text=expired_req.fail_reason,
-                )
-                await self._emit_requester_dm(
-                    expired_req.id,
-                    expired_req.user_id,
-                    "expired",
-                    RequestExpiredPayload(
-                        server_name=server_name,
-                        media_title=expired_req.title or str(expired_req.media_id),
-                        library_name=expired_req.library_name,
-                        expire_days=req_days,
-                        reserved_cost=expired_req.reserved_cost,
-                        request_id=expired_req.id,
-                        economy=economy,
-                    ),
-                    server_id=expired_req.media_server_id,
-                )
-            if expired_req and expired_req.reserved_cost > 0:
-                return Result(
-                    False,
-                    "该求片请求已超过 7 天有效期并自动取消，已释放预留积分，无法批准。",
-                )
             return Result(
                 False,
-                "该求片请求已超过 7 天有效期并自动取消，无法批准。",
+                f"该求片请求已超过 {expire_days} 天有效期并自动取消{released_text}，无法批准。",
             )
 
         # 原子抢占为 processing，防止并发重复审批或与撤销/超时并发冲突
@@ -758,31 +843,12 @@ class RequestService:
                 claimed.reserved_cost,
                 approver_name,
             )
-            server_name, economy = await self._resolve_media_server_and_economy(
-                claimed.media_server_id
-            )
-            target_req = approved_req or claimed
-            await self._sync_topic_card_status(
-                target_req,
+            await self._announce_outcome(
+                approved_req or claimed,
                 stage="approved",
-                server_name=server_name,
-                economy=economy,
+                payload_type=RequestApprovedPayload,
                 approver_name=approver_name,
-            )
-            await self._emit_requester_dm(
-                request_id,
-                claimed.user_id,
-                "approved",
-                RequestApprovedPayload(
-                    server_name=server_name,
-                    media_title=claimed.title or msg,
-                    library_name=claimed.library_name,
-                    approver_name=approver_name,
-                    reserved_cost=claimed.reserved_cost,
-                    request_id=request_id,
-                    economy=economy,
-                ),
-                server_id=claimed.media_server_id,
+                media_title=claimed.title or msg,
             )
             if claimed.reserved_cost > 0:
                 return Result(
@@ -798,59 +864,13 @@ class RequestService:
                 ),
             )
 
-        # Arr 添加失败时仅在曾预留积分的情况下退回
-        failed_req = await self.request_repo.atomic_transition(
-            request_id,
-            from_status="processing",
-            to_status="failed",
-            cost_status="released",
-            approver_name=approver_name,
-            fail_reason=msg[:500],
-        )
-        if claimed.reserved_cost > 0:
-            await self.telegram_repo.update_score(
-                claimed.user_id, claimed.reserved_cost
-            )
-        logger.warning(
-            "Arr 添加失败: request_id={}, user_id={}, released_cost={}, reason={}",
-            request_id,
-            claimed.user_id,
-            claimed.reserved_cost,
-            msg,
-        )
-        server_name, economy = await self._resolve_media_server_and_economy(
-            claimed.media_server_id
-        )
-        target_req = failed_req or claimed
-        await self._sync_topic_card_status(
-            target_req,
-            stage="failed",
-            server_name=server_name,
-            economy=economy,
-            approver_name=approver_name,
-            detail_text=msg,
-        )
-        await self._emit_requester_dm(
-            request_id,
-            claimed.user_id,
-            "arr_failed",
-            RequestArrFailedPayload(
-                server_name=server_name,
-                media_title=claimed.title or str(claimed.media_id),
-                library_name=claimed.library_name,
-                fail_reason=msg,
-                approver_name=approver_name,
-                reserved_cost=claimed.reserved_cost,
-                request_id=request_id,
-                economy=economy,
-            ),
-            server_id=claimed.media_server_id,
-        )
-        if claimed.reserved_cost > 0:
+        reserved_cost = claimed.reserved_cost
+        await self._fail_processing_request(request_id, msg, approver_name)
+        if reserved_cost > 0:
             return Result(
                 False,
                 TelegramMessage.render_markdown(
-                    t"❌ {msg}（已释放预留积分 {claimed.reserved_cost}）"
+                    t"❌ {msg}（已释放预留积分 {reserved_cost}）"
                 ),
             )
         return Result(False, TelegramMessage.render_markdown(t"❌ {msg}"))
@@ -876,10 +896,6 @@ class RequestService:
                 f"该求片请求当前状态为 {req.status}，无法重复操作。",
             )
 
-        if updated.reserved_cost > 0:
-            await self.telegram_repo.update_score(
-                updated.user_id, updated.reserved_cost
-            )
         logger.info(
             "求片已被拒绝并释放预留积分: request_id={}, user_id={}, released_cost={}, approver={}",
             request_id,
@@ -887,36 +903,16 @@ class RequestService:
             updated.reserved_cost,
             approver_name,
         )
-        server_name, economy = await self._resolve_media_server_and_economy(
-            updated.media_server_id
-        )
-        has_cost = updated.reserved_cost > 0
-        reason_text = f"管理员（{approver_name}）已拒绝该请求。"
-        await self._sync_topic_card_status(
+        await self._announce_outcome(
             updated,
             stage="rejected",
-            server_name=server_name,
-            economy=economy,
+            payload_type=RequestRejectedPayload,
             approver_name=approver_name,
             detail_text=updated.fail_reason,
+            media_title=updated.title or f"#{request_id}",
+            reason=f"管理员（{approver_name}）已拒绝该请求。",
         )
-        await self._emit_requester_dm(
-            request_id,
-            updated.user_id,
-            "rejected",
-            RequestRejectedPayload(
-                server_name=server_name,
-                media_title=updated.title or f"#{request_id}",
-                library_name=updated.library_name,
-                reason=reason_text,
-                approver_name=approver_name,
-                reserved_cost=updated.reserved_cost,
-                request_id=request_id,
-                economy=economy,
-            ),
-            server_id=updated.media_server_id,
-        )
-        if has_cost:
+        if updated.reserved_cost > 0:
             return Result(
                 True,
                 TelegramMessage.render_markdown(
@@ -951,10 +947,6 @@ class RequestService:
             status = latest.status if latest else "unknown"
             return Result(False, f"当前状态（{status}）不可撤销。")
 
-        if updated.reserved_cost > 0:
-            await self.telegram_repo.update_score(
-                updated.user_id, updated.reserved_cost
-            )
         server_name, economy = await self._resolve_media_server_and_economy(
             updated.media_server_id
         )
@@ -986,63 +978,13 @@ class RequestService:
     async def expire_pending_requests(self, now: datetime | None = None) -> int:
         """超时清理：自动取消超过配置天数的待审核求片请求并释放全部预留积分"""
         current_time = to_utc(now) if now is not None else utc_now()
-        default_expire_days = (await self.config_repo.get_policy_config())[
-            "request_expire_days"
-        ]
         expired_list = await self.request_repo.find_expired_pending(now=current_time)
+        # 单条处理会提交或回滚会话并使 ORM 对象过期，先取出所需标量
+        pending = [(req.id, self._valid_days(req)) for req in expired_list]
         expired_count = 0
-        for req in expired_list:
-            req_days = (
-                max(1, (req.expires_at - req.created_at).days)
-                if req.expires_at and req.created_at
-                else default_expire_days
-            )
-            updated = await self.request_repo.atomic_transition(
-                req.id,
-                from_status="pending",
-                to_status="expired",
-                cost_status="released",
-                fail_reason=f"待审核超过{req_days}天自动取消",
-                now=current_time,
-            )
-            if not updated:
-                continue
-            if updated.reserved_cost > 0:
-                await self.telegram_repo.update_score(
-                    updated.user_id, updated.reserved_cost
-                )
-            expired_count += 1
-            logger.info(
-                "求片超时自动取消并释放积分: request_id={}, user_id={}, released_cost={}",
-                updated.id,
-                updated.user_id,
-                updated.reserved_cost,
-            )
-            server_name, economy = await self._resolve_media_server_and_economy(
-                updated.media_server_id
-            )
-            await self._sync_topic_card_status(
-                updated,
-                stage="expired",
-                server_name=server_name,
-                economy=economy,
-                detail_text=updated.fail_reason,
-            )
-            await self._emit_requester_dm(
-                updated.id,
-                updated.user_id,
-                "expired",
-                RequestExpiredPayload(
-                    server_name=server_name,
-                    media_title=updated.title or str(updated.media_id),
-                    library_name=updated.library_name,
-                    expire_days=req_days,
-                    reserved_cost=updated.reserved_cost,
-                    request_id=updated.id,
-                    economy=economy,
-                ),
-                server_id=updated.media_server_id,
-            )
+        for request_id, expire_days in pending:
+            if await self._expire_request(request_id, expire_days, current_time):
+                expired_count += 1
         return expired_count
 
     async def get_user_requests(

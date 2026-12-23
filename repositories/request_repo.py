@@ -2,10 +2,11 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from sqlalchemy import and_, or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.time_utils import to_utc, utc_now
-from models.orm import MediaRequest, ServerInstance, ServerType
+from models.orm import MediaRequest, ServerInstance, ServerType, TelegramUser
 from repositories.config_repo import ConfigRepository
 
 
@@ -69,8 +70,15 @@ class RequestRepository:
         title: str,
         reserved_cost: int,
         now: datetime | None = None,
-    ) -> MediaRequest:
-        """创建一条待审核求片记录并提交事务"""
+    ) -> MediaRequest | None:
+        """在同一事务内预留积分并创建待审核求片记录。
+
+        Returns:
+            新建的求片记录；积分不足时返回 ``None``，不产生任何写入。
+
+        Raises:
+            IntegrityError: 同一 Arr 实例已有相同媒体的待审核求片；会话已回滚，积分未扣除。
+        """
         created_at = to_utc(now) if now is not None else utc_now()
         expire_days = (await ConfigRepository(self.session).get_policy_config())[
             "request_expire_days"
@@ -89,8 +97,26 @@ class RequestRepository:
             created_at=created_at,
             expires_at=created_at + timedelta(days=expire_days),
         )
-        self.session.add(req)
-        await self.session.commit()
+        try:
+            if reserved_cost > 0:
+                charged = await self.session.scalar(
+                    update(TelegramUser)
+                    .where(
+                        TelegramUser.id == user_id,
+                        TelegramUser.score >= reserved_cost,
+                    )
+                    .values(score=TelegramUser.score - reserved_cost)
+                    .returning(TelegramUser.id)
+                    .execution_options(synchronize_session="fetch")
+                )
+                if charged is None:
+                    await self.session.rollback()
+                    return None
+            self.session.add(req)
+            await self.session.commit()
+        except SQLAlchemyError:
+            await self.session.rollback()
+            raise
         await self.session.refresh(req)
         return req
 
@@ -118,7 +144,9 @@ class RequestRepository:
         require_unexpired: bool = False,
         now: datetime | None = None,
     ) -> MediaRequest | None:
-        """原子流转求片状态，防止重复审批、撤销或超时导致的并发双扣/双退
+        """原子流转求片状态；``cost_status="released"`` 时在同一事务内全额退回预留积分
+
+        状态流转与退款同时成功或同时失败，因此并发审批、撤销与超时不会重复退款或漏退。
 
         Args:
             request_id (int): 求片记录 ID
@@ -166,13 +194,36 @@ class RequestRepository:
         if result.scalar_one_or_none() is None:
             await self.session.rollback()
             return None
+        if cost_status == "released":
+            reserved = (
+                select(MediaRequest.user_id, MediaRequest.reserved_cost)
+                .where(MediaRequest.id == request_id, MediaRequest.reserved_cost > 0)
+                .cte("reserved")
+            )
+            await self.session.execute(
+                update(TelegramUser)
+                .where(TelegramUser.id == select(reserved.c.user_id).scalar_subquery())
+                .values(
+                    score=TelegramUser.score
+                    + select(reserved.c.reserved_cost).scalar_subquery()
+                )
+                .execution_options(synchronize_session="fetch")
+            )
         await self.session.commit()
         return await self.get_by_id(request_id)
+
+    async def get_interrupted_ids(self) -> list[int]:
+        """返回停留在 ``processing`` 的求片 ID；仅进程在审批途中退出时才会遗留。"""
+        return list(
+            await self.session.scalars(
+                select(MediaRequest.id).where(MediaRequest.status == "processing")
+            )
+        )
 
     async def find_expired_pending(
         self, now: datetime | None = None
     ) -> Sequence[MediaRequest]:
-        """查询所有已超过 7 天有效期但仍处于 pending 状态的求片记录"""
+        """查询所有已超过有效期但仍处于 pending 状态的求片记录"""
         current_time = to_utc(now) if now is not None else utc_now()
         stmt = (
             select(MediaRequest)
