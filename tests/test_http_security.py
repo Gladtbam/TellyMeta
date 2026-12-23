@@ -2,18 +2,19 @@
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.routing import APIRoute
 from sqlalchemy import select
 
 import main
 from core.database import async_session
+from core.request_guard import MAX_API_BODY_BYTES
 from core.static_files import mount_miniapp
 from models.orm import ServerInstance
 from routes.member_services_api import router as member_services_router
@@ -116,10 +117,62 @@ async def test_internal_pages_are_hidden(api: httpx2.AsyncClient, path: str):
     assert (await api.get(path)).status_code == 404
 
 
+class Upload:
+    """记录请求体是否被读取的上传内容。"""
+
+    def __init__(self) -> None:
+        self.was_read = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        self.was_read = True
+        yield b"[" + b"{}," * 1000 + b"{}]"
+
+
+@pytest.mark.usefixtures("users")
+async def test_anonymous_body_is_never_read(
+    api: httpx2.AsyncClient, live_env: AppEnv, monkeypatch: pytest.MonkeyPatch
+):
+    """解析 JSON 会占用数十倍内存，因此必须先验证身份再读取请求体。"""
+    await live_env.add_server(name="影院")
+    parsed: list[bytes] = []
+    original = Request.body
+
+    async def body(self: Request) -> bytes:
+        parsed.append(await original(self))
+        return parsed[-1]
+
+    monkeypatch.setattr(Request, "body", body)
+    json_type = {"Content-Type": "application/json"}
+    for url, headers in (
+        ("/webhook/emby", {}),
+        ("/webhook/sonarr?token=wrong", {}),
+        ("/webhook/emby", {"Host": "a?"}),
+        ("/%77ebhook/emby", {}),
+        ("/api/miniapp/issues", {"Host": "a?"}),
+        ("/api/miniapp/issues", {}),
+        ("/api/miniapp/issues", {"X-Telegram-Init-Data": "user=1&hash=0"}),
+    ):
+        response = await api.post(url, content=b"[]", headers={**json_type, **headers})
+        assert response.status_code in (401, 403), url
+        assert set(response.json()) >= {"code", "message"}
+    assert not parsed
+
+    # 登录后仍限制大小：任何 Telegram 用户都能取得有效的登录凭据
+    headers = {**json_type, **login(2)}
+    url = "/api/miniapp/issues"
+    large = b"[" + b"0," * MAX_API_BODY_BYTES + b"0]"
+    assert (await api.post(url, content=large, headers=headers)).status_code == 413
+    upload = Upload()
+    assert (await api.post(url, content=upload, headers=headers)).status_code == 411
+    assert not parsed
+    assert (await api.post(url, content=b"{}", headers=headers)).status_code == 422
+    assert parsed
+
+
 async def test_oversized_body_is_rejected(api: httpx2.AsyncClient):
     body = b'{"code":"' + b"a" * main.MAX_REQUEST_BODY_BYTES + b'"}'
     response = await api.post(
-        "/api/miniapp/redeem_code",
+        "/api/miniapp/issues",
         content=body,
         headers={"Content-Type": "application/json"},
     )

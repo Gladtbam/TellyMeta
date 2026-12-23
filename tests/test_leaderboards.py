@@ -260,7 +260,7 @@ async def test_boards_are_for_group_members_only(
     await add_user(ME)
     assert (await get("points", "week")).status_code == 400
     assert (await get("unknown")).status_code == 422
-    assert (await api.get("/api/miniapp/leaderboards/points")).status_code == 422
+    assert (await api.get("/api/miniapp/leaderboards/points")).status_code == 401
 
     monkeypatch.setattr(
         env.telegram, "get_participant", AsyncMock(return_value=None), raising=False

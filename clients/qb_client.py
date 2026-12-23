@@ -3,6 +3,7 @@ from typing import override
 import httpx2
 from loguru import logger
 
+from clients.api_key_client import probe_status
 from clients.base_client import (
     AuthenticatedClient,
     RequestErrorHook,
@@ -75,6 +76,14 @@ class QbittorrentClient(AuthenticatedClient):
         except (httpx2.HTTPStatusError, httpx2.RequestError) as e:
             await self._notify_http_exception(operation, e)
             raise
+
+    @override
+    async def check_connection(self) -> None:
+        await self.login()
+        if self.api_key:
+            await probe_status(
+                self._client, "/api/v2/app/version", await self._apply_auth()
+            )
 
     @override
     async def _apply_auth(self) -> dict:

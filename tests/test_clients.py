@@ -15,8 +15,10 @@ from clients.sonarr_client import SonarrClient
 from clients.tmdb_client import TmdbClient
 from core.config import get_settings
 from core.database import async_session
-from models.schemas import ServerCreate
+from models.schemas import ServerCreate, ServerUpdate
+from services import server_clients
 from services.server_service import ServerService
+from services.user_service import Result
 from tests.support import AppEnv
 
 CLIENT_MAPS = {
@@ -57,7 +59,103 @@ async def test_reloaded_client_keeps_proxy_and_is_closed_on_delete(
     assert client._client.is_closed
 
 
-async def test_added_server_is_ready_without_restart(env: AppEnv):
+class Site:
+    """新增服务器时访问到的网站；``reply`` 决定它如何回应。"""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx2.Request] = []
+        self.reply = httpx2.Response(200, json={"version": "4"})
+        self.error: Exception | None = None
+
+    def handle(self, request: httpx2.Request) -> httpx2.Response:
+        self.requests.append(request)
+        if self.error:
+            raise self.error
+        return self.reply
+
+
+@pytest.fixture
+def site(monkeypatch: pytest.MonkeyPatch) -> Site:
+    site = Site()
+    original = server_clients.create_http_client
+
+    def create(base_url: str) -> httpx2.AsyncClient:
+        client = original(base_url)
+        client._transport = httpx2.MockTransport(site.handle)
+        client._mounts = {}
+        return client
+
+    monkeypatch.setattr(server_clients, "create_http_client", create)
+    return site
+
+
+NOT_A_SERVER = "不是所选类型的服务器"
+
+
+@pytest.mark.parametrize(
+    ("reply", "reason"),
+    [
+        (httpx2.Response(401), "API Key 无效"),
+        (httpx2.Response(404), NOT_A_SERVER),
+        (httpx2.Response(302, headers={"Location": "/login"}), NOT_A_SERVER),
+        (httpx2.Response(200, html="<title>路由器</title>"), NOT_A_SERVER),
+        (httpx2.Response(502), "502"),
+        (None, "refused"),
+    ],
+)
+@pytest.mark.parametrize("kind", ["emby", "jellyfin", "sonarr", "radarr"])
+async def test_wrong_address_or_key_is_reported(
+    env: AppEnv, site: Site, kind: str, reply: httpx2.Response | None, reason: str
+):
+    """以前不会真正访问服务器，地址或密钥填错也提示“添加成功并已上线”。"""
+    if reply is None:
+        site.error = httpx2.ConnectError("refused")
+    else:
+        site.reply = reply
+    async with async_session() as session:
+        service = ServerService(env.app, session)
+        result = await service.add_server(
+            ServerCreate(name="s", server_type=kind, url="http://s.test", api_key="k")
+        )
+        assert not result.success and reason in result.message
+        assert not await service.server_repo.get_all()
+    assert not getattr(env.app.state, CLIENT_MAPS[kind])
+    assert len(site.requests) == 1
+
+
+async def test_connection_check_looks_like_other_requests(env: AppEnv, site: Site):
+    """部分防火墙按 User-Agent 放行，校验请求必须与正常请求一致。"""
+    server = ServerCreate(
+        name="s", server_type="sonarr", url="http://s.test", api_key="k"
+    )
+    async with async_session() as session:
+        assert (await ServerService(env.app, session).add_server(server)).success
+    (client,) = env.app.state.sonarr_clients.values()
+    await client.get("/any", raw=True)
+    first, second = site.requests
+    assert first.headers["user-agent"] == second.headers["user-agent"]
+
+
+async def test_hidden_key_is_not_sent_to_another_host(env: AppEnv, site: Site):
+    server_id = await env.add_server(server_type="sonarr", url="http://sonarr.test")
+
+    async def update(**fields: Any) -> Result:
+        async with async_session() as session:
+            service = ServerService(env.app, session)
+            server = await service.server_repo.get_by_id(server_id)
+            assert server is not None
+            return await service.update_server(server, ServerUpdate(**fields))
+
+    for api_key in (None, "******"):
+        result = await update(url="http://attacker.test", api_key=api_key)
+        assert not result.success and "重新填写" in result.message
+    assert not site.requests
+    assert (await update(url="http://sonarr.test:8989")).success
+    assert (await update(url="http://new.test", api_key="new")).success
+    assert site.requests[-1].headers["x-api-key"] == "new"
+
+
+async def test_added_server_is_ready_without_restart(env: AppEnv, site: Site):
     async with async_session() as session:
         result = await ServerService(env.app, session).add_server(
             ServerCreate(

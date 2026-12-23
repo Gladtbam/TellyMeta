@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.scheduler_jobs import remove_server_lifecycle_jobs
 from core.telegram_message import TelegramMessage
+from core.url_utils import is_same_host
 from core.user_policy import serialize_server_default_user_policy
 from models.events import (
     NotificationRouteCategory,
@@ -80,7 +81,7 @@ class ServerService:
         """登记服务器客户端并立即校验登录；失败时释放客户端并抛出原始异常。"""
         client = await register_server_client(self.app, server)
         try:
-            await client.login()
+            await client.check_connection()
         except Exception:
             await release_server_client(self.app, server.id)
             raise
@@ -95,7 +96,7 @@ class ServerService:
         """
         try:
             client = await register_server_client(self.app, server)
-            await client.login()
+            await client.check_connection()
         except _CONNECT_ERRORS as exc:
             logger.warning("服务器 {} 配置已更新但连接失败: {}", server.name, exc)
             return str(exc) or type(exc).__name__
@@ -200,6 +201,11 @@ class ServerService:
 
         if data.api_key and data.api_key != _MASKED_API_KEY:
             changes["api_key"] = data.api_key
+        elif server.api_key and not is_same_host(
+            server.url, changes.get("url", server.url)
+        ):
+            # 否则任何管理员都能把地址改成自己的服务器来取得已隐藏的密钥
+            raise ValueError("更换了服务器地址，请重新填写 API Key 或密码")
         if data.qb_username is not None:
             changes["qb_username"] = data.qb_username.strip() or None
         if "qb_server_id" in data.model_fields_set:

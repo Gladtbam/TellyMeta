@@ -31,6 +31,10 @@ _TELEGRAM_TAG_RE = re.compile(
 )
 
 
+# Telegram 单条消息的上限，按 UTF-16 单元计算（表情等字符占两个）
+_MAX_MESSAGE_UNITS = 4096
+
+
 def _truncate_text(value: Any, limit: int) -> str:
     """将文本安全裁剪至指定长度并附加省略号。"""
     if value is None:
@@ -236,6 +240,11 @@ def _make_rendered(
 ) -> RenderedNotification:
     """统一标准化换行、裁剪标题长度并生成安全双端通知输出。"""
     normalized_html = TelegramMessage.collapse_blank_lines(telegram_html)
+    visible_text = _telegram_html_to_plain(normalized_html)
+    if len(visible_text.encode("utf-16-le")) // 2 > _MAX_MESSAGE_UNITS:
+        # 超长消息会被 Telegram 拒绝；放弃排版也要保证送达
+        clipped = _truncate_text(visible_text, _MAX_MESSAGE_UNITS // 2)
+        normalized_html = html.escape(clipped)
     normalized_summary = (
         TelegramMessage.collapse_blank_lines(plain_summary)
         if plain_summary is not None

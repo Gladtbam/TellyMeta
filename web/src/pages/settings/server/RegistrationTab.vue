@@ -65,7 +65,7 @@ const canAnnounce = computed(() => ['open', 'count', 'time'].includes(form.value
 
   <AppSection title="有效期">
     <NumberField v-model="form.registration_expiry_months" label="新账号有效期" unit="个月" :min="1" />
-    <NumberField v-model="form.code_expiry_days" label="激活码有效期" unit="天" :min="1" />
+    <NumberField v-model="form.code_expiry_days" label="激活码有效期" unit="天" :min="1" :max="36500" />
   </AppSection>
 
   <AppSection title="用户协议">

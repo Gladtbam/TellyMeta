@@ -1,0 +1,235 @@
+"""设置与告警：一次误填不能让程序无法启动，外部内容不能让告警失效。"""
+
+import logging
+from datetime import timedelta
+from typing import Any
+
+import httpx2
+import pytest
+from fastapi import FastAPI
+from telethon.extensions import html as telegram_html
+
+import core.initialization
+import core.lifespan
+from clients.jellyfin_client import JellyfinClient
+from core.config import setup_logging
+from core.database import async_session
+from core.time_utils import utc_now
+from repositories.config_repo import ConfigRepository
+from services.notification_renderer import (
+    ExternalServerErrorPayload,
+    MediaAuthRiskPayload,
+    NotificationRenderer,
+)
+from services.notification_service import attach_external_client_hooks
+from tests.support import AppEnv, FakeTelegram, login
+
+POLICY = {
+    "verification_timeout_minutes": 5,
+    "account_delete_grace_days": 7,
+    "account_renew_advance_days": 7,
+    "request_expire_days": 7,
+}
+BAD_SETTINGS = [
+    ("llm", {"ai_api_key": "k", "ai_base_url": "http://[::1/v1"}),
+    ("llm", {"ai_api_key": "k", "ai_base_url": "https://api.open\nai.com/v1"}),
+    ("llm", {"ai_api_key": "k", "ai_base_url": "api.openai.com/v1"}),
+    ("llm", {"ai_api_key": "密钥", "ai_base_url": "https://api.openai.com/v1"}),
+    ("ops", {"schedule_request_expire_hours": 10**11}),
+    ("ops", {"schedule_nsfw_retry_minutes": 10**9}),
+    ("ops", {"db_backup_retention_days": 10**7}),
+    ("traffic", {"udp_host": "a" * 70}),
+    ("traffic", {"udp_host": "0..0.0.0"}),
+    ("traffic", {"flush_interval_seconds": 10**12}),
+    ("policy", {**POLICY, "account_delete_grace_days": 10**7}),
+    ("policy", {**POLICY, "account_renew_advance_days": 10**7}),
+    ("policy", {**POLICY, "request_expire_days": 10**7}),
+    ("policy", {**POLICY, "verification_timeout_minutes": 10**12}),
+]
+
+
+async def save(values: dict[str, str]) -> None:
+    async with async_session() as session:
+        for key, value in values.items():
+            await ConfigRepository(session).set_settings(key, value)
+
+
+@pytest.mark.parametrize(("page", "body"), BAD_SETTINGS)
+async def test_harmful_settings_are_refused(
+    api: httpx2.AsyncClient, page: str, body: dict[str, Any]
+):
+    async def current() -> dict[str, Any]:
+        response = await api.get("/api/settings/system", headers=login(1))
+        assert response.status_code == 200
+        return response.json()
+
+    before = await current()
+    url = f"/api/settings/system/{page}"
+    response = await api.post(url, json=body, headers=login(1))
+    assert response.status_code in (200, 400, 422)
+    assert not response.json()["success"]
+    assert await current() == before
+
+
+async def test_startup_survives_harmful_saved_settings(
+    live_env: AppEnv, monkeypatch: pytest.MonkeyPatch
+):
+    """旧版本可能已经保存了这些值，升级后必须仍能启动，否则只能手动改数据库。"""
+    await save(
+        {
+            ConfigRepository.KEY_ENABLE_LLM_TRANSLATE: "true",
+            ConfigRepository.KEY_AI_API_KEY: "k",
+            ConfigRepository.KEY_AI_BASE_URL: "http://[::1/v1",
+            ConfigRepository.KEY_TRAFFIC_UDP_HOST: "0..0.0.0",
+            ConfigRepository.KEY_SCHEDULE_REQUEST_EXPIRE_HOURS: str(10**11),
+            ConfigRepository.KEY_SCHEDULE_BACKUP_DB_DAY: "99",
+            ConfigRepository.KEY_ACCOUNT_DELETE_GRACE_DAYS: str(10**7),
+        }
+    )
+    server_id, media = await live_env.add_media_server("emby")
+    await live_env.add_user(9)
+    await live_env.add_account(9, server_id, media.add_user("u9"))
+    await live_env.update_account(
+        9, server_id, expires_at=utc_now() - timedelta(minutes=5)
+    )
+    monkeypatch.setattr(core.lifespan, "TelethonClientWarper", FakeTelegram)
+    app = FastAPI()
+    async with core.lifespan.lifespan(app):
+        assert app.state.scheduler.running
+        assert app.state.ai_client is None
+        jobs = {job.id for job in app.state.scheduler.get_jobs()}
+        assert {"expire_pending_media_requests", "auto_backup_db"} <= jobs
+
+
+async def test_old_unlimited_code_expiry_can_still_be_edited(
+    api: httpx2.AsyncClient, live_env: AppEnv
+):
+    """旧版本允许填写任意有效期，升级后服务器设置仍要能打开并保存。"""
+    server_id, _ = await live_env.add_media_server("emby", code_expiry_days=10**8)
+    url = f"/api/settings/servers/{server_id}"
+    assert (await api.get("/api/settings/servers", headers=login(1))).status_code == 200
+    server = (await api.get(url, headers=login(1))).json()
+    body = {"code_expiry_days": server["code_expiry_days"]}
+    response = await api.patch(url, json=body, headers=login(1))
+    assert response.status_code == 200 and response.json()["success"]
+
+
+async def test_llm_key_is_not_sent_to_another_host(api: httpx2.AsyncClient):
+    async def update(key: str, url: str) -> bool:
+        body = {"ai_api_key": key, "ai_base_url": url}
+        response = await api.post(
+            "/api/settings/system/llm", json=body, headers=login(1)
+        )
+        return response.status_code < 400 and response.json()["success"]
+
+    assert await update("secret", "https://api.openai.com/v1")
+    assert not await update("******", "http://attacker.test/v1")
+    assert await update("******", "https://api.openai.com/v2")
+    assert await update("other", "http://attacker.test/v1")
+
+
+def test_login_attack_alert_fits_in_one_message():
+    """用户名由攻击者填写；过长的消息会被 Telegram 拒绝，并使后续告警进入冷却。"""
+    rendered = NotificationRenderer.render(
+        MediaAuthRiskPayload(
+            server_name="Emby",
+            username="<b>" * 3000,
+            client_name="C" * 5000,
+            device_name="😀" * 5000,
+            remote_ip="203.0.113.7",
+            failure_count=3,
+            window_minutes=5,
+        )
+    )
+    text, _ = telegram_html.parse(rendered.telegram_html)
+    assert len(text.encode("utf-16-le")) // 2 < 1000
+    assert "203.0.113.7" in text and "Emby" in text
+
+
+def test_any_oversized_notification_is_shortened():
+    rendered = NotificationRenderer.render(
+        ExternalServerErrorPayload(
+            server_name="😀<b>" * 3000,
+            server_type="emby",
+            operation="GET /",
+            status_code=500,
+            error_message="x",
+        )
+    )
+    text, _ = telegram_html.parse(rendered.telegram_html)
+    assert 1000 < len(text.encode("utf-16-le")) // 2 <= 4096
+
+
+async def test_endpoint_error_does_not_hide_an_outage(
+    env: AppEnv, monkeypatch: pytest.MonkeyPatch
+):
+    keys: list[str] = []
+
+    async def capture(_app: Any, _payload: Any, **kwargs: Any) -> bool:
+        keys.append(kwargs["source_key"])
+        return True
+
+    monkeypatch.setattr(
+        "services.notification_service.emit_notification_safely", capture
+    )
+
+    async def skip(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr("clients.base_client.asyncio.sleep", skip)
+    is_down = False
+
+    def handle(_request: httpx2.Request) -> httpx2.Response:
+        if is_down:
+            raise httpx2.ConnectError("refused")
+        return httpx2.Response(500)
+
+    http = httpx2.AsyncClient(
+        base_url="http://m", transport=httpx2.MockTransport(handle)
+    )
+    client = JellyfinClient(http, "k", "jf")
+    attach_external_client_hooks(
+        client, app=env.app, server_id=1, server_name="jf", server_type="jellyfin"
+    )
+    with pytest.raises(httpx2.HTTPStatusError):
+        await client.get("/Users")
+    is_down = True
+    with pytest.raises(httpx2.ConnectError):
+        await client.get("/Users")
+    endpoint_key, outage_key = keys[0], keys[-1]
+    assert endpoint_key != outage_key
+
+
+async def test_old_plaintext_is_purged_after_a_crash(
+    env: AppEnv, monkeypatch: pytest.MonkeyPatch
+):
+    """加密已提交但旧值尚未从文件中清除时中断，下次启动要继续清理。"""
+    results = iter([False, True])
+    calls = 0
+
+    async def purge() -> bool:
+        nonlocal calls
+        calls += 1
+        return next(results)
+
+    monkeypatch.setattr(core.initialization, "_purge_sqlite_free_pages", purge)
+    key = ConfigRepository.KEY_SECRET_PURGE_PENDING
+    await save({key: "true"})
+    for expected in (1, 2, 2):
+        ConfigRepository.cache.pop(key, None)  # 每次启动时缓存都是空的
+        await core.initialization._purge_old_secrets()
+        assert calls == expected
+
+
+def test_webhook_token_is_not_logged(capsys: pytest.CaptureFixture[str]):
+    setup_logging()
+    access = logging.getLogger("uvicorn.access")
+    try:
+        for method in ("GET", "POST", "PUT"):
+            access.error('- "%s /webhook/emby?token=SECRET HTTP/1.1" 405', method)
+        access.error('- "GET /webapp/ HTTP/1.1" 200')
+        output = capsys.readouterr().err
+    finally:
+        with capsys.disabled():
+            setup_logging()
+    assert "SECRET" not in output and "/webapp/" in output

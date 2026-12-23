@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.time_utils import utc_now
 from models.orm import ActiveCode
+from models.schemas import MAX_CODE_EXPIRY_DAYS
 
 
 class CodeRepository:
@@ -27,7 +28,7 @@ class CodeRepository:
         if expires is None:
             expires_at = datetime(2099, 12, 31, tzinfo=UTC)
         else:
-            expires_at = utc_now() + timedelta(days=expires)
+            expires_at = utc_now() + timedelta(days=min(expires, MAX_CODE_EXPIRY_DAYS))
 
         new_code = ActiveCode(
             code=code, type=code_type, expires_at=expires_at, server_id=server_id

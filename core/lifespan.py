@@ -104,9 +104,12 @@ def _start_scheduler(app: FastAPI) -> None:
                 if k not in ("day", "hour", "minute", "hours", "minutes")
             }
             merged_kwargs.update(trigger_args)
-            scheduler.add_job(job.func, trigger, **merged_kwargs)
-        else:
-            scheduler.add_job(job.func, job.trigger, **job.kwargs)
+            try:
+                scheduler.add_job(job.func, trigger, **merged_kwargs)
+                continue
+            except (ValueError, TypeError, OverflowError) as exc:
+                logger.error("定时任务 {} 的时间设置无效，改用默认值: {}", job_id, exc)
+        scheduler.add_job(job.func, job.trigger, **job.kwargs)
     scheduler.start()
 
 
@@ -138,7 +141,7 @@ async def _recover_runtime_state(app: FastAPI) -> None:
     # 根据全局流量总开关按需绑定 Nginx UDP 日志监听并启动周期刷盘协程
     try:
         await sync_traffic_listener(app)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         logger.error("启动 Nginx 流量 UDP 监听失败（已降级跳过）: {}", exc)
 
 
@@ -177,9 +180,10 @@ async def _shutdown(app: FastAPI) -> None:
     await _shutdown_step("服务器客户端", release_all_server_clients(app))
 
     # 先排空并停止异步通知队列，再断开 Telethon 与释放数据库引擎
+    # Docker 默认 10 秒后强制终止，须留出时间让未送达的通知转存到站内收件箱
     runtime = getattr(state, "notification_runtime", None)
     if runtime is not None:
-        await _shutdown_step("通知队列", runtime.stop(drain_timeout=10.0))
+        await _shutdown_step("通知队列", runtime.stop(drain_timeout=5.0))
 
     # 先停止自动重连，否则断开后会被重新连接
     await _shutdown_step("Telethon 工作协程", _cancel_task(state.telethon_worker))

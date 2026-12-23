@@ -658,9 +658,13 @@ def _render_arr_test(payload: ArrTestPayload) -> RenderedNotification:
     )
 
 
+# 登录失败的用户名、客户端与设备名由对方任意填写，过长会使告警超出 Telegram 的消息长度
+_MAX_NAME_LENGTH = 64
+
+
 def _render_media_auth_risk(payload: MediaAuthRiskPayload) -> RenderedNotification:
     """按 Notifiarr 紧凑运维卡片风格渲染 MEDIA_AUTH_RISK 登录认证风险告警。"""
-    user_display = payload.username or "未知"
+    user_display = _truncate_text(payload.username, _MAX_NAME_LENGTH) or "未知"
     fail_str = (
         f"{max(1, payload.failure_count)} 次 / {max(1, payload.window_minutes)} 分钟"
     )
@@ -668,19 +672,19 @@ def _render_media_auth_risk(payload: MediaAuthRiskPayload) -> RenderedNotificati
     if payload.remote_ip:
         net_parts.append(
             TelegramMessage.render_html(
-                t"🌐 <b>IP</b>: <code>{payload.remote_ip}</code>"
+                t"🌐 <b>IP</b>: <code>{_truncate_text(payload.remote_ip, _MAX_NAME_LENGTH)}</code>"
             )
         )
     if payload.client_name:
         net_parts.append(
             TelegramMessage.render_html(
-                t"📱 <b>客户端</b>: <code>{payload.client_name}</code>"
+                t"📱 <b>客户端</b>: <code>{_truncate_text(payload.client_name, _MAX_NAME_LENGTH)}</code>"
             )
         )
     if payload.device_name:
         net_parts.append(
             TelegramMessage.render_html(
-                t"💻 <b>设备</b>: <code>{payload.device_name}</code>"
+                t"💻 <b>设备</b>: <code>{_truncate_text(payload.device_name, _MAX_NAME_LENGTH)}</code>"
             )
         )
     net_line = " · ".join(net_parts)
@@ -717,7 +721,7 @@ def _render_media_user_locked_out(
         t"""\
         🔒 <b>媒体账号已被服务器锁定</b>
 
-        👤 <b>媒体账号</b>: <code>{payload.media_user_name}</code>{id_part:raw}
+        👤 <b>媒体账号</b>: <code>{_truncate_text(payload.media_user_name, _MAX_NAME_LENGTH)}</code>{id_part:raw}
 
         🖥️ <code>{payload.server_name}</code> · #运维告警 #账号锁定""",
         collapse_blank_lines=True,

@@ -53,6 +53,7 @@ from models.events import (
 )
 from models.orm import MEDIA_SERVER_TYPES, NotificationRoute, ServerInstance, ServerType
 from models.schemas import (
+    MAX_CODE_EXPIRY_DAYS,
     AdminDto,
     ArrServerDto,
     BindingUpdate,
@@ -127,6 +128,8 @@ def mask_server_data(server: ServerInstance) -> dict:
     """脱敏并转换 ServerInstance"""
     data = {c.name: getattr(server, c.name) for c in server.__table__.columns}
     data["api_key"] = "******"
+    # 旧版本不限制有效期；超出上限的值原样返回会使整页设置无法保存
+    data["code_expiry_days"] = min(data["code_expiry_days"], MAX_CODE_EXPIRY_DAYS)
 
     # 路径映射 JSON -> List
     pm = data.get("path_mappings")

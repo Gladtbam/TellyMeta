@@ -102,6 +102,10 @@ class LibraryDto(BaseModel):
     binding: BindingDto | None = None
 
 
+# 激活码有效期的上限；过大的值会使日期运算溢出
+MAX_CODE_EXPIRY_DAYS = 36500
+
+
 class BindingUpdate(BaseModel):
     """更新绑定请求"""
 
@@ -193,7 +197,7 @@ class ServerCreate(BaseModel):
     registration_external_parser: str | None = None
     registration_expiry_months: int = Field(default=1, ge=1)
     registration_pin_announcement: bool = False
-    code_expiry_days: int = 30
+    code_expiry_days: int = Field(default=30, le=MAX_CODE_EXPIRY_DAYS)
     nsfw_enabled: bool = True
     allow_subtitle_upload: bool = True
     allow_request: bool = False
@@ -253,7 +257,7 @@ class ServerUpdate(BaseModel):
     registration_external_url: str | None = None
     registration_external_parser: str | None = None
     registration_pin_announcement: bool | None = None
-    code_expiry_days: int | None = None
+    code_expiry_days: int | None = Field(default=None, le=MAX_CODE_EXPIRY_DAYS)
     nsfw_enabled: bool | None = None
     allow_subtitle_upload: bool | None = None
     allow_request: bool | None = None

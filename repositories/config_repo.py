@@ -50,6 +50,7 @@ class ConfigRepository:
     KEY_ENABLE_POINTS = "system:enable_points"
     KEY_ENABLE_VERIFICATION = "system:enable_verification"
     KEY_ENABLE_CLEANUP_INACTIVE_USERS = "system:enable_cleanup_inactive_users"
+    KEY_SECRET_PURGE_PENDING = "system:secret_purge_pending"
     KEY_PENDING_NSFW_REVOKES = "system:pending_nsfw_revokes"
     KEY_ENABLE_MKV_PROCESS = "system:enable_mkv_process"
     KEY_MKV_EXCLUDE_KEYWORDS = "system:mkv_exclude_keywords"
@@ -107,6 +108,10 @@ class ConfigRepository:
     KEY_POINTS_DISCOUNT_PIN_MESSAGE_ID = "points:discount_pin_message_id"
 
     # Policy / Grace Period Keys
+    # 时间类配置的上限；过大的值会使日期运算溢出，导致任务失败甚至程序无法启动
+    MAX_DAYS = 36500
+    MAX_INTERVAL_HOURS = 720
+    MAX_INTERVAL_MINUTES = 10080
     KEY_VERIFICATION_TIMEOUT_MINUTES = "policy:verification_timeout_minutes"
     KEY_ACCOUNT_DELETE_GRACE_DAYS = "policy:account_delete_grace_days"
     KEY_ACCOUNT_RENEW_ADVANCE_DAYS = "policy:account_renew_advance_days"
@@ -466,15 +471,19 @@ class ConfigRepository:
         }
 
     @staticmethod
-    def _parse_int(raw: str | None, default: int, minimum: int = 0) -> int:
-        """将配置字符串解析为不小于 ``minimum`` 的整数，无效时返回默认值。"""
+    def _parse_int(
+        raw: str | None, default: int, minimum: int = 0, maximum: int | None = None
+    ) -> int:
+        """将配置字符串解析为不小于 ``minimum`` 的整数，无效时返回默认值，过大时取 ``maximum``。"""
         if not raw or not raw.strip():
             return default
         try:
             val = int(raw.strip())
-            return val if val >= minimum else default
         except ValueError:
             return default
+        if val < minimum:
+            return default
+        return val if maximum is None else min(val, maximum)
 
     @staticmethod
     def _parse_float(raw: str | None, default: float, minimum: float = 0.0) -> float:
@@ -778,16 +787,19 @@ class ConfigRepository:
         """从配置键值字典解析验证超时与账号/求片宽限期配置。"""
         return {
             "verification_timeout_minutes": cls._parse_int(
-                source.get(cls.KEY_VERIFICATION_TIMEOUT_MINUTES), 5, 1
+                source.get(cls.KEY_VERIFICATION_TIMEOUT_MINUTES),
+                5,
+                1,
+                cls.MAX_INTERVAL_MINUTES,
             ),
             "account_delete_grace_days": cls._parse_int(
-                source.get(cls.KEY_ACCOUNT_DELETE_GRACE_DAYS), 7, 0
+                source.get(cls.KEY_ACCOUNT_DELETE_GRACE_DAYS), 7, 0, cls.MAX_DAYS
             ),
             "account_renew_advance_days": cls._parse_int(
-                source.get(cls.KEY_ACCOUNT_RENEW_ADVANCE_DAYS), 7, 0
+                source.get(cls.KEY_ACCOUNT_RENEW_ADVANCE_DAYS), 7, 0, cls.MAX_DAYS
             ),
             "request_expire_days": cls._parse_int(
-                source.get(cls.KEY_REQUEST_EXPIRE_DAYS), 7, 1
+                source.get(cls.KEY_REQUEST_EXPIRE_DAYS), 7, 1, cls.MAX_DAYS
             ),
         }
 
@@ -878,13 +890,19 @@ class ConfigRepository:
                 source.get(cls.KEY_SCHEDULE_BACKUP_DB_TIME), "04:00"
             ),
             "schedule_request_expire_hours": cls._parse_int(
-                source.get(cls.KEY_SCHEDULE_REQUEST_EXPIRE_HOURS), 1, 1
+                source.get(cls.KEY_SCHEDULE_REQUEST_EXPIRE_HOURS),
+                1,
+                1,
+                cls.MAX_INTERVAL_HOURS,
             ),
             "schedule_nsfw_retry_minutes": cls._parse_int(
-                source.get(cls.KEY_SCHEDULE_NSFW_RETRY_MINUTES), 10, 1
+                source.get(cls.KEY_SCHEDULE_NSFW_RETRY_MINUTES),
+                10,
+                1,
+                cls.MAX_INTERVAL_MINUTES,
             ),
             "db_backup_retention_days": cls._parse_int(
-                source.get(cls.KEY_DB_BACKUP_RETENTION_DAYS), 7, 0
+                source.get(cls.KEY_DB_BACKUP_RETENTION_DAYS), 7, 0, cls.MAX_DAYS
             ),
         }
 

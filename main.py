@@ -4,6 +4,7 @@ from core.config import get_settings, setup_logging
 from core.errors import register_exception_handlers
 from core.initialization import run_db_migrations
 from core.lifespan import lifespan
+from core.request_guard import RequestGuard
 from core.static_files import mount_miniapp
 from routes.health import router as health_router
 from routes.member_services_api import router as member_services_router
@@ -23,6 +24,7 @@ app = FastAPI(
     openapi_url=None,
     max_body_size=MAX_REQUEST_BODY_BYTES,
 )
+app.add_middleware(RequestGuard)
 app.include_router(health_router)
 app.include_router(webhooks_router)
 app.include_router(settings_router)

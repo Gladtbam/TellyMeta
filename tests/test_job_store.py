@@ -95,3 +95,14 @@ async def test_scheduler_survives_store_failure(
     await asyncio.sleep(1)
     assert "second" in finished
     scheduler.shutdown()
+
+
+async def test_job_still_runs_after_a_short_stall(tmp_path: Path):
+    """默认只容忍 1 秒延迟，事件循环短暂繁忙就会跳过当天的结算或备份。"""
+    scheduler = create_scheduler(f"sqlite+aiosqlite:///{tmp_path / 'jobs.db'}")
+    scheduler.start()
+    late = after(-120)
+    scheduler.add_job(job, "date", run_date=late, args=["late"], id="late")
+    await asyncio.sleep(0.5)
+    scheduler.shutdown()
+    assert finished == ["late"]

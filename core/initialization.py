@@ -22,6 +22,7 @@ from core.database import (
     async_session,
 )
 from core.telegram_manager import TelethonClientWarper
+from repositories.config_repo import ConfigRepository
 from repositories.secret_repo import SecretRepository
 from repositories.telegram_repo import TelegramRepository
 
@@ -164,11 +165,22 @@ async def protect_stored_secrets() -> None:
             encrypted,
             BACKUP_DIR,
         )
-    if IS_SQLITE and (encrypted or rotated):
-        await _purge_sqlite_free_pages()
+    if IS_SQLITE:
+        await _purge_old_secrets()
 
 
-async def _purge_sqlite_free_pages() -> None:
+async def _purge_old_secrets() -> None:
+    """清除加密前的旧值；上次加密后未能完成清理时也会继续。"""
+    key = ConfigRepository.KEY_SECRET_PURGE_PENDING
+    async with async_session() as session:
+        is_pending = await ConfigRepository(session).get_settings(key) == "true"
+    # VACUUM 需要独占数据库，不能在会话打开期间执行
+    if is_pending and await _purge_sqlite_free_pages():
+        async with async_session() as session:
+            await ConfigRepository(session).set_settings(key, "false")
+
+
+async def _purge_sqlite_free_pages() -> bool:
     """重建 SQLite 文件以清除空闲页中残留的旧值，否则备份会一并复制这些内容。"""
     try:
         engine = async_engine.execution_options(isolation_level="AUTOCOMMIT")
@@ -176,7 +188,9 @@ async def _purge_sqlite_free_pages() -> None:
             await conn.execute(text("VACUUM"))
             await conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
     except SQLAlchemyError as exc:
-        logger.error("清理数据库文件中的旧密钥残留失败，请手动执行 VACUUM: {}", exc)
+        logger.error("清理数据库文件中的旧密钥残留失败，下次启动时重试: {}", exc)
+        return False
+    return True
 
 
 def check_mkvtoolnix() -> bool:

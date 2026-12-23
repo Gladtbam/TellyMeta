@@ -76,7 +76,9 @@ def setup_logging():
 
     def console_filter(record):
         message = record["message"]
-        return "POST /webhook/" not in message and "GET /healthz " not in message
+        # Webhook 地址中可能带有 Token，任何请求方法的访问日志都不能记录
+        is_webhook = "/webhook/" in message and " HTTP/" in message
+        return not is_webhook and "GET /healthz " not in message
 
     logger.add(
         sys.stderr,

@@ -10,6 +10,7 @@ from clients.base_client import list_parser
 class ArrClient[RootFolderT: BaseModel, QualityProfileT: BaseModel](ApiKeyClient):
     """Sonarr / Radarr v3 API 的公共客户端：鉴权头、路径映射与通用资源查询。"""
 
+    _status_path = "/api/v3/system/status"
     _root_folder_model: type[RootFolderT]
     _quality_profile_model: type[QualityProfileT]
 

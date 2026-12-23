@@ -1052,9 +1052,12 @@ def attach_external_client_hooks(
     source_key = f"client:{server_type}:{server_id}"
 
     async def _on_error(
-        operation: str, status_code: int | None, error_message: str
+        operation: str, status_code: int | None, error_message: str, service_down: bool
     ) -> None:
-        """外部客户端请求异常时向统一管线发射带同源冷却的告警事件。"""
+        """外部客户端请求异常时向统一管线发射带同源冷却的告警事件。
+
+        单个接口报错与整个服务不可用分开冷却，否则前者会使随后真正的离线告警被静默。
+        """
         await emit_notification_safely(
             app,
             ExternalServerErrorPayload(
@@ -1065,7 +1068,7 @@ def attach_external_client_hooks(
                 error_message=error_message,
             ),
             server_id=server_id,
-            source_key=source_key,
+            source_key=source_key if service_down else f"{source_key}:endpoint",
         )
 
     async def _on_recovered(operation: str) -> None:

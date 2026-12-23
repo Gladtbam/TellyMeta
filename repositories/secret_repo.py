@@ -109,6 +109,11 @@ class SecretRepository:
                 rotated += 1
             else:
                 encrypted += 1
+        if encrypted or rotated:
+            # 与密文同一事务写入：清理旧值前若进程中断，下次启动仍会继续
+            await ConfigRepository(self.session).set_settings(
+                ConfigRepository.KEY_SECRET_PURGE_PENDING, "true"
+            )
         await self.session.commit()
         return encrypted, rotated
 

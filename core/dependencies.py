@@ -138,6 +138,8 @@ async def get_server_by_token(
     repo = ServerRepository(session)
     server = await repo.get_by_token(token)
     if not server:
+        # 等待前先归还数据库连接，否则大量无效请求会占满连接池
+        await session.rollback()
         # 轻微延迟以降低暴力枚举 Token 的速率
         await asyncio.sleep(0.1)
         raise HTTPException(status_code=403, detail="无效的 Webhook Token")

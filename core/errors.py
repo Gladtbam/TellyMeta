@@ -54,6 +54,25 @@ def build_error_payload(code: str, message: str) -> dict[str, object]:
     }
 
 
+def http_error_response(exc: HTTPException) -> JSONResponse:
+    """将 HTTPException 转换为统一格式的错误响应。"""
+    # 兼容直接使用 HTTPException(detail="...") 或 dict detail 的路由与鉴权依赖
+    default_code = _STATUS_CODE_MAP.get(exc.status_code, f"HTTP_{exc.status_code}")
+    if isinstance(exc.detail, dict):
+        code = str(exc.detail.get("code") or default_code)
+        message = str(
+            exc.detail.get("message") or exc.detail.get("detail") or "请求失败"
+        )
+    else:
+        code = default_code
+        message = str(exc.detail) if exc.detail else "请求失败"
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=build_error_payload(code, message),
+        headers=exc.headers,
+    )
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """为 FastAPI 应用注册统一的 HTTPException 与参数校验异常处理器。
 
@@ -72,23 +91,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def http_exception_handler(
         request: Request, exc: HTTPException
     ) -> JSONResponse:
-        # 兼容直接使用 HTTPException(detail="...") 或 dict detail 的路由与鉴权依赖
-        if isinstance(exc.detail, dict):
-            code = str(
-                exc.detail.get("code")
-                or _STATUS_CODE_MAP.get(exc.status_code, f"HTTP_{exc.status_code}")
-            )
-            message = str(
-                exc.detail.get("message") or exc.detail.get("detail") or "请求失败"
-            )
-        else:
-            code = _STATUS_CODE_MAP.get(exc.status_code, f"HTTP_{exc.status_code}")
-            message = str(exc.detail) if exc.detail else "请求失败"
-        return JSONResponse(
-            status_code=exc.status_code,
-            content=build_error_payload(code, message),
-            headers=exc.headers,
-        )
+        return http_error_response(exc)
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(

@@ -36,6 +36,7 @@ class MediaServerClient[
     子类声明响应模型，并实现两端协议不同的部分（鉴权头、建号、改密、媒体项与媒体库查询）。
     """
 
+    _status_path = "/System/Info"
     product_name: ClassVar[str]
     _user_model: ClassVar[type[BaseModel]]
     _policy_model: ClassVar[type[BaseModel]]

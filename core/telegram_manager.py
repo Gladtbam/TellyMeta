@@ -104,7 +104,10 @@ class TelethonClientWarper:
                     "rdns": True,
                 }
             except (ValueError, KeyError, TypeError) as e:
-                logger.error("无法解析代理URL {}: {}", settings.proxy, e)
+                # 代理地址可能包含密码，不能写入日志
+                logger.error(
+                    "无法解析 .env 中的 proxy，将直接连接: {}", type(e).__name__
+                )
 
         kwargs = {}
         if proxy_dict:

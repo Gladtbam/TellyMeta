@@ -3,6 +3,7 @@ services:
     image: ghcr.io/gladtbam/tellymeta:latest
     container_name: tellymeta
     restart: unless-stopped
+    stop_grace_period: 30s
   
     ports:
       # 仅允许本机访问，由同一台机器上的 Nginx 通过 HTTPS 对外提供服务

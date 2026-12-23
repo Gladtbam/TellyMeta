@@ -1,7 +1,9 @@
 import contextlib
 
+import httpx2
 from apscheduler.triggers.cron import CronTrigger
 from fastapi import FastAPI
+from loguru import logger
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +15,7 @@ from clients.sonarr_client import SonarrClient
 from core.config import get_settings
 from core.scheduler_jobs import apply_ops_schedules
 from core.telegram_manager import TelethonClientWarper
+from core.url_utils import is_http_url, is_same_host
 from models.emby import MediaFolder
 from models.orm import ServerType
 from models.schemas import (
@@ -55,6 +58,8 @@ from services.watch_time_service import (
 
 settings = get_settings()
 
+_MAX_INTERVAL_SECONDS = 3600
+
 
 class SettingsServices:
     def __init__(self, app: FastAPI, session: AsyncSession) -> None:
@@ -76,13 +81,16 @@ class SettingsServices:
             启用且配置了 API Key 时返回新建的 ``AIClientWarper``，否则返回 ``None``。
         """
         old_client: AIClientWarper | None = getattr(self.app.state, "ai_client", None)
+        self.app.state.ai_client = None
         if old_client is not None:
             with contextlib.suppress(Exception):
                 await old_client.close()
 
         llm_cfg = await self.config_repo.get_llm_config()
-        if llm_cfg["enable_llm_translate"] and llm_cfg["ai_api_key"]:
-            new_client = AIClientWarper(
+        if not llm_cfg["enable_llm_translate"] or not llm_cfg["ai_api_key"]:
+            return None
+        try:
+            self.app.state.ai_client = AIClientWarper(
                 base_url=llm_cfg["ai_base_url"],
                 api_key=llm_cfg["ai_api_key"],
                 model=llm_cfg["ai_model"],
@@ -93,11 +101,10 @@ class SettingsServices:
                 concurrency=llm_cfg["ai_concurrency"],
                 proxy=settings.proxy,
             )
-            self.app.state.ai_client = new_client
-            return new_client
-
-        self.app.state.ai_client = None
-        return None
+        except (httpx2.InvalidURL, ValueError, TypeError) as exc:
+            # 翻译只是附加功能，配置有误时不能影响程序启动
+            logger.error("AI 翻译配置无效，已停用翻译: {}", exc)
+        return self.app.state.ai_client
 
     async def reload_metadata_clients(
         self,
@@ -455,7 +462,7 @@ class SettingsServices:
             elif key == ConfigRepository.KEY_ENABLE_TRAFFIC:
                 try:
                     await sync_traffic_listener(self.app)
-                except OSError as exc:
+                except (OSError, ValueError) as exc:
                     # 端口占用等监听启动异常时回滚开关状态，避免管理端显示开启但实际未监听
                     await self.config_repo.set_settings(key, current or default_val)
                     return Result(
@@ -511,8 +518,25 @@ class SettingsServices:
         if payload.ai_concurrency < 1:
             return Result(success=False, message="并发数至少为 1")
 
+        if not is_http_url(base_url):
+            return Result(
+                success=False, message="Base URL 无效，应以 http:// 或 https:// 开头"
+            )
+
         # 保留掩码对应的已有密钥，仅在输入新密钥或显式清空时覆盖
         submitted_key = payload.ai_api_key.strip()
+        if not submitted_key.isascii():
+            return Result(
+                success=False, message="API Key 含有中文或全角字符，请重新复制"
+            )
+        saved = await self.config_repo.get_llm_config()
+        if (
+            submitted_key == "******"
+            and saved["ai_api_key"]
+            and not is_same_host(str(saved["ai_base_url"]), base_url)
+        ):
+            # 否则任何管理员都能把地址改成自己的服务器来取得已隐藏的密钥
+            return Result(success=False, message="更换了接口地址，请重新填写 API Key")
         if submitted_key != "******":
             await self.config_repo.set_settings(
                 ConfigRepository.KEY_AI_API_KEY, submitted_key
@@ -703,6 +727,17 @@ class SettingsServices:
         """
         if payload.verification_timeout_minutes < 1:
             return Result(success=False, message="入群验证超时时间至少为 1 分钟")
+        if payload.verification_timeout_minutes > ConfigRepository.MAX_INTERVAL_MINUTES:
+            return Result(success=False, message="入群验证超时时间不能超过 7 天")
+        days = (
+            payload.account_delete_grace_days,
+            payload.account_renew_advance_days,
+            payload.request_expire_days,
+        )
+        if max(days) > ConfigRepository.MAX_DAYS:
+            return Result(
+                success=False, message=f"天数不能超过 {ConfigRepository.MAX_DAYS}"
+            )
         if payload.account_delete_grace_days < 0:
             return Result(success=False, message="过期账号删除宽限期不能为负数")
         if payload.account_renew_advance_days < 0:
@@ -746,6 +781,10 @@ class SettingsServices:
             return Result(success=False, message="Emby 会话心跳间隔至少为 5 秒")
         if payload.disconnect_grace_seconds < 5:
             return Result(success=False, message="断线/无事件宽限窗口至少为 5 秒")
+        if max(payload.heartbeat_interval_seconds, payload.disconnect_grace_seconds) > (
+            _MAX_INTERVAL_SECONDS
+        ):
+            return Result(success=False, message="心跳间隔与宽限窗口不能超过 1 小时")
 
         items = {
             ConfigRepository.KEY_WATCH_TIME_DAILY_CAP_SECONDS: str(
@@ -809,6 +848,8 @@ class SettingsServices:
             return Result(success=False, message="UDP 监听端口必须在 1 到 65535 之间")
         if payload.flush_interval_seconds < 1:
             return Result(success=False, message="内存聚合刷盘间隔至少为 1 秒")
+        if payload.flush_interval_seconds > _MAX_INTERVAL_SECONDS:
+            return Result(success=False, message="内存聚合刷盘间隔不能超过 1 小时")
 
         prev_cfg = await self.config_repo.get_traffic_config()
         items = {
@@ -823,7 +864,7 @@ class SettingsServices:
 
         try:
             await sync_traffic_listener(self.app)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             # 监听重载失败时自动回滚到上一组可用 UDP 参数，防止配置与运行态撕裂
             await self.config_repo.set_settings(
                 ConfigRepository.KEY_TRAFFIC_UDP_HOST, str(prev_cfg["traffic_udp_host"])
@@ -835,7 +876,7 @@ class SettingsServices:
                 ConfigRepository.KEY_TRAFFIC_FLUSH_INTERVAL_SECONDS,
                 str(prev_cfg["traffic_flush_interval_seconds"]),
             )
-            with contextlib.suppress(OSError):
+            with contextlib.suppress(OSError, ValueError):
                 await sync_traffic_listener(self.app)
             return Result(success=False, message=f"UDP 监听绑定失败: {exc!s}")
 
@@ -927,8 +968,15 @@ class SettingsServices:
             return Result(success=False, message="超时求片检查间隔至少为 1 小时")
         if payload.schedule_nsfw_retry_minutes < 1:
             return Result(success=False, message="NSFW 撤权重试间隔至少为 1 分钟")
-        if payload.db_backup_retention_days < 0:
-            return Result(success=False, message="数据库备份保留天数不能为负数")
+        if payload.schedule_request_expire_hours > ConfigRepository.MAX_INTERVAL_HOURS:
+            return Result(success=False, message="超时求片检查间隔不能超过 30 天")
+        if payload.schedule_nsfw_retry_minutes > ConfigRepository.MAX_INTERVAL_MINUTES:
+            return Result(success=False, message="NSFW 撤权重试间隔不能超过 7 天")
+        if not 0 <= payload.db_backup_retention_days <= ConfigRepository.MAX_DAYS:
+            return Result(
+                success=False,
+                message=f"数据库备份保留天数应在 0 到 {ConfigRepository.MAX_DAYS} 之间",
+            )
 
         for key, value in normalized_days.items():
             await self.config_repo.set_settings(key, value)

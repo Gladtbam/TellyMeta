@@ -13,7 +13,8 @@ T_parser = TypeVar("T_parser")
 
 USER_AGENT = "TellyMeta/1.0"
 
-RequestErrorHook = Callable[[str, int | None, str], Awaitable[None]]
+# (操作, 状态码, 错误信息, 是否整个服务不可用)
+RequestErrorHook = Callable[[str, int | None, str, bool], Awaitable[None]]
 RequestRecoveredHook = Callable[[str], Awaitable[None]]
 
 
@@ -95,7 +96,7 @@ class BaseClient:
         """绑定或替换外部请求异常与恢复回调钩子。
 
         Args:
-            on_request_error: 请求失败后触发的异步回调 ``(operation, status_code, error_message)``。
+            on_request_error: 请求失败后触发的异步回调 ``(operation, status_code, error_message, service_down)``。
             on_request_recovered: 故障后首次恢复正常响应时触发的异步回调 ``(operation)``。
         """
         self._on_request_error = on_request_error
@@ -119,7 +120,9 @@ class BaseClient:
         if self._on_request_error is None:
             return
         try:
-            await self._on_request_error(operation, status_code, error_message)
+            await self._on_request_error(
+                operation, status_code, error_message, service_down
+            )
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.warning("执行客户端请求错误钩子失败: {}", exc)
 
@@ -497,6 +500,10 @@ class AuthenticatedClient(BaseClient):
     async def _apply_auth(self):
         """子类可以重写此方法以应用特定的认证头"""
         raise NotImplementedError("子类必须实现 _apply_auth 方法")
+
+    async def check_connection(self) -> None:
+        """确认地址与凭据可用，否则抛出异常；供保存服务器配置时即时校验。"""
+        await self.login()
 
     async def login(self):
         async with self._login_lock:

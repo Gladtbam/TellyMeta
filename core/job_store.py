@@ -102,4 +102,6 @@ def create_scheduler(database_url: str) -> AsyncIOScheduler:
             "memory": MemoryJobStore(),
         },
         timezone=get_configured_timezone(),
+        # 默认只容忍 1 秒延迟，事件循环短暂繁忙就会跳过当天的封禁、结算或备份
+        job_defaults={"misfire_grace_time": 3600, "coalesce": True},
     )
