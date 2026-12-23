@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <script src="common.js?v=20261222"></script>
-    <script src="watch_time.js?v=20261121"></script>
+    <script src="watch_time.js?v=20261222"></script>
     <title>用户资料详情</title>
     <style>
         :root {
@@ -903,7 +903,9 @@
 
                     const statusColor = resolveAccountStatusColor(acc);
                     let expiry = "未知";
-                    if (acc.expires_at) {
+                    if (acc.is_admin_bound) {
+                        expiry = '长期有效';
+                    } else if (acc.expires_at) {
                         const d = new Date(acc.expires_at);
                         expiry = `${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, '0')}-${d.getDate().toString().padStart(2, '0')}`;
                     }

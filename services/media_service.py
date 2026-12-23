@@ -1,7 +1,9 @@
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from httpx2 import HTTPError, HTTPStatusError
 from loguru import logger
@@ -9,6 +11,9 @@ from pydantic import BaseModel, ConfigDict
 
 from models.emby import MediaFolder
 from models.protocols import BaseItem, DeviceInfo, Library, User
+
+if TYPE_CHECKING:
+    from models.orm import MediaUser
 
 
 class ActiveSession(BaseModel):
@@ -92,6 +97,16 @@ class MediaService[
         raise NotImplementedError
 
     @abstractmethod
+    async def list_users(self) -> list[UserT]:
+        """获取服务器上的全部用户"""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def lock_user(self, user_id: str) -> None:
+        """立即阻止用户继续访问，直至重置密码并解除禁用"""
+        raise NotImplementedError
+
+    @abstractmethod
     async def get_user_info(self, user_id: str) -> UserT | None:
         """获取用户信息"""
         raise NotImplementedError
@@ -141,33 +156,42 @@ class MediaService[
 
 
 def compute_external_disabled_state(
-    *, is_banned: bool, is_traffic_suspended: bool
+    *, is_banned: bool, is_traffic_suspended: bool, is_security_locked: bool
 ) -> bool:
-    """计算外部媒体服务器账号组合禁用状态：过期封禁 OR 超流停用（遵循 ADR-0002）
+    """计算外部媒体服务器账号组合禁用状态：过期封禁 OR 超流停用 OR 安全锁定（遵循 ADR-0002）
 
     Args:
         is_banned: 账号是否处于过期封禁状态。
         is_traffic_suspended: 账号是否处于超流停用状态。
+        is_security_locked: 账号是否处于安全锁定状态。
 
     Returns:
         外部服务器 ``IsDisabled`` 应保持的目标布尔状态。
     """
-    return bool(is_banned or is_traffic_suspended)
+    return bool(is_banned or is_traffic_suspended or is_security_locked)
 
 
 async def delete_external_account(
-    client: MediaService[Any, Any, Any, Any],
-    *,
-    media_id: str,
-    user_id: int,
-    server_id: int,
-) -> Literal["deleted", "not_found"] | None:
+    client: MediaService[Any, Any, Any, Any] | None, account: MediaUser
+) -> Literal["deleted", "not_found", "unbound"] | None:
     """删除外部媒体账号，各删号入口共用同一套 404 与异常处理。
 
     Returns:
-        ``"deleted"`` 表示已删除，``"not_found"`` 表示外部账号本就不存在，两者均可继续清理本地记录；
+        ``"deleted"`` 表示已删除，``"not_found"`` 表示外部账号本就不存在，``"unbound"`` 表示目标是
+        绑定的服务器管理员账号、外部账号予以保留，三者均可继续清理本地记录；
         返回 ``None`` 表示删除失败，调用方须保留本地记录以便重试。
     """
+    media_id, user_id, server_id = account.media_id, account.id, account.server_id
+    if account.is_admin_bound:
+        logger.info(
+            "解除服务器管理员账号绑定，保留外部账号: user_id={}, server_id={}, media_id={}",
+            user_id,
+            server_id,
+            media_id,
+        )
+        return "unbound"
+    if client is None:
+        return None
     try:
         await client.delete_user(media_id)
     except Exception as exc:  # pylint: disable=broad-exception-caught

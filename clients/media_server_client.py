@@ -149,6 +149,25 @@ class MediaServerClient[
         await self.update_policy(user_id, policy)
 
     @override
+    async def lock_user(self, user_id: str) -> None:
+        """立即阻止用户继续访问，直至重置密码并解除禁用。
+
+        Emby 与 Jellyfin 均拒绝禁用管理员账号，故对管理员改为换成无人知晓的随机密码；
+        服务器在禁用账号或修改密码时都会吊销该用户已签发的全部访问令牌。
+
+        Raises:
+            ValueError: 用户或其策略不存在时抛出。
+        """
+        user = await self.get_user_info(user_id)
+        if user is None or user.Policy is None:
+            raise ValueError(f"未找到用户 {user_id}，无法锁定")
+        if user.Policy.IsAdministrator:
+            await self.post_password(user_id)
+            return
+        policy = user.Policy.model_copy(update={"IsDisabled": True}).model_dump()
+        await self.update_policy(user_id, policy)
+
+    @override
     async def get_active_sessions(self) -> list[ActiveSession]:
         """获取当前正在播放的结构化活跃会话列表。
 

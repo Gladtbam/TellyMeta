@@ -11,6 +11,7 @@ from models.emby import (
     DeviceInfo,
     MediaFolder,
     QueryResultBaseItemDto,
+    QueryResultUserDto,
     QueryResultVirtualFolderInfo,
     SessionInfo,
     UserDto,
@@ -120,6 +121,12 @@ class EmbyClient(
             logger.warning("获取 Emby 项目 {} 信息失败: {}", item_id, response)
             return None
         return response.Items[0]
+
+    @override
+    async def list_users(self) -> list[UserDto]:
+        """获取服务器上的全部用户。"""
+        page = await self.get("/Users/Query", response_model=QueryResultUserDto)
+        return (page.Items if page else None) or []
 
     @override
     async def post_password(self, user_id: str) -> str:

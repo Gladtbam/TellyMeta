@@ -169,14 +169,20 @@ def evaluate_watch_time_renewal(
         else 0
     )
     current_seconds = max(0, int(media_user.cycle_watch_time_seconds or 0))
-    is_open = is_watch_time_renewal_open(global_on, server)
+    is_open = not media_user.is_admin_bound and is_watch_time_renewal_open(
+        global_on, server
+    )
     if not is_open:
         return WatchTimeRenewalStatus(
             is_open=False,
             is_eligible=False,
             threshold_seconds=threshold_seconds,
             current_seconds=current_seconds,
-            status_text="当前服务器未开放保活续期",
+            status_text=(
+                "长期有效，无需保活续期"
+                if media_user.is_admin_bound
+                else "当前服务器未开放保活续期"
+            ),
             progress_percent=None,
         )
 

@@ -580,8 +580,9 @@ class UserService:
                 cycle_traffic = max(0, int(mu.cycle_traffic_bytes or 0))
                 pack_bytes = max(0, int(mu.traffic_pack_bytes or 0))
                 total_traffic = max(0, int(mu.total_traffic_bytes or 0))
+                is_admin_bound = bool(mu.is_admin_bound)
                 bal = calculate_traffic_balances(
-                    server.traffic_quota_bytes if server else 0,
+                    server.traffic_quota_bytes if server and not is_admin_bound else 0,
                     mu.cycle_traffic_adjustment_bytes,
                     cycle_traffic,
                     pack_bytes,
@@ -590,14 +591,21 @@ class UserService:
                 remaining_bytes = bal.base_remaining_bytes
                 total_remaining_bytes = bal.total_remaining_bytes
                 is_traffic_suspended = bool(mu.is_traffic_suspended)
-                if mu.is_banned and is_traffic_suspended:
-                    status_text = "🚫 封禁 · 超流停用"
-                elif mu.is_banned:
-                    status_text = "🚫 封禁"
-                elif is_traffic_suspended:
-                    status_text = "⛔ 超流停用"
-                else:
-                    status_text = "✅ 正常"
+                restrictions = [
+                    (emoji, label)
+                    for active, emoji, label in (
+                        (mu.is_security_locked, "🔒", "安全锁定"),
+                        (mu.is_banned, "🚫", "封禁"),
+                        (is_traffic_suspended, "⛔", "超流停用"),
+                    )
+                    if active
+                ]
+                status_text = (
+                    f"{restrictions[0][0]} "
+                    + " · ".join(label for _, label in restrictions)
+                    if restrictions
+                    else "✅ 正常"
+                )
 
                 media_accounts.append(
                     {
@@ -614,6 +622,8 @@ class UserService:
                         ),
                         "status_text": status_text,
                         "is_banned": mu.is_banned,
+                        "is_security_locked": mu.is_security_locked,
+                        "is_admin_bound": is_admin_bound,
                         "media_name": mu.media_name,
                         "expires_at": mu.expires_at,
                         "allow_subtitle_upload": (
@@ -633,7 +643,8 @@ class UserService:
                         "anchor_day": anchor_day,
                         "next_reset_at": next_reset_at,
                         "auto_renew": bool(mu.auto_renew),
-                        "auto_renew_open": is_auto_renew_open(
+                        "auto_renew_open": not is_admin_bound
+                        and is_auto_renew_open(
                             server,
                             watch_time_renewal_open=wt_status.is_open,
                             points_renew_open=enable_points_renew,
@@ -665,7 +676,7 @@ class UserService:
                         "allow_traffic_pack": (
                             bool(server.allow_traffic_pack) if server else False
                         ),
-                        "traffic_pack_open": pack_open,
+                        "traffic_pack_open": pack_open and not is_admin_bound,
                         "traffic_pack_points_mode": (
                             server.traffic_pack_points_mode if server else "fixed"
                         ),
@@ -673,7 +684,7 @@ class UserService:
                         "base_traffic_pack_cost_score": base_pack_cost,
                         "traffic_pack_size_gib": pack_size_gib,
                         "traffic_pack_unit_bytes": pack_unit_bytes,
-                        "can_points_renew": enable_points_renew,
+                        "can_points_renew": enable_points_renew and not is_admin_bound,
                         "can_generate_code": enable_points_generate_code,
                     }
                 )
@@ -1148,10 +1159,6 @@ class UserService:
                     server = await self.server_repo.get_by_id(sid)
                     server_name = server.name if server else f"Server {sid}"
                     client = self.media_clients.get(sid)
-                    if not client:
-                        has_media_failure = True
-                        logs.append(f"{server_name} 实例未连接，保留本地记录以便重试。")
-                        continue
 
                     async with get_account_lock(uid, sid):
                         # 以提交结束读快照：回滚会使外层仍在使用的 ORM 对象过期
@@ -1159,9 +1166,13 @@ class UserService:
                         mu = await self.media_repo.get_by_id(uid, sid, fresh=True)
                         if mu is None:
                             continue
-                        outcome = await delete_external_account(
-                            client, media_id=mu.media_id, user_id=uid, server_id=sid
-                        )
+                        if client is None and not mu.is_admin_bound:
+                            has_media_failure = True
+                            logs.append(
+                                f"{server_name} 实例未连接，保留本地记录以便重试。"
+                            )
+                            continue
+                        outcome = await delete_external_account(client, mu)
                         if outcome is None:
                             has_media_failure = True
                             logs.append(
@@ -1169,9 +1180,11 @@ class UserService:
                             )
                             continue
                         logs.append(
-                            f"已删除 {server_name} 上的账户。"
-                            if outcome == "deleted"
-                            else f"{server_name} 上的账户已不存在，已清理本地记录。"
+                            {
+                                "deleted": f"已删除 {server_name} 上的账户。",
+                                "not_found": f"{server_name} 上的账户已不存在，已清理本地记录。",
+                                "unbound": f"已解绑 {server_name} 的管理员账号，外部账号予以保留。",
+                            }[outcome]
                         )
                         deleted_media.append((server_name, mu.media_name))
                         last_deleted_server = server

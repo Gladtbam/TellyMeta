@@ -7,7 +7,7 @@
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <script src="common.js?v=20261222"></script>
     <link rel="stylesheet" href="watch_time.css?v=20261120">
-    <script src="watch_time.js?v=20261121"></script>
+    <script src="watch_time.js?v=20261222"></script>
     <title>账户管理</title>
     <style>
         :root {
@@ -171,7 +171,7 @@
                     <span class="action-text" id="redeem-traffic-pack-text">积分兑换流量包</span>
                     <span class="action-arrow">›</span>
                 </div>
-                <div class="action-item" onclick="toggleNsfw()">
+                <div class="action-item" id="btn-toggle-nsfw" onclick="toggleNsfw()">
                     <span class="action-icon">🔞</span>
                     <span class="action-text">切换 NSFW</span>
                     <span class="action-arrow">›</span>
@@ -198,7 +198,7 @@
                 </div>
                 <div class="action-item destructive" onclick="deleteAccount()">
                     <span class="action-icon">🗑️</span>
-                    <span class="action-text">注销账户</span>
+                    <span class="action-text" id="delete-account-text">注销账户</span>
                     <span class="action-arrow">›</span>
                 </div>
             </div>
@@ -277,7 +277,9 @@
         function renderAccountInfo(acc) {
             const statusColor = resolveAccountStatusColor(acc);
             let expiry = "未知";
-            if (acc.expires_at) {
+            if (acc.is_admin_bound) {
+                expiry = '长期有效';
+            } else if (acc.expires_at) {
                 const d = new Date(acc.expires_at);
                 expiry = `${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, '0')}-${d.getDate().toString().padStart(2, '0')}`;
             }
@@ -351,7 +353,15 @@
                 </div>`
                 : '';
 
+            const lockNotice = acc.is_security_locked
+                ? `
+                <div class="item">
+                    <span class="item-subtitle" style="margin-top:0; color:var(--destructive-text-color);">为防范数据泄露，账号已被安全锁定。请点击下方「重置密码」，使用新密码登录即可恢复。</span>
+                </div>`
+                : '';
+
             document.getElementById('account-info').innerHTML = `
+                ${lockNotice}
                 <div class="item">
                     <div class="item-content">
                         <span class="item-title">${escapeHtml(acc.server_name)} <span class="tag-type">${escapeHtml(acc.server_type)}</span></span>
@@ -372,6 +382,10 @@
                 ${resetRow}
                 ${autoRenewRow}
             `;
+
+            // 绑定的服务器管理员账号不受权限管控，注销仅解除绑定
+            document.getElementById('btn-toggle-nsfw').style.display = acc.is_admin_bound ? 'none' : 'flex';
+            document.getElementById('delete-account-text').textContent = acc.is_admin_bound ? '解除绑定' : '注销账户';
 
             const btnRenew = document.getElementById('btn-renew');
             if (btnRenew) {
@@ -550,6 +564,7 @@
 
                 if (data.success) {
                     tg.showAlert(data.message);
+                    fetchAccountInfo(); // 安全锁定可能已随重置解除
                 } else {
                     tg.showAlert(data.detail || data.message || "重置失败");
                 }
@@ -650,7 +665,10 @@
         }
 
         async function deleteAccount() {
-            if (!confirm("⚠️ 警告：注销后将彻底删除您在该服务器上的所有播放记录、收藏和账号数据，且操作不可逆！\n\n确认要继续注销吗？")) return;
+            const confirmMsg = accountData?.is_admin_bound
+                ? "确认解除与该服务器管理员账号的绑定吗？\n媒体服务器上的账号不会被删除。"
+                : "⚠️ 警告：注销后将彻底删除您在该服务器上的所有播放记录、收藏和账号数据，且操作不可逆！\n\n确认要继续注销吗？";
+            if (!confirm(confirmMsg)) return;
 
             try {
                 tg.MainButton.text = "正在注销...";

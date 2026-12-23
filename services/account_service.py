@@ -147,6 +147,12 @@ def _split_ids(raw: str | None) -> list[str]:
     return [part for part in (raw or "").split("|") if part]
 
 
+# 绑定的服务器管理员账号不参与续期、流量与权限管控
+_ADMIN_BOUND_REJECTION = (
+    "该账号是绑定的服务器管理员账号，长期有效且不受限制，无需此操作。"
+)
+
+
 class _RenewalFailure(StrEnum):
     """续期扣分与延长阶段的失败原因"""
 
@@ -750,6 +756,7 @@ class AccountService:
             policy_dict["IsDisabled"] = compute_external_disabled_state(
                 is_banned=bool(account.is_banned),
                 is_traffic_suspended=bool(account.is_traffic_suspended),
+                is_security_locked=account.is_security_locked,
             )
 
         # 2. 修改 NSFW 相关字段
@@ -823,6 +830,8 @@ class AccountService:
             media_user = await self.media_repo.get_by_id(user_id, server_id, fresh=True)
             if media_user is None:
                 return Result(False, "您尚未注册，请先注册后再续期。")
+            if media_user.is_admin_bound:
+                return Result(False, _ADMIN_BOUND_REJECTION)
 
             server = await self.server_repo.get_by_id(server_id, fresh=True)
             if not server:
@@ -918,7 +927,11 @@ class AccountService:
 
                 expires_str = format_local(media_user.expires_at, "%Y-%m-%d %H:%M:%S")
                 suspension_note = ""
-                if media_user.is_traffic_suspended:
+                if media_user.is_security_locked:
+                    suspension_note = (
+                        "（提示：账号仍处于安全锁定状态，请重置密码以恢复使用）"
+                    )
+                elif media_user.is_traffic_suspended:
                     points_pack_ok = await self.config_repo.is_points_feature_enabled(
                         ConfigRepository.KEY_ENABLE_POINTS_TRAFFIC_PACK
                     )
@@ -987,10 +1000,10 @@ class AccountService:
         media_user: MediaUser,
         action_label: str,
     ) -> Exception | None:
-        """在续期解除过期封禁时，按组合状态（过期封禁 OR 超流停用）同步外部禁用态
+        """在续期解除过期封禁时，按组合状态同步外部禁用态
 
-        仅当解除过期封禁后账号不同时处于超流停用时才在媒体服真正解封；
-        若仍处于超流停用，则绝不误放并在外部未禁用时补齐禁用状态。
+        仅当解除过期封禁后账号不再因超流停用或安全锁定而需要禁用时才在媒体服真正解封；
+        否则绝不误放，并在外部未禁用时补齐禁用状态。
 
         Args:
             client: 媒体服务器客户端适配器
@@ -1005,6 +1018,7 @@ class AccountService:
         target_disabled = compute_external_disabled_state(
             is_banned=False,
             is_traffic_suspended=bool(media_user.is_traffic_suspended),
+            is_security_locked=media_user.is_security_locked,
         )
         if not target_disabled and not (is_policy_disabled or media_user.is_banned):
             return None
@@ -1015,7 +1029,7 @@ class AccountService:
             media_id=media_user.media_id,
             target_disabled=target_disabled,
             log_context=(
-                f"{action_label}维持超流停用外部禁用态"
+                f"{action_label}维持外部禁用态"
                 if target_disabled
                 else f"{action_label}恢复媒体账号"
             ),
@@ -1199,6 +1213,8 @@ class AccountService:
             media_user = await self.media_repo.get_by_id(user_id, server_id, fresh=True)
             if media_user is None:
                 return AutoRenewOutcome(False, "媒体账号不存在")
+            if media_user.is_admin_bound:
+                return AutoRenewOutcome(False, _ADMIN_BOUND_REJECTION)
             if media_user.is_banned:
                 return AutoRenewOutcome(False, "媒体账号已处于过期封禁状态")
             if not media_user.auto_renew:
@@ -1409,6 +1425,8 @@ class AccountService:
             media_user = await self.media_repo.get_by_id(user_id, server_id, fresh=True)
             if media_user is None:
                 return Result(False, "您尚未注册，请先注册后再设置自动续期。")
+            if media_user.is_admin_bound:
+                return Result(False, _ADMIN_BOUND_REJECTION)
 
             server = await self.server_repo.get_by_id(server_id, fresh=True)
             if not server:
@@ -1549,6 +1567,8 @@ class AccountService:
                 return Result(False, gate_reason)
             if media_user is None:
                 return Result(False, "您尚未注册该服务器，请先注册后再兑换流量包。")
+            if media_user.is_admin_bound:
+                return Result(False, _ADMIN_BOUND_REJECTION)
 
             assert server is not None
             renew_score = (
@@ -1854,6 +1874,8 @@ class AccountService:
             media_user = await self.media_repo.get_by_id(user_id, server_id, fresh=True)
             if media_user is None:
                 return Result(False, "您尚未注册，请先注册后再设置。")
+            if media_user.is_admin_bound:
+                return Result(False, _ADMIN_BOUND_REJECTION)
 
             server = await self.server_repo.get_by_id(server_id, fresh=True)
             if not server or not server.is_enabled:
@@ -2018,6 +2040,8 @@ class AccountService:
                 account = await self.media_repo.get_by_id(
                     user_id, server.id, fresh=True
                 )
+                if account is not None and account.is_admin_bound:
+                    return True
             try:
                 media_info = await client.get_user_info(media_id)
                 if not isinstance(media_info, User):
@@ -2082,7 +2106,7 @@ class AccountService:
             return Result(False, f"客户端未运行: {server_name}")
 
         media_users = await self.media_repo.get_all_by_server_id(server_id)
-        targets = [(int(mu.id), str(mu.media_id)) for mu in media_users]
+        targets = [int(mu.id) for mu in media_users if not mu.is_admin_bound]
         await self.media_repo.end_clean_read_tx()
 
         total_count = len(targets)
@@ -2103,7 +2127,7 @@ class AccountService:
         failed_count = 0
         error_items: list[str] = []
 
-        for uid, _media_id in targets:
+        for uid in targets:
             async with get_account_lock(uid, server_id):
                 await self.media_repo.end_clean_read_tx()
                 fresh_mu = await self.media_repo.get_by_id(uid, server_id, fresh=True)
@@ -2213,51 +2237,92 @@ class AccountService:
 
     async def forget_password(
         self, user_id: int, server_id: int, *, emit_receipt: bool = True
-    ):
-        """重置密码
+    ) -> Result:
+        """重置密码；账号处于安全锁定时，新密码生效后解除锁定并恢复外部访问
+
+        恢复访问失败时保持锁定，用户再次重置密码即可重试；账号同时处于过期封禁或
+        超流停用时仅解除安全锁定，外部仍保持禁用。
+
         Args:
             user_id (int): 用户的 Telegram ID
             server_id (int): 目标媒体服务器 ID
             emit_receipt: 是否通过统一通知管线发射脱敏安全操作回执
         """
-        media_user = await self.media_repo.get_by_id(user_id, server_id)
-        if media_user is None:
-            return Result(False, "您尚未注册，请先注册后再重置密码。")
+        async with get_account_lock(user_id, server_id):
+            await self.media_repo.end_clean_read_tx()
+            media_user = await self.media_repo.get_by_id(user_id, server_id, fresh=True)
+            if media_user is None:
+                return Result(False, "您尚未注册，请先注册后再重置密码。")
 
-        client = self.media_clients.get(server_id)
-        if not client:
-            return Result(False, "服务器连接失败。")
+            client = self.media_clients.get(server_id)
+            if not client:
+                return Result(False, "服务器连接失败。")
 
-        media_info, _ = await self._fetch_external_user(client, media_user.media_id)
-        if media_info is None:
-            return Result(False, "操作失败，无法获取您的账户信息，请联系管理员。")
+            media_info, _ = await self._fetch_external_user(client, media_user.media_id)
+            if media_info is None:
+                return Result(False, "操作失败，无法获取您的账户信息，请联系管理员。")
 
-        try:
-            passwd = await client.post_password(media_user.media_id)
-            if emit_receipt:
-                server = await self.server_repo.get_by_id(server_id, fresh=True)
-                await self._emit_notification(
-                    SelfActionReceiptPayload(
-                        action_type="reset_password",
-                        server_name=(
-                            server.name if server is not None else f"Server {server_id}"
-                        ),
-                        media_name=media_user.media_name,
-                        economy=EffectiveEconomyContext.from_cache(server),
-                    ),
-                    user_id=user_id,
-                    server_id=server_id,
-                    source_key=f"self_reset_password:{user_id}:{server_id}",
+            try:
+                passwd = await client.post_password(media_user.media_id)
+            except HTTPError:
+                return Result(False, "请稍后重试或寻求管理员帮助")
+
+            note = "请尽快登录并修改密码，祝您观影愉快！"
+            if media_user.is_security_locked:
+                still_disabled = compute_external_disabled_state(
+                    is_banned=bool(media_user.is_banned),
+                    is_traffic_suspended=bool(media_user.is_traffic_suspended),
+                    is_security_locked=False,
                 )
-            return Result(
-                True,
-                TelegramMessage.render_markdown(t"""\
-                密码重置成功！您的新密码是: `{passwd}`
-                请尽快登录并修改密码，祝您观影愉快！
-            """),
+                externally_disabled = bool(
+                    media_info.Policy and media_info.Policy.IsDisabled
+                )
+                if externally_disabled and not still_disabled:
+                    restored = await sync_external_disabled_state(
+                        client,
+                        media_id=media_user.media_id,
+                        target_disabled=False,
+                        log_context="重置密码解除安全锁定",
+                        user_id=user_id,
+                        server_id=server_id,
+                    )
+                    if not restored.ok:
+                        return Result(
+                            False,
+                            "恢复账号访问失败，账号仍处于安全锁定状态，请稍后再次重置密码。",
+                        )
+                await self.media_repo.clear_security_lock(media_user)
+                if media_user.is_banned:
+                    note = "安全锁定已解除，但账号仍处于过期封禁状态，续期后即可使用。"
+                elif media_user.is_traffic_suspended:
+                    note = "安全锁定已解除，但账号仍处于超流停用状态，恢复流量额度后即可使用。"
+                else:
+                    note = "安全锁定已解除，账号可正常使用。请勿改回旧密码。"
+
+            media_name = media_user.media_name
+
+        if emit_receipt:
+            server = await self.server_repo.get_by_id(server_id, fresh=True)
+            await self._emit_notification(
+                SelfActionReceiptPayload(
+                    action_type="reset_password",
+                    server_name=(
+                        server.name if server is not None else f"Server {server_id}"
+                    ),
+                    media_name=media_name,
+                    economy=EffectiveEconomyContext.from_cache(server),
+                ),
+                user_id=user_id,
+                server_id=server_id,
+                source_key=f"self_reset_password:{user_id}:{server_id}",
             )
-        except HTTPError:
-            return Result(False, "请稍后重试或寻求管理员帮助")
+        return Result(
+            True,
+            TelegramMessage.render_markdown(t"""\
+                密码重置成功！您的新密码是: `{passwd}`
+                {note}
+            """),
+        )
 
     async def delete_account(self, user_id: int, server_id: int) -> Result:
         """删除账户
@@ -2270,20 +2335,23 @@ class AccountService:
             if media_user is None:
                 return Result(False, "未找到该账户")
 
+            if media_user.is_admin_bound and media_user.is_security_locked:
+                return Result(
+                    False, "该管理员账号的密码已因安全锁定被更换，请先重置密码再解绑。"
+                )
+
             client = self.media_clients.get(server_id)
-            if not client:
+            if client is None and not media_user.is_admin_bound:
                 return Result(False, "服务器连接失败。")
 
-            if not await delete_external_account(
-                client,
-                media_id=media_user.media_id,
-                user_id=user_id,
-                server_id=server_id,
-            ):
+            outcome = await delete_external_account(client, media_user)
+            if outcome is None:
                 return Result(False, "账户删除失败，请联系管理员。")
 
             await self.media_repo.delete(media_user)
             remove_account_lifecycle_jobs(self._get_scheduler(), user_id, server_id)
+            if outcome == "unbound":
+                return Result(True, "已解除绑定，媒体服务器上的管理员账号不受影响。")
             return Result(True, "账户已成功删除。")
 
     async def release_traffic_suspensions(
@@ -2360,6 +2428,7 @@ class AccountService:
                                 recovery_reason="server_policy_change",
                                 next_reset_at=fresh_mu.next_reset_at,
                                 still_expiry_banned=was_banned,
+                                still_security_locked=fresh_mu.is_security_locked,
                                 economy=EffectiveEconomyContext.from_cache(fresh_srv),
                             ),
                             user_id=uid,
@@ -2446,6 +2515,8 @@ class AccountService:
             fresh_mu = await self.media_repo.get_by_id(user_id, server_id, fresh=True)
             if fresh_mu is None:
                 return Result(False, "目标媒体账号不存在。")
+            if fresh_mu.is_admin_bound:
+                return Result(False, _ADMIN_BOUND_REJECTION)
             fresh_srv = await self.server_repo.get_by_id(server_id, fresh=True)
             if fresh_srv is None:
                 return Result(False, "所属媒体服务器不存在。")
@@ -2514,6 +2585,7 @@ class AccountService:
                     reset_cycle_usage=reset_cycle_usage,
                     next_reset_at=fresh_mu.next_reset_at,
                     still_expiry_banned=cleared_while_banned,
+                    still_security_locked=fresh_mu.is_security_locked,
                     economy=economy,
                 )
             admin_payload = AdminUserActionPayload(
@@ -2548,7 +2620,9 @@ class AccountService:
                     f"当期临时调额 {sign}{format_traffic_bytes(abs(delta_bytes))}"
                 )
             suffix = ""
-            if unsuspended:
+            if unsuspended and fresh_mu.is_security_locked:
+                suffix = "，已清除超流停用标记（因账号处于安全锁定，外部保持禁用）"
+            elif unsuspended:
                 suffix = "，并已自动解除超流停用"
             elif cleared_while_banned:
                 suffix = "，已清除超流停用标记（因账号仍处于过期封禁，外部保持禁用）"
@@ -2714,6 +2788,7 @@ class AccountService:
                             recovery_reason="cycle_reset",
                             next_reset_at=fresh_mu.next_reset_at,
                             still_expiry_banned=was_banned,
+                            still_security_locked=fresh_mu.is_security_locked,
                             economy=economy,
                         ),
                         user_id=uid,
@@ -2721,7 +2796,7 @@ class AccountService:
                         source_key=f"traffic_unsuspended:{uid}:{sid}:cycle_reset",
                     )
                 )
-            elif not was_suspended:
+            elif not was_suspended and not fresh_mu.is_admin_bound:
                 pending_notifications.append(
                     _PendingAccountNotification(
                         payload=BillingCycleResetPayload(
@@ -2832,6 +2907,7 @@ class AccountService:
                             recovery_reason="server_policy_change",
                             next_reset_at=fresh_mu.next_reset_at,
                             still_expiry_banned=was_banned,
+                            still_security_locked=fresh_mu.is_security_locked,
                             economy=EffectiveEconomyContext.from_cache(fresh_srv),
                         ),
                         user_id=uid,
@@ -3100,6 +3176,7 @@ class AccountService:
                         recovery_reason="cycle_reset",
                         next_reset_at=fresh_mu.next_reset_at,
                         still_expiry_banned=was_banned,
+                        still_security_locked=fresh_mu.is_security_locked,
                         economy=EffectiveEconomyContext.from_cache(fresh_srv),
                     )
                 result_status = "released"
@@ -3273,7 +3350,11 @@ class AccountService:
             if fresh_user is None:
                 remove_account_lifecycle_jobs(self._get_scheduler(), user_id, server_id)
                 return "skipped"
-            if fresh_user.is_banned or fresh_user.expires_at > now:
+            if (
+                fresh_user.is_admin_bound
+                or fresh_user.is_banned
+                or fresh_user.expires_at > now
+            ):
                 logger.info(
                     "媒体账号状态已变更或并发完成续期，跳过本次过期封禁: {} (ID: {}) Server: {}",
                     user_id,
@@ -3402,7 +3483,11 @@ class AccountService:
             if fresh_user is None:
                 remove_account_lifecycle_jobs(self._get_scheduler(), user_id, server_id)
                 return "skipped"
-            if not fresh_user.is_banned or fresh_user.delete_at is None:
+            if (
+                fresh_user.is_admin_bound
+                or not fresh_user.is_banned
+                or fresh_user.delete_at is None
+            ):
                 schedule_account_lifecycle_jobs(
                     self._get_scheduler(), fresh_user, now=now
                 )
@@ -3423,12 +3508,7 @@ class AccountService:
                 )
                 return "retryable_error"
 
-            if not await delete_external_account(
-                client,
-                media_id=fresh_user.media_id,
-                user_id=user_id,
-                server_id=server_id,
-            ):
+            if await delete_external_account(client, fresh_user) is None:
                 return "retryable_error"
 
             fresh_srv = await self.server_repo.get_by_id(server_id, fresh=True)

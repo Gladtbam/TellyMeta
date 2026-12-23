@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import ClassVar, Literal
@@ -13,6 +14,7 @@ from models.nginx import format_traffic_bytes
 from services.notification_renderer.base import (
     EffectiveEconomyContext,
     RenderedNotification,
+    _format_bullet_preview,
     _make_rendered,
     _truncate_text,
 )
@@ -101,6 +103,16 @@ class GraceDeleteReminderPayload:
     grace_days: int = 7
     points_renew_score: int | None = None
     economy: EffectiveEconomyContext = field(default_factory=EffectiveEconomyContext)
+    action_url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SecurityLockedPayload:
+    """媒体账号安全锁定通知载荷（SECURITY_LOCKED），同一用户的多个账号合并为一条。"""
+
+    event: ClassVar[NotificationEvent] = NotificationEvent.SECURITY_LOCKED
+
+    accounts: Sequence[str]
     action_url: str | None = None
 
 
@@ -220,6 +232,7 @@ class TrafficUnsuspendedPayload:
     reset_cycle_usage: bool = False
     next_reset_at: datetime | None = None
     still_expiry_banned: bool = False
+    still_security_locked: bool = False
     detail: str = ""
     economy: EffectiveEconomyContext = field(default_factory=EffectiveEconomyContext)
     action_url: str | None = None
@@ -582,6 +595,29 @@ def _render_grace_delete_reminder(
     )
 
 
+def _render_security_locked(payload: SecurityLockedPayload) -> RenderedNotification:
+    """渲染 SECURITY_LOCKED 安全锁定通知，说明原因与自助解除方式。"""
+    accounts_block = _format_bullet_preview(payload.accounts, label="受影响账号")
+    html_text = TelegramMessage.render_html(
+        t"""\
+        🔒 <b>媒体账号已安全锁定</b>
+
+        {accounts_block:raw}
+
+        为防范媒体服务器数据泄露，管理员已临时停用全部媒体账号，您的有效期与数据不受影响。
+
+        <b>恢复方法：</b>在 Mini App 中进入该账号，点击「重置密码」，使用新密码登录即可。
+        请勿改回旧密码；若其他网站使用了相同密码，也请一并修改。""",
+        collapse_blank_lines=True,
+    )
+    return _make_rendered(
+        NotificationEvent.SECURITY_LOCKED,
+        title="媒体账号已安全锁定，请重置密码",
+        telegram_html=html_text,
+        action_url=payload.action_url or "miniapp.html?tab=accounts#accounts",
+    )
+
+
 def _render_account_deleted(payload: AccountDeletedPayload) -> RenderedNotification:
     """渲染 ACCOUNT_DELETED 媒体账号永久删除确认通知。"""
     deleted_line = (
@@ -906,11 +942,14 @@ def _render_traffic_unsuspended(
             )
         )
 
-    status_footer = (
-        "超流停用标记已清除（超流停用本身不会触发删号）；但该账号当前仍处于过期封禁状态，需续期后才能恢复播放。"
-        if payload.still_expiry_banned
-        else "超流停用不会触发删号，您的播放权限已恢复，祝观影愉快！"
-    )
+    if payload.still_security_locked and payload.still_expiry_banned:
+        status_footer = "超流停用标记已清除；但该账号当前仍处于安全锁定与过期封禁状态，需重置密码并续期后才能恢复播放。"
+    elif payload.still_security_locked:
+        status_footer = "超流停用标记已清除；但该账号当前仍处于安全锁定状态，需重置密码后才能恢复播放。"
+    elif payload.still_expiry_banned:
+        status_footer = "超流停用标记已清除（超流停用本身不会触发删号）；但该账号当前仍处于过期封禁状态，需续期后才能恢复播放。"
+    else:
+        status_footer = "超流停用不会触发删号，您的播放权限已恢复，祝观影愉快！"
     detail_block = "\n".join(detail_lines)
     html_text = TelegramMessage.render_html(
         t"""\

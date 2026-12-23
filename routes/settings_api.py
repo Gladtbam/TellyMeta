@@ -63,6 +63,8 @@ from models.schemas import (
     DefaultUserPolicySyncResponse,
     LibraryDto,
     LlmConfigUpdateDto,
+    MediaAdminAccountDto,
+    MediaAdminBindDto,
     MetadataConfigUpdateDto,
     MkvConfigUpdateDto,
     NotificationRouteDeleteResponse,
@@ -81,6 +83,7 @@ from models.schemas import (
     PolicyConfigUpdateDto,
     RouteCategoryLabelOverrideDto,
     RouteCategoryMetaDto,
+    SecurityLockStatusDto,
     ServerCategoryRouteStateDto,
     ServerCreate,
     ServerDto,
@@ -98,11 +101,13 @@ from repositories.notification_repo import (
 )
 from repositories.server_repo import ServerRepository
 from services.account_service import AccountService
+from services.admin_binding_service import AdminBindingService
 from services.game_service import GameService
 from services.notification_service import (
     NotificationService,
     resolve_server_route_precedence,
 )
+from services.security_lock_service import SecurityLockService
 from services.server_service import ServerService
 from services.settings_service import SettingsServices
 from services.user_service import UserService
@@ -1286,6 +1291,104 @@ async def delete_server_endpoint(
 ):
     """删除服务器"""
     result = await ServerService(request.app, session).delete_server(server_id)
+    return {"success": True, "message": result.message}
+
+
+# --- Media Server Admin Binding APIs ---
+
+
+async def _resolve_operator_name(
+    request: Request, session: AsyncSession, admin_id: int
+) -> str:
+    return await UserService(request.app, session).resolve_user_display_name(
+        admin_id, fallback="管理员"
+    )
+
+
+@router.get(
+    "/servers/{server_id}/admin_accounts",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=list[MediaAdminAccountDto],
+)
+async def list_media_admin_accounts(
+    request: Request, server_id: int, session: AsyncSession = Depends(get_db)
+):
+    """列出媒体服务器上的管理员账号及绑定情况"""
+    try:
+        return await AdminBindingService(request.app, session).list_accounts(server_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/servers/{server_id}/admin_accounts", response_model=ToggleResponse)
+async def bind_media_admin_account(
+    request: Request,
+    server_id: int,
+    payload: MediaAdminBindDto,
+    admin_id: int = Depends(validate_admin_access),
+    session: AsyncSession = Depends(get_db),
+):
+    """将媒体服务器管理员账号绑定到当前管理员本人"""
+    result = await AdminBindingService(request.app, session).bind(
+        admin_id,
+        server_id,
+        payload.media_id,
+        operator_name=await _resolve_operator_name(request, session, admin_id),
+    )
+    if not result.success:
+        raise HTTPException(status_code=400, detail=result.message)
+    return {"success": True, "message": result.message}
+
+
+@router.delete(
+    "/servers/{server_id}/admin_accounts/{owner_id}", response_model=ToggleResponse
+)
+async def unbind_media_admin_account(
+    request: Request,
+    server_id: int,
+    owner_id: int,
+    admin_id: int = Depends(validate_admin_access),
+    session: AsyncSession = Depends(get_db),
+):
+    """解除媒体服务器管理员账号绑定，不影响外部账号"""
+    result = await AdminBindingService(request.app, session).unbind(
+        owner_id,
+        server_id,
+        operator_name=await _resolve_operator_name(request, session, admin_id),
+    )
+    if not result.success:
+        raise HTTPException(status_code=400, detail=result.message)
+    return {"success": True, "message": result.message}
+
+
+# --- Security Lock APIs ---
+
+
+@router.get(
+    "/security_lock",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=SecurityLockStatusDto,
+)
+async def get_security_lock_status(
+    request: Request, session: AsyncSession = Depends(get_db)
+):
+    """获取媒体账号安全锁定概况"""
+    status = await SecurityLockService(request.app, session).get_status()
+    return SecurityLockStatusDto(
+        total=status.total, locked=status.locked, pending=status.pending
+    )
+
+
+@router.post("/security_lock", response_model=ToggleResponse)
+async def lock_all_media_accounts(
+    request: Request,
+    admin_id: int = Depends(validate_admin_access),
+    session: AsyncSession = Depends(get_db),
+):
+    """一键停用全部媒体账号并通知用户，账号须由用户重置密码后恢复"""
+    result = await SecurityLockService(request.app, session).lock_all(
+        operator_name=await _resolve_operator_name(request, session, admin_id)
+    )
     return {"success": True, "message": result.message}
 
 

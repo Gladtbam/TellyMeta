@@ -15,6 +15,7 @@ from services.notification_renderer.account import (
     ExpiryBanPayload,
     GraceDeleteReminderPayload,
     PreExpiryReminderPayload,
+    SecurityLockedPayload,
     SelfActionReceiptPayload,
     TrafficAutoSuspendedPayload,
     TrafficQuota80Payload,
@@ -29,6 +30,7 @@ from services.notification_renderer.account import (
     _render_expiry_ban,
     _render_grace_delete_reminder,
     _render_pre_expiry_reminder,
+    _render_security_locked,
     _render_self_action_receipt,
     _render_traffic_auto_suspended,
     _render_traffic_quota_80,
@@ -97,6 +99,7 @@ from services.notification_renderer.ops import (
     NsfwRevokeRetryAlertPayload,
     OrphanSessionsSummaryPayload,
     QbShareLimitFailedPayload,
+    SecurityLockSummaryPayload,
     StartupCalibrationSummaryPayload,
     SystemTestPayload,
     TelegramDeliveryDegradedPayload,
@@ -123,6 +126,7 @@ from services.notification_renderer.ops import (
     _render_nsfw_revoke_retry_alert,
     _render_orphan_sessions_summary,
     _render_qb_share_limit_failed,
+    _render_security_lock_summary,
     _render_startup_calibration_summary,
     _render_system_test,
     _render_telegram_delivery_degraded,
@@ -170,6 +174,7 @@ NotificationPayload = (
     | ExpiryBanPayload
     | GraceDeleteReminderPayload
     | AccountDeletedPayload
+    | SecurityLockedPayload
     | WatchTimeRenewalEligiblePayload
     | BillingCycleResetPayload
     | TrafficQuota80Payload
@@ -201,6 +206,7 @@ NotificationPayload = (
     | StartupCalibrationSummaryPayload
     | OrphanSessionsSummaryPayload
     | UserPolicySyncSummaryPayload
+    | SecurityLockSummaryPayload
     | BatchTrafficReleaseSummaryPayload
     | TelegramDeliveryDegradedPayload
     | ScoreSettlementReportPayload
@@ -236,6 +242,7 @@ _RENDERERS: dict[NotificationEvent, Callable[[Any], RenderedNotification]] = {
     NotificationEvent.EXPIRY_BAN: _render_expiry_ban,
     NotificationEvent.GRACE_DELETE_REMINDER: _render_grace_delete_reminder,
     NotificationEvent.ACCOUNT_DELETED: _render_account_deleted,
+    NotificationEvent.SECURITY_LOCKED: _render_security_locked,
     NotificationEvent.WATCH_TIME_RENEWAL_ELIGIBLE: _render_watch_time_renewal_eligible,
     NotificationEvent.BILLING_CYCLE_RESET: _render_billing_cycle_reset,
     NotificationEvent.TRAFFIC_QUOTA_80: _render_traffic_quota_80,
@@ -267,6 +274,7 @@ _RENDERERS: dict[NotificationEvent, Callable[[Any], RenderedNotification]] = {
     NotificationEvent.STARTUP_CALIBRATION_SUMMARY: _render_startup_calibration_summary,
     NotificationEvent.ORPHAN_SESSIONS_SUMMARY: _render_orphan_sessions_summary,
     NotificationEvent.USER_POLICY_SYNC_SUMMARY: _render_user_policy_sync_summary,
+    NotificationEvent.SECURITY_LOCK_SUMMARY: _render_security_lock_summary,
     NotificationEvent.BATCH_TRAFFIC_RELEASE_SUMMARY: _render_batch_traffic_release_summary,
     NotificationEvent.TELEGRAM_DELIVERY_DEGRADED: _render_telegram_delivery_degraded,
     NotificationEvent.SCORE_SETTLEMENT_REPORT: _render_score_settlement_report,
@@ -276,7 +284,7 @@ _RENDERERS: dict[NotificationEvent, Callable[[Any], RenderedNotification]] = {
 }
 
 
-# 模块加载期强制校验所有 62 个 NotificationEvent 均已注册对应强类型渲染器
+# 模块加载期强制校验所有 NotificationEvent 均已注册对应强类型渲染器
 assert len(_RENDERERS) == len(NotificationEvent) and set(_RENDERERS) == set(
     NotificationEvent
 ), f"通知渲染器未覆盖全部事件: {set(NotificationEvent) - set(_RENDERERS)}"

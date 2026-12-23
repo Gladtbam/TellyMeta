@@ -302,10 +302,27 @@ class MediaUser(Base):
         Boolean, default=False, server_default=text("false"), nullable=False
     )
 
+    # 绑定的媒体服务器管理员账号：不参与到期、流量、策略同步流程，解绑时绝不删除外部账号
+    is_admin_bound: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    # 安全锁定时间，仅用户重置密码后清除；外部媒体服务器尚未完成禁用时 pending 为 True
+    security_locked_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime, nullable=True
+    )
+    security_lock_pending: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+
     telegram_user: Mapped[TelegramUser] = relationship(back_populates="media_users")
     __table_args__ = (
         UniqueConstraint("server_id", "media_id", name="uq_server_media_id"),
     )
+
+    @property
+    def is_security_locked(self) -> bool:
+        """账号是否处于安全锁定状态（须重置密码才能恢复使用）。"""
+        return self.security_locked_at is not None
 
 
 class ActiveCode(Base):

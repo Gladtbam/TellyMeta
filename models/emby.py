@@ -1596,6 +1596,11 @@ class QueryResultBaseItemDto(BaseModel):
     TotalRecordCount: int | None = None
 
 
+class QueryResultUserDto(BaseModel):
+    Items: list[UserDto] | None = None
+    TotalRecordCount: int | None = None
+
+
 class QueryResultVirtualFolderInfo(BaseModel):
     Items: list[VirtualFolderInfo] | None = None
     TotalRecordCount: int | None = None

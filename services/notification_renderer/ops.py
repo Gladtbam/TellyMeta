@@ -446,6 +446,20 @@ class UserPolicySyncSummaryPayload:
 
 
 @dataclass(frozen=True, slots=True)
+class SecurityLockSummaryPayload:
+    """一键安全锁定执行结果摘要载荷（SECURITY_LOCK_SUMMARY）。"""
+
+    event: ClassVar[NotificationEvent] = NotificationEvent.SECURITY_LOCK_SUMMARY
+
+    operator_name: str
+    locked_count: int = 0
+    pending_count: int = 0
+    unmanaged_accounts: Sequence[str] = ()
+    unchecked_servers: Sequence[str] = ()
+    action_url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class BatchTrafficReleaseSummaryPayload:
     """策略变更或周期核对批量解除超流停用运维摘要载荷（BATCH_TRAFFIC_RELEASE_SUMMARY）。"""
 
@@ -1092,6 +1106,37 @@ def _render_user_policy_sync_summary(
             _render_labeled_text_block("失败摘要", payload.error_summary, limit=300)
         ],
         hashtag="#运维摘要 #UserPolicy",
+        action_url=payload.action_url,
+    )
+
+
+def _render_security_lock_summary(
+    payload: SecurityLockSummaryPayload,
+) -> RenderedNotification:
+    """渲染 SECURITY_LOCK_SUMMARY 一键安全锁定执行摘要。"""
+    return _render_ops_card(
+        NotificationEvent.SECURITY_LOCK_SUMMARY,
+        emoji="🔒",
+        header="全部媒体账号已安全锁定",
+        title="全部媒体账号已安全锁定",
+        fields=[
+            ("操作管理员", payload.operator_name),
+            ("已停用账号", payload.locked_count),
+            ("待自动重试", payload.pending_count),
+            ("未受控账号", len(payload.unmanaged_accounts)),
+        ],
+        blocks=[
+            _format_bullet_preview(
+                payload.unmanaged_accounts,
+                label="以下账号未绑定 Telegram 用户，未被停用，请到媒体服务器手动处理",
+                max_items=20,
+            ),
+            _format_bullet_preview(
+                payload.unchecked_servers, label="未能核对账号列表的服务器"
+            ),
+            "媒体服务器的 API Key 也可能已泄露，请重新生成并在系统设置中更新。",
+        ],
+        hashtag="#运维告警 #安全锁定",
         action_url=payload.action_url,
     )
 

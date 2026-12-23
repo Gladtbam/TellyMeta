@@ -329,6 +329,9 @@ def schedule_account_lifecycle_jobs(
             job_id=traffic_reset_job_id(uid, sid),
         )
 
+    if media_user.is_admin_bound:
+        return
+
     if media_user.is_banned:
         _remove_job_if_exists(scheduler, pre_expiry_check_job_id(uid, sid))
         _remove_job_if_exists(scheduler, expiry_ban_job_id(uid, sid))
@@ -892,6 +895,23 @@ async def retry_pending_nsfw_revokes() -> None:
             await session.rollback()
         finally:
             await session.close()
+
+
+@scheduled_job(
+    "interval", minutes=2, id="retry_pending_security_locks", replace_existing=True
+)
+async def retry_pending_security_locks() -> None:
+    """重试因服务器离线或程序重启而未在外部媒体服务器生效的安全锁定。"""
+    from main import app  # 避免循环导入
+    from services.security_lock_service import enforce_pending_security_locks
+
+    try:
+        done, pending = await enforce_pending_security_locks(app)
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.exception("重试安全锁定任务出错: {}", exc)
+        return
+    if done or pending:
+        logger.info("重试安全锁定: 已停用={}, 仍待重试={}", done, pending)
 
 
 @scheduled_job("cron", hour=23, minute=0, id="settle_scores", replace_existing=True)

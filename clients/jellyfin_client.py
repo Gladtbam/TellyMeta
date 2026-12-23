@@ -134,6 +134,11 @@ class JellyfinClient(
         return response.Items[0]
 
     @override
+    async def list_users(self) -> list[UserDto]:
+        """获取服务器上的全部用户。"""
+        return await self.get("/Users", parser=list_parser(UserDto)) or []
+
+    @override
     async def post_password(self, user_id: str) -> str:
         """为用户生成并设置新密码，返回新密码明文。"""
         passwd = generate_password()

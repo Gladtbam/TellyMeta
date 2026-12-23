@@ -370,6 +370,8 @@ def _build_user_info_dto(
                 status_text=item["status_text"],
                 expires_at=item["expires_at"],
                 is_banned=item["is_banned"],
+                is_security_locked=item["is_security_locked"],
+                is_admin_bound=item["is_admin_bound"],
                 allow_subtitle_upload=bool(item.get("allow_subtitle_upload", False)),
                 allow_request=bool(item.get("allow_request", False)),
                 request_open=bool(item.get("request_open", False)),

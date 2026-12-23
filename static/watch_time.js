@@ -212,12 +212,12 @@ function formatTrafficQuotaSummary(acc) {
 }
 
 /**
- * 根据媒体账号组合禁用状态（过期封禁 OR 超流停用）解析状态标签颜色。
+ * 根据媒体账号组合禁用状态（安全锁定 OR 过期封禁 OR 超流停用）解析状态标签颜色。
  * @param {object|null|undefined} acc 媒体账号 DTO 对象。
  * @returns {string} CSS 状态颜色值。
  */
 function resolveAccountStatusColor(acc) {
-    return acc && (acc.is_banned || acc.is_traffic_suspended)
+    return acc && (acc.is_security_locked || acc.is_banned || acc.is_traffic_suspended)
         ? 'var(--destructive-text-color)'
         : '#34c759';
 }
@@ -240,7 +240,9 @@ async function handleRedeemTrafficPack(serverId, tg, acc, packConfig, onSuccess 
     const resetHint = acc && acc.next_reset_at ? formatResetDate(acc.next_reset_at) : '下次重置日';
     let unsuspendHint = '';
     if (acc && acc.is_traffic_suspended) {
-        unsuspendHint = acc.is_banned
+        unsuspendHint = acc.is_security_locked
+            ? '\n兑换成功后将解除超流停用；由于账号同时处于安全锁定，需重置密码后才能恢复播放权限。'
+            : acc.is_banned
             ? '\n兑换成功后将解除超流停用；由于账号同时处于过期封禁，需续期后才能恢复播放权限。'
             : '\n兑换成功后将立即为您解除超流停用并恢复播放权限。';
     }

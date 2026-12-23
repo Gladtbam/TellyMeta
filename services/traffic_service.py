@@ -770,6 +770,8 @@ class TrafficService(asyncio.DatagramProtocol):
         self, session: AsyncSession, server: ServerInstance, media_user: MediaUser
     ) -> _PendingTrafficAlert | None:
         """按最新用量执行超流停用与告警去重置位，返回待发送的告警（如有）。"""
+        if media_user.is_admin_bound:
+            return None
         suspended_now = self._should_auto_suspend(
             server, media_user
         ) and await self._suspend_media_account(server, media_user)
@@ -876,6 +878,7 @@ class TrafficService(asyncio.DatagramProtocol):
         target_disabled = compute_external_disabled_state(
             is_banned=bool(media_user.is_banned),
             is_traffic_suspended=True,
+            is_security_locked=media_user.is_security_locked,
         )
         outcome = await sync_external_disabled_state(
             media_clients.get(server.id),

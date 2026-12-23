@@ -40,6 +40,7 @@ DEFAULT_SPEC_URLS: dict[str, str] = {
 # 各客户端实际调用的 API 端点模板（{param} 占位符会模糊匹配 OpenAPI 中的任意路径参数名）
 SERVICE_ENDPOINTS: dict[str, list[tuple[str, str]]] = {
     "emby": [
+        ("GET", "/Users/Query"),
         ("POST", "/Users/New"),
         ("GET", "/Users/{userId}"),
         ("DELETE", "/Users/{userId}"),
@@ -54,6 +55,7 @@ SERVICE_ENDPOINTS: dict[str, list[tuple[str, str]]] = {
         ("GET", "/System/Info/Public"),
     ],
     "jellyfin": [
+        ("GET", "/Users"),
         ("POST", "/Users/New"),
         ("GET", "/Users/{userId}"),
         ("DELETE", "/Users/{userId}"),

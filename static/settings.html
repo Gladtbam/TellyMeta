@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <script src="common.js?v=20261222"></script>
-    <script src="watch_time.js?v=20261120"></script>
+    <script src="watch_time.js?v=20261222"></script>
     <title>TellyMeta 设置</title>
     <style>
         :root {
@@ -502,6 +502,20 @@
                 <div class="state-text">加载中...</div>
             </div>
             <button class="btn" onclick="openAddServerModal()">添加服务器</button>
+        </div>
+
+        <div class="section-title">账号安全</div>
+        <div class="section">
+            <div class="card">
+                <div class="item">
+                    <div class="item-content">
+                        <span class="item-title">安全锁定</span>
+                        <span class="item-subtitle" id="security-lock-summary">加载中...</span>
+                    </div>
+                </div>
+            </div>
+            <div class="section-hint">怀疑媒体服务器被入侵或数据库泄露时使用：立即停用全部媒体账号并通知用户，用户重置密码后自动恢复。</div>
+            <button class="btn btn-danger" id="security-lock-btn" style="margin-top:0;" onclick="lockAllMediaAccounts()">🔒 一键停用全部媒体账号</button>
         </div>
 
         <div class="section-title">系统功能</div>
@@ -1680,6 +1694,13 @@
                         <button type="button" class="btn btn-sm" onclick="triggerRebuildMetadata()">🔄 重建元数据 (生成
                             NFO)</button>
                         <div class="section-hint">此操作将遍历所有电影并重新生成 NFO 文件，耗时较长，请勿频繁点击。</div>
+                    </div>
+                    <div id="media-admin-group" style="display:none;">
+                        <div class="section-hint" style="margin-left:0;">服务器管理员账号</div>
+                        <div class="card" id="media-admin-list" style="border:1px solid var(--secondary-bg-color);">
+                            <div class="state-text">加载中...</div>
+                        </div>
+                        <div class="section-hint" style="margin-left:0;">安装媒体服务器时创建的管理员账号不由 Bot 注册，绑定到您本人后才能在小程序中重置密码，并纳入一键安全锁定。绑定后长期有效，解绑不会删除该账号。</div>
                     </div>
                     <div class="section-hint" style="margin-top:20px; color:var(--destructive-text-color)">危险区域</div>
                     <button type="button" class="btn btn-danger" onclick="deleteServer()">删除此服务器</button>
@@ -2910,7 +2931,9 @@
                 radarrActions.style.display = (s.server_type === 'radarr') ? 'block' : 'none';
             }
 
+            document.getElementById('media-admin-group').style.display = isMedia ? 'block' : 'none';
             if (isMedia) {
+                loadMediaAdmins(s.id);
                 document.getElementById('srv-reg-mode').value = s.registration_mode || 'default';
                 document.getElementById('srv-reg-count').value = s.registration_count_limit;
                 initialRegistrationCount = Number(s.registration_count_limit) || 0;
@@ -3368,6 +3391,113 @@
             } finally {
                 if (saveBtn) saveBtn.disabled = false;
                 if (syncBtn) syncBtn.disabled = false;
+            }
+        }
+
+        /**
+         * 加载媒体服务器上的管理员账号及绑定情况；服务器离线等错误直接显示在列表内。
+         * @param {number} serverId 媒体服务器 ID。
+         */
+        async function loadMediaAdmins(serverId) {
+            const list = document.getElementById('media-admin-list');
+            list.innerHTML = '<div class="state-text">加载中...</div>';
+            let accounts;
+            try {
+                const res = await fetch(`/api/settings/servers/${serverId}/admin_accounts`, {
+                    headers: { 'X-Telegram-Init-Data': tg.initData }
+                });
+                if (!res.ok) throw new Error(await readApiError(res, '加载失败'));
+                accounts = await res.json();
+            } catch (e) {
+                if (serverId === currentServerId) showLoadError(list, e.message);
+                return;
+            }
+            // 加载期间可能已切换到其他服务器
+            if (serverId !== currentServerId) return;
+            if (!accounts.length) {
+                list.innerHTML = '<div class="state-text">未找到管理员账号</div>';
+                return;
+            }
+            const selfId = tg.initDataUnsafe?.user?.id;
+            list.replaceChildren(...accounts.map(acc => {
+                let status = '未绑定';
+                if (acc.is_admin_bound) {
+                    status = acc.owner_id === selfId ? '已绑定到您' : `已绑定到用户 ${acc.owner_id}`;
+                } else if (acc.owner_id !== null) {
+                    status = `已是用户 ${acc.owner_id} 的成员账号`;
+                }
+                const item = document.createElement('div');
+                item.className = 'item';
+                item.innerHTML = `<div class="item-content"><span class="item-title">${escapeHtml(acc.media_name)}</span><span class="item-subtitle">${escapeHtml(status)}</span></div>`;
+                if (acc.is_admin_bound || acc.owner_id === null) {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'btn btn-sm';
+                    btn.textContent = acc.is_admin_bound ? '解绑' : '绑定到我';
+                    btn.onclick = () => (acc.is_admin_bound
+                        ? unbindMediaAdmin(serverId, acc)
+                        : bindMediaAdmin(serverId, acc));
+                    item.appendChild(btn);
+                }
+                return item;
+            }));
+        }
+
+        async function bindMediaAdmin(serverId, acc) {
+            if (!confirm(`确认将服务器管理员账号「${acc.media_name}」绑定到您的 Telegram 账号吗？\n绑定后您可以在小程序中重置它的密码。`)) return;
+            try {
+                const res = await api(`/servers/${serverId}/admin_accounts`, 'POST', { media_id: acc.media_id });
+                tg.showAlert(res.message);
+                loadSecurityLockStatus();
+            } finally {
+                loadMediaAdmins(serverId);
+            }
+        }
+
+        async function unbindMediaAdmin(serverId, acc) {
+            if (!confirm(`确认解绑管理员账号「${acc.media_name}」吗？\n媒体服务器上的账号不会被删除。`)) return;
+            try {
+                const res = await api(`/servers/${serverId}/admin_accounts/${acc.owner_id}`, 'DELETE');
+                tg.showAlert(res.message);
+                loadSecurityLockStatus();
+            } finally {
+                loadMediaAdmins(serverId);
+            }
+        }
+
+        /** 刷新安全锁定概况；仍有账号等待外部停用时自动轮询，直至全部完成。 */
+        async function loadSecurityLockStatus() {
+            clearTimeout(loadSecurityLockStatus.timer);
+            const summary = document.getElementById('security-lock-summary');
+            try {
+                const res = await fetch('/api/settings/security_lock', {
+                    headers: { 'X-Telegram-Init-Data': tg.initData }
+                });
+                if (!res.ok) throw new Error(await readApiError(res, '加载失败'));
+                const s = await res.json();
+                const pending = s.pending ? `，其中 ${s.pending} 个等待服务器执行` : '';
+                summary.textContent = s.locked
+                    ? `${s.locked} / ${s.total} 个账号已锁定，等待用户重置密码${pending}`
+                    : `未锁定（共 ${s.total} 个账号）`;
+                summary.style.color = s.locked ? 'var(--destructive-text-color)' : '';
+                if (s.pending) loadSecurityLockStatus.timer = setTimeout(loadSecurityLockStatus, 5000);
+            } catch (e) {
+                summary.textContent = e.message;
+            }
+        }
+
+        /** 二次确认后停用全部媒体账号。 */
+        async function lockAllMediaAccounts() {
+            if (!confirm('确认停用所有服务器上的全部媒体账号吗？\n\n• 所有用户会立即掉线并收到通知\n• 每个用户须自行重置密码才能恢复，无法一键撤销\n• 已绑定的服务器管理员账号会被更换密码，您需要在小程序中重置')) return;
+            if (!confirm('最后确认：立即停用全部媒体账号？')) return;
+            const btn = document.getElementById('security-lock-btn');
+            btn.disabled = true;
+            try {
+                const res = await api('/security_lock', 'POST');
+                tg.showAlert(`${res.message}\n\n媒体服务器的 API Key 也可能已泄露，请重新生成并在服务器设置中更新。`);
+            } finally {
+                btn.disabled = false;
+                loadSecurityLockStatus();
             }
         }
 
@@ -4161,6 +4291,7 @@
         }
 
         loadData();
+        loadSecurityLockStatus();
     </script>
 </body>
 

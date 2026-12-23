@@ -1,7 +1,7 @@
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import or_, select
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.billing_anchor import (
@@ -12,6 +12,9 @@ from core.billing_anchor import (
 from core.time_utils import ensure_utc, to_utc, utc_now
 from models.orm import MediaUser, ServerInstance
 from repositories.config_repo import ConfigRepository
+
+# 绑定的服务器管理员账号没有有效期概念，以固定的远期时间满足非空约束
+ADMIN_BINDING_EXPIRES_AT = datetime(2099, 12, 31, tzinfo=UTC)
 
 
 class MediaRepository:
@@ -124,6 +127,85 @@ class MediaRepository:
         await self.session.commit()
         await self.session.refresh(media_user)
         return media_user
+
+    async def create_admin_binding(
+        self, user_id: int, server_id: int, media_id: str, media_name: str
+    ) -> MediaUser:
+        """登记绑定的服务器管理员账号；账期照常滚动以统计用量，有效期为固定的远期时间"""
+        cycle = calculate_registration_cycle()
+        media_user = MediaUser(
+            id=user_id,
+            server_id=server_id,
+            media_id=media_id,
+            media_name=media_name,
+            expires_at=ADMIN_BINDING_EXPIRES_AT,
+            anchor_day=cycle.anchor_day,
+            cycle_started_at=cycle.cycle_started_at,
+            next_reset_at=cycle.next_reset_at,
+            is_admin_bound=True,
+        )
+        self.session.add(media_user)
+        await self.session.commit()
+        await self.session.refresh(media_user)
+        return media_user
+
+    async def lock_all_accounts(self, now: datetime) -> list[tuple[int, int, str]]:
+        """将全部媒体账号置为安全锁定，并标记为等待外部媒体服务器执行
+
+        已锁定的账号保留原锁定时间，但会重新执行一次外部禁用。
+
+        Returns:
+            本次新锁定账号的 ``(user_id, server_id, media_name)`` 列表。
+        """
+        newly_locked = await self.session.execute(
+            update(MediaUser)
+            .where(MediaUser.security_locked_at.is_(None))
+            .values(security_locked_at=now)
+            .returning(MediaUser.id, MediaUser.server_id, MediaUser.media_name)
+            .execution_options(synchronize_session=False)
+        )
+        accounts = [(int(uid), int(sid), str(name)) for uid, sid, name in newly_locked]
+        await self.session.execute(
+            update(MediaUser)
+            .values(security_lock_pending=True)
+            .execution_options(synchronize_session=False)
+        )
+        await self.session.commit()
+        return accounts
+
+    async def list_pending_security_locks(self) -> list[tuple[int, int]]:
+        """返回外部媒体服务器尚未完成安全锁定的 ``(user_id, server_id)`` 列表"""
+        rows = await self.session.execute(
+            select(MediaUser.id, MediaUser.server_id).where(
+                MediaUser.security_lock_pending.is_(True)
+            )
+        )
+        return [(int(uid), int(sid)) for uid, sid in rows]
+
+    async def count_security_locks(self) -> tuple[int, int, int]:
+        """返回 ``(账号总数, 安全锁定数, 等待外部执行数)``"""
+        row = (
+            await self.session.execute(
+                select(
+                    func.count(),
+                    func.count(MediaUser.security_locked_at),
+                    func.count(case((MediaUser.security_lock_pending.is_(True), 1))),
+                ).select_from(MediaUser)
+            )
+        ).one()
+        return int(row[0]), int(row[1]), int(row[2])
+
+    async def clear_security_lock(self, media_user: MediaUser) -> None:
+        """解除账号的安全锁定；显式写入两列，避免遗留并发写入的待执行标记"""
+        await self.session.execute(
+            update(MediaUser)
+            .where(
+                MediaUser.id == media_user.id,
+                MediaUser.server_id == media_user.server_id,
+            )
+            .values(security_locked_at=None, security_lock_pending=False)
+        )
+        await self.session.commit()
 
     async def delete(self, media_user: MediaUser) -> None:
         """删除 Media 用户

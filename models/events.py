@@ -85,6 +85,7 @@ class NotificationEvent(StrEnum):
     EXPIRY_BAN = "expiry_ban"
     GRACE_DELETE_REMINDER = "grace_delete_reminder"
     ACCOUNT_DELETED = "account_deleted"
+    SECURITY_LOCKED = "security_locked"
     TRAFFIC_QUOTA_80 = "traffic_quota_80"
     TRAFFIC_QUOTA_100 = "traffic_quota_100"
     TRAFFIC_AUTO_SUSPENDED = "traffic_auto_suspended"
@@ -119,6 +120,7 @@ class NotificationEvent(StrEnum):
     ORPHAN_SESSIONS_SUMMARY = "orphan_sessions_summary"
     USER_POLICY_SYNC_SUMMARY = "user_policy_sync_summary"
     BATCH_TRAFFIC_RELEASE_SUMMARY = "batch_traffic_release_summary"
+    SECURITY_LOCK_SUMMARY = "security_lock_summary"
     TELEGRAM_DELIVERY_DEGRADED = "telegram_delivery_degraded"
 
     # --- 社区积分与群组治理事件 (community) ---
@@ -318,6 +320,13 @@ NOTIFICATION_EVENT_SPECS: dict[NotificationEvent, NotificationEventSpec] = dict(
         ),
         _spec(
             NotificationEvent.GRACE_DELETE_REMINDER,
+            NotificationRouteCategory.ACCOUNT_LIFECYCLE,
+            NotificationAudience.USER_DM,
+            NotificationSeverity.CRITICAL,
+            is_mandatory=True,
+        ),
+        _spec(
+            NotificationEvent.SECURITY_LOCKED,
             NotificationRouteCategory.ACCOUNT_LIFECYCLE,
             NotificationAudience.USER_DM,
             NotificationSeverity.CRITICAL,
@@ -540,6 +549,12 @@ NOTIFICATION_EVENT_SPECS: dict[NotificationEvent, NotificationEventSpec] = dict(
             NotificationEvent.BATCH_TRAFFIC_RELEASE_SUMMARY,
             NotificationRouteCategory.OPS_ALERT,
             NotificationAudience.OPS,
+        ),
+        _spec(
+            NotificationEvent.SECURITY_LOCK_SUMMARY,
+            NotificationRouteCategory.OPS_ALERT,
+            NotificationAudience.OPS,
+            NotificationSeverity.CRITICAL,
         ),
         _spec(
             NotificationEvent.TELEGRAM_DELIVERY_DEGRADED,

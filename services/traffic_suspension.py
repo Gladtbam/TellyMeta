@@ -47,7 +47,7 @@ class SuspensionRelease:
 
     @property
     def restored(self) -> bool:
-        """外部账号是否在本次调用中恢复可用（过期封禁中的账号仅清标记，不算恢复）。"""
+        """外部账号是否在本次调用中恢复可用（过期封禁或安全锁定中的账号仅清标记，不算恢复）。"""
         return self.cleared and self.external is not None
 
 
@@ -60,9 +60,9 @@ async def release_traffic_suspension_locked(
     log_context: str,
     treat_404_as_synced: bool = True,
 ) -> SuspensionRelease:
-    """在账号锁内清除超流停用标记，并在账号未过期封禁时恢复外部账号，提交由调用方负责。
+    """在账号锁内清除超流停用标记，并在账号无其他禁用原因时恢复外部账号，提交由调用方负责。
 
-    若账号同时处于过期封禁，仅清除 ``is_traffic_suspended`` 而绝不唤醒外部账号（ADR-0002）；
+    若账号同时处于过期封禁或安全锁定，仅清除 ``is_traffic_suspended`` 而绝不唤醒外部账号（ADR-0002）；
     否则仅在外部媒体服务器恢复成功后才清除标记。
 
     Args:
@@ -80,7 +80,9 @@ async def release_traffic_suspension_locked(
 
     external: ExternalDisableSyncResult | None = None
     if not compute_external_disabled_state(
-        is_banned=bool(account.is_banned), is_traffic_suspended=False
+        is_banned=bool(account.is_banned),
+        is_traffic_suspended=False,
+        is_security_locked=account.is_security_locked,
     ):
         if server is None or not server.is_enabled:
             # 已停用或已下线服务器不再保留运行期客户端，跳过外部通信以避免产生无效告警

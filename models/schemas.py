@@ -521,6 +521,29 @@ class RequestSubmitDto(BaseModel):
 # --- User Models (用户相关) ---
 
 
+class MediaAdminAccountDto(BaseModel):
+    """媒体服务器上的管理员账号及其 Telegram 绑定情况"""
+
+    media_id: str
+    media_name: str
+    owner_id: int | None = None
+    is_admin_bound: bool = False
+
+
+class MediaAdminBindDto(BaseModel):
+    """绑定媒体服务器管理员账号请求体"""
+
+    media_id: str = Field(min_length=1, max_length=128)
+
+
+class SecurityLockStatusDto(BaseModel):
+    """媒体账号安全锁定概况"""
+
+    total: int
+    locked: int
+    pending: int
+
+
 class AutoRenewToggleDto(BaseModel):
     """媒体账号自动续期开关切换请求体"""
 
@@ -538,6 +561,8 @@ class MediaAccountDto(BaseModel):
     status_text: str
     expires_at: datetime
     is_banned: bool
+    is_security_locked: bool = False
+    is_admin_bound: bool = False
     allow_subtitle_upload: bool = True
     allow_request: bool = True
     request_open: bool = False

@@ -318,7 +318,8 @@ class CommunityRewardService:
             if srv is None:
                 continue
             mu = await self.media_repo.get_by_id(uid, sid, fresh=True)
-            if mu is None:
+            # 绑定的服务器管理员账号长期有效且不限流，不占用奖励名额
+            if mu is None or mu.is_admin_bound:
                 continue
             srv_name = str(srv.name)
             if sid in self.media_clients:
@@ -328,7 +329,11 @@ class CommunityRewardService:
             # 若账号仅因过期封禁且需外部解封，必须保证所属服务器客户端已连接才纳入直接延寿候选
             needs_external_unban = bool(
                 mu.is_banned or mu.delete_at is not None
-            ) and not bool(mu.is_traffic_suspended)
+            ) and not compute_external_disabled_state(
+                is_banned=False,
+                is_traffic_suspended=bool(mu.is_traffic_suspended),
+                is_security_locked=mu.is_security_locked,
+            )
             if not needs_external_unban or sid in self.media_clients:
                 extend_targets.append(
                     (uid, sid, mu.expires_at, bool(mu.is_banned), srv_name)
@@ -482,10 +487,11 @@ class CommunityRewardService:
                 server_name = str(fresh_srv.name)
                 media_id = str(fresh_mu.media_id)
                 media_name = str(fresh_mu.media_name)
-                # 仅当清除过期封禁且账号不同时处于超流停用时才解封外部账户（ADR-0002）
+                # 仅当清除过期封禁且账号无其他禁用原因时才解封外部账户（ADR-0002）
                 keep_disabled = compute_external_disabled_state(
                     is_banned=False,
                     is_traffic_suspended=bool(fresh_mu.is_traffic_suspended),
+                    is_security_locked=fresh_mu.is_security_locked,
                 )
                 if (
                     fresh_mu.is_banned or fresh_mu.delete_at is not None
