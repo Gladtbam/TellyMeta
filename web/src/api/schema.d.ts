@@ -95,6 +95,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/system/leaderboards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Update Leaderboard Config Endpoint
+         * @description 更新观看时长榜的发布时间
+         */
+        post: operations["update_leaderboard_config_endpoint_api_settings_system_leaderboards_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/system/watch-time": {
         parameters: {
             query?: never;
@@ -685,6 +705,26 @@ export interface paths {
          * @description 获取当前 MiniApp 用户信息
          */
         get: operations["get_my_info_api_miniapp_me_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/leaderboards/{board}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Leaderboard
+         * @description 获取榜单前 20 名与当前用户的名次，仅对群成员开放。
+         */
+        get: operations["get_leaderboard_api_miniapp_leaderboards__board__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2051,6 +2091,52 @@ export interface components {
             detail?: components["schemas"]["ValidationError"][];
         };
         /**
+         * LeaderboardConfigUpdateDto
+         * @description 观看时长榜发布时间更新请求；星期从 0（周一）到 6（周日）
+         */
+        LeaderboardConfigUpdateDto: {
+            /** Schedule Watch Time Leaderboard Weekday */
+            schedule_watch_time_leaderboard_weekday: number;
+            /** Schedule Watch Time Leaderboard Time */
+            schedule_watch_time_leaderboard_time: string;
+        };
+        /**
+         * LeaderboardDto
+         * @description 小程序榜单
+         */
+        LeaderboardDto: {
+            /** Entries */
+            entries: components["schemas"]["LeaderboardEntryDto"][];
+            /** My Rank */
+            my_rank?: number | null;
+            /**
+             * My Value
+             * @default 0
+             */
+            my_value: number;
+            /** Participant Count */
+            participant_count: number;
+            /** Start Date */
+            start_date?: string | null;
+        };
+        /**
+         * LeaderboardEntryDto
+         * @description 榜单条目；数值的单位由榜单决定（积分、秒、天或次）
+         */
+        LeaderboardEntryDto: {
+            /** Rank */
+            rank: number;
+            /** Name */
+            name: string;
+            /** Value */
+            value: number;
+            /**
+             * Is Me
+             * @default false
+             */
+            is_me: boolean;
+        };
+        /**
          * LibraryDto
          * @description 媒体库信息
          */
@@ -2493,7 +2579,7 @@ export interface components {
          * @description 通知路由所属业务大类
          * @enum {string}
          */
-        NotificationRouteCategory: "media_library" | "media_request" | "account_lifecycle" | "ops_alert" | "community_score" | "community_verification" | "community_leave_audit";
+        NotificationRouteCategory: "media_library" | "media_request" | "account_lifecycle" | "ops_alert" | "community_score" | "community_watch_time" | "community_verification" | "community_leave_audit";
         /**
          * NotificationRouteDeleteResponse
          * @description 删除单服覆盖路由响应
@@ -3945,6 +4031,16 @@ export interface components {
              */
             schedule_settle_scores_time: string;
             /**
+             * Schedule Watch Time Leaderboard Weekday
+             * @default 0
+             */
+            schedule_watch_time_leaderboard_weekday: number;
+            /**
+             * Schedule Watch Time Leaderboard Time
+             * @default 10:00
+             */
+            schedule_watch_time_leaderboard_time: string;
+            /**
              * Schedule Cleanup Cache Day
              * @default *
              */
@@ -3979,6 +4075,16 @@ export interface components {
              * @default 7
              */
             db_backup_retention_days: number;
+            /**
+             * Enable Leaderboards
+             * @default true
+             */
+            enable_leaderboards: boolean;
+            /**
+             * Enable Watch Time Leaderboard
+             * @default false
+             */
+            enable_watch_time_leaderboard: boolean;
             /**
              * Enable Watch Time
              * @default true
@@ -4257,6 +4363,11 @@ export interface components {
              * @default []
              */
             available_servers: components["schemas"]["AvailableServerDto"][];
+            /**
+             * Leaderboards
+             * @default []
+             */
+            leaderboards: ("points" | "watch_time" | "checkin" | "games")[];
         };
         /**
          * UserNotificationPreferencesDto
@@ -4518,6 +4629,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PolicyConfigUpdateDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_leaderboard_config_endpoint_api_settings_system_leaderboards_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LeaderboardConfigUpdateDto"];
             };
         };
         responses: {
@@ -5679,6 +5825,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserInfoDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_leaderboard_api_miniapp_leaderboards__board__get: {
+        parameters: {
+            query?: {
+                period?: "total" | "week" | "month" | "streak";
+            };
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                board: "points" | "watch_time" | "checkin" | "games";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LeaderboardDto"];
                 };
             };
             /** @description Validation Error */

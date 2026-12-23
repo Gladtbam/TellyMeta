@@ -1,5 +1,5 @@
 import math
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import (
@@ -358,6 +358,8 @@ class SystemConfigResponse(BaseModel):
     schedule_cleanup_inactive_time: str = "01:00"
     schedule_settle_scores_day: str = "*"
     schedule_settle_scores_time: str = "23:00"
+    schedule_watch_time_leaderboard_weekday: int = 0
+    schedule_watch_time_leaderboard_time: str = "10:00"
     schedule_cleanup_cache_day: str = "*"
     schedule_cleanup_cache_time: str = "03:00"
     schedule_backup_db_day: str = "*"
@@ -365,6 +367,8 @@ class SystemConfigResponse(BaseModel):
     schedule_request_expire_hours: int = 1
     schedule_nsfw_retry_minutes: int = 10
     db_backup_retention_days: int = 7
+    enable_leaderboards: bool = True
+    enable_watch_time_leaderboard: bool = False
     enable_watch_time: bool = True
     watch_time_daily_cap_seconds: int = 43200
     watch_time_heartbeat_interval_seconds: int = 30
@@ -437,6 +441,13 @@ class WatchTimeConfigUpdateDto(BaseModel):
     daily_cap_seconds: int = 43200
     heartbeat_interval_seconds: int = 30
     disconnect_grace_seconds: int = 45
+
+
+class LeaderboardConfigUpdateDto(BaseModel):
+    """观看时长榜发布时间更新请求；星期从 0（周一）到 6（周日）"""
+
+    schedule_watch_time_leaderboard_weekday: int = Field(ge=0, le=6)
+    schedule_watch_time_leaderboard_time: str
 
 
 class TrafficConfigUpdateDto(BaseModel):
@@ -650,6 +661,30 @@ class PointsDiscountInfoDto(BaseModel):
     apply_traffic_pack: bool = False
 
 
+LeaderboardBoard = Literal["points", "watch_time", "checkin", "games"]
+# 总计、本周、本月、当前连续
+LeaderboardPeriod = Literal["total", "week", "month", "streak"]
+
+
+class LeaderboardEntryDto(BaseModel):
+    """榜单条目；数值的单位由榜单决定（积分、秒、天或次）"""
+
+    rank: int
+    name: str
+    value: int
+    is_me: bool = False
+
+
+class LeaderboardDto(BaseModel):
+    """小程序榜单"""
+
+    entries: list[LeaderboardEntryDto]
+    my_rank: int | None = None  # 未上榜时为空
+    my_value: int = 0
+    participant_count: int
+    start_date: date | None = None  # 本周或本月的第一天
+
+
 class UserInfoDto(BaseModel):
     """用户信息聚合"""
 
@@ -688,6 +723,7 @@ class UserInfoDto(BaseModel):
     has_unread_mandatory_notification: bool = False
     media_accounts: list[MediaAccountDto]
     available_servers: list[AvailableServerDto] = []
+    leaderboards: list[LeaderboardBoard] = []
 
 
 class TrafficPackRedeemDto(BaseModel):

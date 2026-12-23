@@ -20,6 +20,7 @@ from models.schemas import (
     ArrServerDto,
     BindingDto,
     ChatDropGamesConfigUpdateDto,
+    LeaderboardConfigUpdateDto,
     LibraryDto,
     LlmConfigUpdateDto,
     MetadataConfigUpdateDto,
@@ -435,6 +436,7 @@ class SettingsServices:
                     ConfigRepository.KEY_ENABLE_LLM_TRANSLATE,
                     ConfigRepository.KEY_ENABLE_TRAFFIC,
                     ConfigRepository.KEY_ENABLE_CLEANUP_INACTIVE_USERS,
+                    ConfigRepository.KEY_ENABLE_WATCH_TIME_LEADERBOARD,
                 )
                 else "true"
             )
@@ -766,6 +768,30 @@ class SettingsServices:
         )
 
         return Result(success=True, message="播放时长与 Emby 心跳配置已保存并生效")
+
+    async def update_leaderboard_config(
+        self, payload: LeaderboardConfigUpdateDto
+    ) -> Result:
+        """保存观看时长榜的发布时间，并立即调整定时任务。"""
+        hhmm = ConfigRepository._parse_hhmm(
+            payload.schedule_watch_time_leaderboard_time, ""
+        )
+        if not hhmm:
+            return Result(
+                success=False, message="发布时间格式无效，请使用 HH:MM（如 10:00）"
+            )
+        await self.config_repo.set_settings(
+            ConfigRepository.KEY_SCHEDULE_WATCH_TIME_LEADERBOARD_WEEKDAY,
+            str(payload.schedule_watch_time_leaderboard_weekday),
+        )
+        await self.config_repo.set_settings(
+            ConfigRepository.KEY_SCHEDULE_WATCH_TIME_LEADERBOARD_TIME, hhmm
+        )
+        apply_ops_schedules(
+            getattr(self.app.state, "scheduler", None),
+            await self.config_repo.get_ops_config(),
+        )
+        return Result(success=True, message="榜单发布时间已保存并生效")
 
     async def update_traffic_config(self, payload: TrafficConfigUpdateDto) -> Result:
         """校验并保存 Nginx 流量 UDP 监听地址、端口与刷盘间隔配置，并按需重载监听

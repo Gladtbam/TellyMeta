@@ -42,6 +42,8 @@ from services.notification_renderer.community import (
     ScoreLeaderboardEntry,
     ScoreSettlementReportPayload,
     VerificationRejectAuditPayload,
+    WatchTimeLeaderboardEntry,
+    WatchTimeLeaderboardPayload,
 )
 from services.notification_renderer.library import (
     EmbyLibraryNewPayload,
@@ -169,6 +171,8 @@ __all__ = [
     "TranslatorErrorPayload",
     "UserPolicySyncSummaryPayload",
     "VerificationRejectAuditPayload",
+    "WatchTimeLeaderboardEntry",
+    "WatchTimeLeaderboardPayload",
     "WatchTimeRenewalEligiblePayload",
     "extract_arr_media_spec",
     "extract_arr_poster_url",

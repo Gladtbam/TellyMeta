@@ -14,6 +14,7 @@ class NotificationRouteCategory(StrEnum):
     ACCOUNT_LIFECYCLE = "account_lifecycle"
     OPS_ALERT = "ops_alert"
     COMMUNITY_SCORE = "community_score"
+    COMMUNITY_WATCH_TIME = "community_watch_time"
     COMMUNITY_VERIFICATION = "community_verification"
     COMMUNITY_LEAVE_AUDIT = "community_leave_audit"
 
@@ -125,6 +126,7 @@ class NotificationEvent(StrEnum):
 
     # --- 社区积分与群组治理事件 (community) ---
     SCORE_SETTLEMENT_REPORT = "score_settlement_report"
+    WATCH_TIME_LEADERBOARD = "watch_time_leaderboard"
     VERIFICATION_REJECT_AUDIT = "verification_reject_audit"
     MEMBER_LEFT_CLEANUP_AUDIT = "member_left_cleanup_audit"
 
@@ -570,6 +572,11 @@ NOTIFICATION_EVENT_SPECS: dict[NotificationEvent, NotificationEventSpec] = dict(
             NotificationAudience.TOPIC,
         ),
         _spec(
+            NotificationEvent.WATCH_TIME_LEADERBOARD,
+            NotificationRouteCategory.COMMUNITY_WATCH_TIME,
+            NotificationAudience.TOPIC,
+        ),
+        _spec(
             NotificationEvent.VERIFICATION_REJECT_AUDIT,
             NotificationRouteCategory.COMMUNITY_VERIFICATION,
             NotificationAudience.TOPIC,
@@ -602,6 +609,7 @@ GLOBAL_ROUTE_CATEGORIES: tuple[NotificationRouteCategory, ...] = (
     NotificationRouteCategory.ACCOUNT_LIFECYCLE,
     NotificationRouteCategory.OPS_ALERT,
     NotificationRouteCategory.COMMUNITY_SCORE,
+    NotificationRouteCategory.COMMUNITY_WATCH_TIME,
     NotificationRouteCategory.COMMUNITY_VERIFICATION,
     NotificationRouteCategory.COMMUNITY_LEAVE_AUDIT,
 )
@@ -661,6 +669,7 @@ DEFAULT_GLOBAL_ROUTE_TARGETS: dict[
     NotificationRouteCategory.ACCOUNT_LIFECYCLE: NotificationTargetType.DISABLED,
     NotificationRouteCategory.OPS_ALERT: NotificationTargetType.ADMIN_DM_GROUP,
     NotificationRouteCategory.COMMUNITY_SCORE: NotificationTargetType.MAIN_CHAT,
+    NotificationRouteCategory.COMMUNITY_WATCH_TIME: NotificationTargetType.MAIN_CHAT,
     NotificationRouteCategory.COMMUNITY_VERIFICATION: NotificationTargetType.ADMIN_DM_GROUP,
     NotificationRouteCategory.COMMUNITY_LEAVE_AUDIT: NotificationTargetType.ADMIN_DM_GROUP,
 }
@@ -732,6 +741,10 @@ ROUTE_CATEGORY_LABELS: dict[NotificationRouteCategory, tuple[str, str]] = {
     NotificationRouteCategory.COMMUNITY_SCORE: (
         "每日发言积分结算榜单",
         "定时或手动 /settle 触发的群聊发言积分结算播报",
+    ),
+    NotificationRouteCategory.COMMUNITY_WATCH_TIME: (
+        "每周观看时长榜",
+        "每周公布最近 7 天的观看时长排名，需先在「榜单」设置中开启",
     ),
     NotificationRouteCategory.COMMUNITY_VERIFICATION: (
         "入群验证拒审审计",

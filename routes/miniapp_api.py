@@ -1,7 +1,7 @@
 import asyncio
 import contextlib
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -36,6 +36,9 @@ from models.schemas import (
     AutoRenewToggleDto,
     AvailableServerDto,
     ChangeScoreDto,
+    LeaderboardBoard,
+    LeaderboardDto,
+    LeaderboardPeriod,
     MediaAccountDto,
     MediaItemDto,
     MiniAppNotificationsResponse,
@@ -67,6 +70,7 @@ from repositories.telegram_repo import TelegramRepository
 from routes.settings_api import query_recent_ops_logs_page
 from services.account_service import AccountService
 from services.game_service import GameService
+from services.leaderboard_service import LeaderboardService
 from services.notification_renderer import SelfActionReceiptPayload
 from services.notification_service import (
     NotificationService,
@@ -294,6 +298,7 @@ def _build_user_info_dto(
     full_name: str | None = None,
     unread_notification_count: int = 0,
     has_unread_mandatory_notification: bool = False,
+    leaderboards: Sequence[LeaderboardBoard] = (),
 ) -> UserInfoDto:
     """将 ``UserService.get_user_info_data`` 结果统一转换为 ``UserInfoDto``。
 
@@ -305,6 +310,7 @@ def _build_user_info_dto(
         has_username: 是否配置了 Telegram 用户名。
         username: 可选用户名（管理员查询视角使用）。
         full_name: 可选显示名称（管理员查询视角使用）。
+        leaderboards: 当前用户可以查看的榜单。
 
     Returns:
         可直接序列化的 ``UserInfoDto`` 实例。
@@ -448,6 +454,7 @@ def _build_user_info_dto(
         available_servers=[
             AvailableServerDto(**item) for item in available_servers_data
         ],
+        leaderboards=list(leaderboards),
     )
 
 
@@ -493,11 +500,34 @@ async def get_my_info(
             has_username=has_username,
             unread_notification_count=unread_count,
             has_unread_mandatory_notification=has_mandatory,
+            leaderboards=(
+                await LeaderboardService(request.app, session).available_boards()
+                if is_group_member
+                else ()
+            ),
         )
 
     except Exception as e:  # pylint: disable=broad-exception-caught
         logger.exception("获取用户概览失败: user_id={}, err={}", user_id, e)
         raise HTTPException(status_code=500, detail="加载失败，请稍后重试") from e
+
+
+@router.get("/leaderboards/{board}", response_model=LeaderboardDto)
+async def get_leaderboard(
+    request: Request,
+    board: LeaderboardBoard,
+    period: LeaderboardPeriod = "total",
+    user_id: int = Depends(require_group_member),
+    session: AsyncSession = Depends(get_db),
+) -> LeaderboardDto:
+    """获取榜单前 20 名与当前用户的名次，仅对群成员开放。"""
+    service = LeaderboardService(request.app, session)
+    if board not in await service.available_boards():
+        raise HTTPException(status_code=404, detail="该榜单未开放")
+    result = await service.get_board(board, period, user_id)
+    if result is None:
+        raise HTTPException(status_code=400, detail="该榜单没有这个统计范围")
+    return result
 
 
 @router.get("/notifications", response_model=MiniAppNotificationsResponse)

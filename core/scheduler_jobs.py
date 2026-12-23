@@ -654,6 +654,15 @@ def get_ops_schedule_overrides(
     for job_id, (day_expr, hhmm) in cron_map.items():
         hour, minute = _split_hhmm(hhmm)
         overrides[job_id] = ("cron", {"day": day_expr, "hour": hour, "minute": minute})
+    hour, minute = _split_hhmm(cfg["schedule_watch_time_leaderboard_time"])
+    overrides["post_watch_time_leaderboard"] = (
+        "cron",
+        {
+            "day_of_week": cfg["schedule_watch_time_leaderboard_weekday"],
+            "hour": hour,
+            "minute": minute,
+        },
+    )
     overrides["expire_pending_media_requests"] = (
         "interval",
         {"hours": int(cfg["schedule_request_expire_hours"])},
@@ -955,6 +964,33 @@ async def settle_scores() -> None:
             logger.exception("结算用户积分时出错: {}", e)
             await session.rollback()
             await session.close()
+
+
+@scheduled_job(
+    "cron",
+    day_of_week=0,
+    hour=10,
+    minute=0,
+    id="post_watch_time_leaderboard",
+    replace_existing=True,
+)
+async def post_watch_time_leaderboard() -> None:
+    """每周公布最近 7 天的观看时长榜；未开启或没有数据时不发送。"""
+    from main import app  # 避免循环导入
+    from services.leaderboard_service import LeaderboardService
+
+    async with async_session() as session:
+        try:
+            payload = await LeaderboardService(app, session).build_watch_time_report()
+            if payload is not None:
+                await emit_notification_safely(
+                    app,
+                    payload,
+                    source_key="watch_time_leaderboard:weekly",
+                    session=session,
+                )
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.exception("发布观看时长榜时出错: {}", exc)
 
 
 @scheduled_job(

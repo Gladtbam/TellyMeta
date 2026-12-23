@@ -5,6 +5,7 @@ import { call } from '@/api/client'
 import type { MediaItem } from '@/api/types'
 import BottomSheet from '@/components/BottomSheet.vue'
 import MyRequestList from '@/components/MyRequestList.vue'
+import RadioChips from '@/components/RadioChips.vue'
 import SegmentedTabs from '@/components/SegmentedTabs.vue'
 import StateView from '@/components/StateView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
@@ -127,13 +128,12 @@ const submit = () =>
             enterkeyhint="search"
           />
         </form>
-        <fieldset v-if="libraries.data.value.length > 1" class="libraries">
-          <legend class="sr-only">媒体库</legend>
-          <label v-for="item in libraries.data.value" :key="item.name" class="libraries__item">
-            <input v-model="library" class="sr-only" type="radio" name="library" :value="item.name" />
-            <span>{{ item.name }}</span>
-          </label>
-        </fieldset>
+        <RadioChips
+          v-if="libraries.data.value.length > 1"
+          v-model="library"
+          label="媒体库"
+          :options="libraries.data.value.map(({ name }) => ({ value: name, label: name }))"
+        />
 
         <ul v-if="results.data.value?.length" class="posters">
           <li v-for="item in results.data.value" :key="item.media_id">
@@ -204,41 +204,6 @@ const submit = () =>
   min-height: 46px;
   padding-left: 44px;
   background: var(--surface);
-}
-
-.libraries {
-  display: flex;
-  gap: 8px;
-  min-width: 0;
-  margin: 12px 0 0;
-  padding: 0;
-  overflow-x: auto;
-  border: 0;
-  scrollbar-width: none;
-}
-
-.libraries__item {
-  position: relative;
-  flex: none;
-  cursor: pointer;
-}
-
-.libraries__item span {
-  display: block;
-  padding: 8px 14px;
-  border-radius: 999px;
-  background: var(--surface);
-  font-size: 0.875rem;
-}
-
-.libraries__item input:checked + span {
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
-.libraries__item input:focus-visible + span {
-  outline: 2px solid var(--link);
-  outline-offset: -2px;
 }
 
 .posters {

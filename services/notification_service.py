@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import sys
+import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -67,6 +68,10 @@ _ERROR_TO_RECOVERY_MAP: dict[NotificationEvent, NotificationEvent] = {
 }
 
 
+_DISPLAY_NAME_CACHE_SECONDS = 3600.0
+_NAME_LOOKUP_SECONDS = 5.0
+
+
 def resolve_active_app() -> Any | None:
     """安全读取已加载的全局 FastAPI 应用实例，未初始化或隔离测试时返回 None。"""
     main_mod = sys.modules.get("main")
@@ -84,16 +89,26 @@ async def resolve_tg_display_name(app: Any, user_id: int | None) -> str:
 
 
 async def resolve_tg_display_names(app: Any, user_ids: Sequence[int]) -> list[str]:
-    """批量解析 Telegram 昵称；无法及时查到时以 ID 代替。"""
-    names = [""] * len(user_ids)
+    """批量解析 Telegram 昵称；无法及时查到时以 ID 代替。
+
+    查到的昵称缓存一小时，避免频繁打开榜单等页面时触发 Telegram 限流。
+    """
+    cache: dict[int, tuple[str, float]] | None = getattr(
+        app.state, "_tg_display_names", None
+    )
+    if cache is None:
+        cache = app.state._tg_display_names = {}
+    now = time.monotonic()
+
+    async def refresh(user_id: int) -> None:
+        if name := await resolve_tg_display_name(app, user_id):
+            cache[user_id] = (name, now + _DISPLAY_NAME_CACHE_SECONDS)
+
+    expired = [uid for uid in user_ids if cache.get(uid, ("", 0.0))[1] <= now]
     with contextlib.suppress(TimeoutError):
-        async with asyncio.timeout(5):
-            names = await asyncio.gather(
-                *(resolve_tg_display_name(app, user_id) for user_id in user_ids)
-            )
-    return [
-        name or f"ID {user_id}" for name, user_id in zip(names, user_ids, strict=True)
-    ]
+        async with asyncio.timeout(_NAME_LOOKUP_SECONDS):
+            await asyncio.gather(*map(refresh, expired))
+    return [cache.get(uid, (f"ID {uid}", 0.0))[0] for uid in user_ids]
 
 
 async def resolve_tg_username(app: Any, user_id: int | None) -> str:

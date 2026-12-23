@@ -128,6 +128,16 @@ class ConfigRepository:
     KEY_SCHEDULE_NSFW_RETRY_MINUTES = "ops:schedule_nsfw_retry_minutes"
     KEY_DB_BACKUP_RETENTION_DAYS = "ops:db_backup_retention_days"
 
+    # 榜单配置键
+    KEY_ENABLE_LEADERBOARDS = "leaderboard:enable"
+    KEY_ENABLE_WATCH_TIME_LEADERBOARD = "leaderboard:enable_watch_time"
+    KEY_SCHEDULE_WATCH_TIME_LEADERBOARD_WEEKDAY = (
+        "ops:schedule_watch_time_leaderboard_weekday"
+    )
+    KEY_SCHEDULE_WATCH_TIME_LEADERBOARD_TIME = (
+        "ops:schedule_watch_time_leaderboard_time"
+    )
+
     # 播放时长统计与 Emby 心跳配置键
     KEY_ENABLE_WATCH_TIME = "watch_time:enable"
     KEY_WATCH_TIME_DAILY_CAP_SECONDS = "watch_time:daily_cap_seconds"
@@ -843,6 +853,15 @@ class ConfigRepository:
             "schedule_settle_scores_time": cls._parse_hhmm(
                 source.get(cls.KEY_SCHEDULE_SETTLE_SCORES_TIME), "23:00"
             ),
+            "schedule_watch_time_leaderboard_weekday": min(
+                6,
+                cls._parse_int(
+                    source.get(cls.KEY_SCHEDULE_WATCH_TIME_LEADERBOARD_WEEKDAY), 0
+                ),
+            ),
+            "schedule_watch_time_leaderboard_time": cls._parse_hhmm(
+                source.get(cls.KEY_SCHEDULE_WATCH_TIME_LEADERBOARD_TIME), "10:00"
+            ),
             "schedule_cleanup_cache_day": cls._parse_cron_day(
                 source.get(cls.KEY_SCHEDULE_CLEANUP_CACHE_DAY)
             ),
@@ -882,6 +901,8 @@ class ConfigRepository:
             self.KEY_SCHEDULE_CLEANUP_INACTIVE_TIME,
             self.KEY_SCHEDULE_SETTLE_SCORES_DAY,
             self.KEY_SCHEDULE_SETTLE_SCORES_TIME,
+            self.KEY_SCHEDULE_WATCH_TIME_LEADERBOARD_WEEKDAY,
+            self.KEY_SCHEDULE_WATCH_TIME_LEADERBOARD_TIME,
             self.KEY_SCHEDULE_CLEANUP_CACHE_DAY,
             self.KEY_SCHEDULE_CLEANUP_CACHE_TIME,
             self.KEY_SCHEDULE_BACKUP_DB_DAY,
@@ -927,6 +948,17 @@ class ConfigRepository:
     async def is_watch_time_enabled(self) -> bool:
         """异步读取全局播放时长统计总开关状态。"""
         return await self.get_settings(self.KEY_ENABLE_WATCH_TIME, "true") == "true"
+
+    async def is_leaderboards_enabled(self) -> bool:
+        """读取小程序榜单页开关。"""
+        return await self.get_settings(self.KEY_ENABLE_LEADERBOARDS, "true") == "true"
+
+    async def is_watch_time_leaderboard_enabled(self) -> bool:
+        """读取观看时长榜是否公开；播放时长统计关闭时始终不公开。"""
+        enabled = await self.get_settings(
+            self.KEY_ENABLE_WATCH_TIME_LEADERBOARD, "false"
+        )
+        return enabled == "true" and await self.is_watch_time_enabled()
 
     async def get_watch_time_config(self) -> dict[str, int]:
         """读取数据库/缓存中的播放时长上限与 Emby 心跳参数配置。"""

@@ -253,6 +253,20 @@ def _make_rendered(
     )
 
 
+def _format_duration_seconds(seconds: int) -> str:
+    """将播放时长秒数格式化为可读的中文时长字符串。"""
+    secs = max(0, int(seconds))
+    hours, rem = divmod(secs, 3600)
+    minutes = rem // 60
+    if hours > 0 and minutes > 0:
+        return f"{hours} 小时 {minutes} 分钟"
+    if hours > 0:
+        return f"{hours} 小时"
+    if minutes > 0:
+        return f"{minutes} 分钟"
+    return f"{secs} 秒"
+
+
 def _format_expandable_quote(
     text: str | None,
     *,

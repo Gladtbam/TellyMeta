@@ -18,7 +18,10 @@ const digits = (value: unknown) => (/^\d+$/.test(String(value ?? '')) ? String(v
 
 /** 将深链参数转换为页面路径；普通启动返回 null。 */
 function resolveStartParam(): string | null {
-  const [, kind, id] = /^(user_info|sudoku)_(\d+)$/.exec(readStartParam()) ?? []
+  const param = readStartParam()
+  const board = /^leaderboard_([a-z_]+)$/.exec(param)?.[1]
+  if (board) return `/leaderboards/${board}`
+  const [, kind, id] = /^(user_info|sudoku)_(\d+)$/.exec(param) ?? []
   if (!kind) return null
   return kind === 'user_info' ? `/user/${id}` : `/sudoku/${id}`
 }
@@ -51,6 +54,12 @@ export const router = createRouter({
       path: '/requests',
       component: () => import('@/pages/MyRequestsPage.vue'),
       meta: { title: '我的求片', parent: () => '/' },
+    },
+    {
+      path: '/leaderboards/:board(points|watch_time|checkin|games)?',
+      component: () => import('@/pages/LeaderboardPage.vue'),
+      props: (route) => ({ board: route.params.board || null }),
+      meta: { title: '榜单', parent: () => '/' },
     },
     {
       path: '/sudoku/:roundId(\\d+)?',
@@ -92,6 +101,7 @@ export const router = createRouter({
             ['accounts', '入群验证与账号期限', () => import('@/pages/settings/AccountPolicyPage.vue')],
             ['points', '积分与签到', () => import('@/pages/settings/PointsPage.vue')],
             ['watch-time', '播放时长统计', () => import('@/pages/settings/WatchTimePage.vue')],
+            ['leaderboards', '榜单', () => import('@/pages/settings/LeaderboardsPage.vue')],
             ['traffic', '流量采集与配额', () => import('@/pages/settings/TrafficPage.vue')],
             ['games', '聊天掉落与小游戏', () => import('@/pages/settings/GamesPage.vue')],
             ['mkv', 'MKV 字幕清理', () => import('@/pages/settings/MkvPage.vue')],

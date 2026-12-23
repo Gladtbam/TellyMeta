@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Bell, CircleAlert, ClipboardList, Settings, UserRound } from '@lucide/vue'
+import { Bell, CircleAlert, ClipboardList, Settings, Trophy, UserRound } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { call } from '@/api/client'
@@ -137,6 +137,7 @@ function redeem() {
             />
           </template>
         </AppCell>
+        <AppCell v-if="user.leaderboards?.length" to="/leaderboards" :icon="Trophy" title="榜单" />
       </AppSection>
 
       <AppSection v-if="user.media_accounts.length" title="我的媒体账号">

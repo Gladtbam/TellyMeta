@@ -1,4 +1,5 @@
 import type { Schemas } from './client'
+import type { paths } from './schema'
 
 export type UserInfo = Schemas['UserInfoDto']
 export type MediaAccount = Schemas['MediaAccountDto']
@@ -9,6 +10,10 @@ export type NotificationPreferences = Schemas['UserNotificationPreferencesDto']
 export type OpsAlertLog = Schemas['OpsAlertLogDto']
 export type MediaItem = Schemas['MediaItemDto']
 export type SudokuRound = Schemas['SudokuRoundViewDto']
+export type LeaderboardBoard = NonNullable<UserInfo['leaderboards']>[number]
+export type LeaderboardPeriod = NonNullable<
+  NonNullable<paths['/api/miniapp/leaderboards/{board}']['get']['parameters']['query']>['period']
+>
 
 export type SystemConfig = Schemas['SystemConfigResponse']
 export type ServerConfig = Schemas['ServerDto']

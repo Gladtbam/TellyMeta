@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import ClassVar, Literal
+from datetime import date
+from typing import Any, ClassVar, Literal
 
 from core.telegram_message import TelegramMessage
 from models.events import NotificationEvent
 from services.notification_renderer.base import (
     EffectiveEconomyContext,
     RenderedNotification,
+    _format_duration_seconds,
     _make_rendered,
     _truncate_text,
 )
@@ -37,6 +39,29 @@ class ScoreSettlementReportPayload:
     is_manual: bool = False
     economy: EffectiveEconomyContext = field(default_factory=EffectiveEconomyContext)
     action_url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WatchTimeLeaderboardEntry:
+    """观看时长榜条目。"""
+
+    rank: int
+    user_id: int
+    user_name: str
+    watch_seconds: int
+
+
+@dataclass(frozen=True, slots=True)
+class WatchTimeLeaderboardPayload:
+    """观看时长榜载荷（WATCH_TIME_LEADERBOARD），日期范围包含首尾两天。"""
+
+    event: ClassVar[NotificationEvent] = NotificationEvent.WATCH_TIME_LEADERBOARD
+
+    start: date
+    end: date
+    entries: Sequence[WatchTimeLeaderboardEntry]
+    participant_count: int
+    buttons: list[Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,18 +92,26 @@ class MemberLeftCleanupAuditPayload:
     action_url: str | None = None
 
 
-def _format_leaderboard_html(entries: Sequence[ScoreLeaderboardEntry]) -> str:
-    """安全渲染积分排行榜条目列表。"""
+def _format_ranking_html(rows: Iterable[tuple[int, int, str, int | str]]) -> str:
+    """安全渲染榜单，每行依次为名次、用户 ID、昵称与数值。"""
     lines: list[str] = []
-    for idx, entry in enumerate(entries[:10], 1):
-        medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(idx, f"{idx}.")
-        display_name = entry.user_name or str(entry.user_id)
+    for rank, user_id, user_name, value in rows:
+        medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(rank, f"{rank}.")
+        display_name = user_name or str(user_id)
         lines.append(
             TelegramMessage.render_html(
-                t'{medal} <a href="tg://user?id={entry.user_id}">{display_name}</a> — <code>{entry.score}</code>'
+                t'{medal} <a href="tg://user?id={user_id}">{display_name}</a> — <code>{value}</code>'
             )
         )
     return "\n".join(lines)
+
+
+def _format_leaderboard_html(entries: Sequence[ScoreLeaderboardEntry]) -> str:
+    """安全渲染积分排行榜条目列表。"""
+    return _format_ranking_html(
+        (rank, entry.user_id, entry.user_name, entry.score)
+        for rank, entry in enumerate(entries[:10], 1)
+    )
 
 
 def _render_score_settlement_report(
@@ -127,6 +160,37 @@ def _render_score_settlement_report(
         title=f"每日积分结算报告：共结算 {payload.total_score_settled} 积分",
         telegram_html=html_text,
         action_url=payload.action_url,
+    )
+
+
+def _render_watch_time_leaderboard(
+    payload: WatchTimeLeaderboardPayload,
+) -> RenderedNotification:
+    """渲染 WATCH_TIME_LEADERBOARD 观看时长榜。"""
+    period = f"{payload.start:%m-%d} 至 {payload.end:%m-%d}"
+    ranking = _format_ranking_html(
+        (
+            entry.rank,
+            entry.user_id,
+            entry.user_name,
+            _format_duration_seconds(entry.watch_seconds),
+        )
+        for entry in payload.entries
+    )
+    html_text = TelegramMessage.render_html(
+        t"""\
+        🎬 <b>一周观看时长榜</b>（{period}）
+
+        {ranking:raw}
+
+        共 <b>{payload.participant_count}</b> 人上榜。""",
+        collapse_blank_lines=True,
+    )
+    return _make_rendered(
+        NotificationEvent.WATCH_TIME_LEADERBOARD,
+        title=f"一周观看时长榜（{period}）",
+        telegram_html=html_text,
+        buttons=payload.buttons,
     )
 
 

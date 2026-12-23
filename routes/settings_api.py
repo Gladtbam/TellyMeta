@@ -61,6 +61,7 @@ from models.schemas import (
     ChatDropGamesStatusDto,
     DefaultUserPolicyDto,
     DefaultUserPolicySyncResponse,
+    LeaderboardConfigUpdateDto,
     LibraryDto,
     LlmConfigUpdateDto,
     MediaAdminAccountDto,
@@ -150,6 +151,8 @@ SYSTEM_KEY_MAP = {
     "enable_cleanup_inactive_users": ConfigRepository.KEY_ENABLE_CLEANUP_INACTIVE_USERS,
     "enable_mkv_process": ConfigRepository.KEY_ENABLE_MKV_PROCESS,
     "enable_llm_translate": ConfigRepository.KEY_ENABLE_LLM_TRANSLATE,
+    "enable_leaderboards": ConfigRepository.KEY_ENABLE_LEADERBOARDS,
+    "enable_watch_time_leaderboard": ConfigRepository.KEY_ENABLE_WATCH_TIME_LEADERBOARD,
     "enable_watch_time": ConfigRepository.KEY_ENABLE_WATCH_TIME,
     "enable_traffic": ConfigRepository.KEY_ENABLE_TRAFFIC,
     "enable_chat_drop_games": ConfigRepository.KEY_ENABLE_CHAT_DROP_GAMES,
@@ -213,6 +216,11 @@ async def get_system_config(request: Request, session: AsyncSession = Depends(ge
         == "true",
         "enable_mkv_process": await repo.get_settings(
             ConfigRepository.KEY_ENABLE_MKV_PROCESS, "true"
+        )
+        == "true",
+        "enable_leaderboards": await repo.is_leaderboards_enabled(),
+        "enable_watch_time_leaderboard": await repo.get_settings(
+            ConfigRepository.KEY_ENABLE_WATCH_TIME_LEADERBOARD, "false"
         )
         == "true",
         "enable_watch_time": await repo.is_watch_time_enabled(),
@@ -330,6 +338,25 @@ async def update_policy_config_endpoint(
         "key": "policy_config",
         "message": result.message,
     }
+
+
+@router.post(
+    "/system/leaderboards",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=ToggleResponse,
+)
+async def update_leaderboard_config_endpoint(
+    request: Request,
+    payload: LeaderboardConfigUpdateDto,
+    session: AsyncSession = Depends(get_db),
+):
+    """更新观看时长榜的发布时间"""
+    result = await SettingsServices(request.app, session).update_leaderboard_config(
+        payload
+    )
+    if not result.success:
+        raise HTTPException(status_code=400, detail=result.message)
+    return {"success": True, "key": "leaderboard_config", "message": result.message}
 
 
 @router.post(

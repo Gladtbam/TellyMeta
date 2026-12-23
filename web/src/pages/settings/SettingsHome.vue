@@ -11,6 +11,7 @@ import {
   Languages,
   ShieldAlert,
   Siren,
+  Trophy,
   UserCheck,
   UserCog,
 } from '@lucide/vue'
@@ -21,6 +22,7 @@ import AppSection from '@/components/AppSection.vue'
 import StateView from '@/components/StateView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { formatDiscountRate, formatDuration } from '@/lib/format'
+import { WEEKDAYS } from '@/lib/leaderboards'
 import { createResource } from '@/lib/resource'
 import { SERVER_TYPE_LABELS } from '@/lib/server'
 import { settings, useSystem } from '@/stores/settings'
@@ -54,6 +56,12 @@ const accountSummary = computed(() => {
 const watchSummary = computed(() => {
   const cap = system.value.watch_time_daily_cap_seconds
   return cap > 0 ? `每日最多计 ${formatDuration(cap)}` : '每日计时不设上限'
+})
+const leaderboardSummary = computed(() => {
+  const s = system.value
+  if (!s.enable_watch_time || !s.enable_watch_time_leaderboard) return '不公开观看时长'
+  const weekday = WEEKDAYS[s.schedule_watch_time_leaderboard_weekday]
+  return `每${weekday} ${s.schedule_watch_time_leaderboard_time} 公布观看时长`
 })
 const gamesSummary = computed(() => {
   const status = system.value.chat_drop_games_status
@@ -136,6 +144,13 @@ const onOff = (enabled: boolean) => (enabled ? '已开启' : '已关闭')
       title="播放时长统计"
       :subtitle="system.enable_watch_time ? watchSummary : undefined"
       :value="onOff(system.enable_watch_time)"
+    />
+    <AppCell
+      to="/settings/leaderboards"
+      :icon="Trophy"
+      title="榜单"
+      :subtitle="leaderboardSummary"
+      :value="onOff(system.enable_leaderboards)"
     />
     <AppCell
       to="/settings/traffic"

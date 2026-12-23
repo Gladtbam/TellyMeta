@@ -65,9 +65,11 @@ from services.notification_renderer.community import (
     MemberLeftCleanupAuditPayload,
     ScoreSettlementReportPayload,
     VerificationRejectAuditPayload,
+    WatchTimeLeaderboardPayload,
     _render_member_left_cleanup_audit,
     _render_score_settlement_report,
     _render_verification_reject_audit,
+    _render_watch_time_leaderboard,
 )
 from services.notification_renderer.library import (
     EmbyLibraryNewPayload,
@@ -210,6 +212,7 @@ NotificationPayload = (
     | BatchTrafficReleaseSummaryPayload
     | TelegramDeliveryDegradedPayload
     | ScoreSettlementReportPayload
+    | WatchTimeLeaderboardPayload
     | VerificationRejectAuditPayload
     | MemberLeftCleanupAuditPayload
     | SystemTestPayload
@@ -278,6 +281,7 @@ _RENDERERS: dict[NotificationEvent, Callable[[Any], RenderedNotification]] = {
     NotificationEvent.BATCH_TRAFFIC_RELEASE_SUMMARY: _render_batch_traffic_release_summary,
     NotificationEvent.TELEGRAM_DELIVERY_DEGRADED: _render_telegram_delivery_degraded,
     NotificationEvent.SCORE_SETTLEMENT_REPORT: _render_score_settlement_report,
+    NotificationEvent.WATCH_TIME_LEADERBOARD: _render_watch_time_leaderboard,
     NotificationEvent.VERIFICATION_REJECT_AUDIT: _render_verification_reject_audit,
     NotificationEvent.MEMBER_LEFT_CLEANUP_AUDIT: _render_member_left_cleanup_audit,
     NotificationEvent.SYSTEM_TEST: _render_system_test,
