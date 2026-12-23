@@ -19,3 +19,12 @@ def create_background_task[T](coro: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
     return task
+
+
+async def cancel_background_tasks(timeout_seconds: float = 3.0) -> None:
+    """取消全部后台任务并等待其完成清理（如删除临时文件），供停机时调用。"""
+    tasks = list(_background_tasks)
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.wait(tasks, timeout=timeout_seconds)

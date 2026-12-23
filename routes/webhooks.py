@@ -675,6 +675,9 @@ def _resolve_mkv_task_target(
         getattr(server_instance, "enable_mkv_process", True)
     ):
         return False, None, None
+    if Path(remote_path).suffix.lower() != ".mkv":
+        # 输出为 MKV 格式，替换其他格式的文件会使扩展名与内容不符
+        return False, None, None
 
     exclude_keywords = ConfigRepository.parse_exclude_keywords(
         ConfigRepository.cache.get(ConfigRepository.KEY_MKV_EXCLUDE_KEYWORDS, "")

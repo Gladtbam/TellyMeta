@@ -29,6 +29,7 @@ from core.scheduler_jobs import (
     recover_points_discount_announcement_and_schedules,
     recover_registration_announcements_and_schedules,
 )
+from core.task_utils import cancel_background_tasks
 from core.telegram_manager import TelethonClientWarper
 from core.time_utils import apply_process_timezone
 from repositories.config_repo import ConfigRepository
@@ -164,6 +165,7 @@ async def _shutdown(app: FastAPI) -> None:
     if (traffic_service := getattr(state, "traffic_service", None)) is not None:
         await _shutdown_step("流量监听", traffic_service.stop_listener())
     await _shutdown_step("MKV 工作协程", _cancel_task(state.mkv_worker))
+    await _shutdown_step("后台任务", cancel_background_tasks())
 
     if state.scheduler.running:
         state.scheduler.shutdown(wait=True)

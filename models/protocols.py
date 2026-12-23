@@ -46,6 +46,7 @@ class BaseItem(Dumpable, Protocol):
     Overview: str | None = None
     Genres: list[str] | None
     ProviderIds: dict[str, str] | None
+    IndexNumber: int | None = None
     ParentIndexNumber: int | None = None
     PremiereDate: datetime | None = None
 

@@ -1,4 +1,5 @@
 import asyncio
+import re
 import textwrap
 from contextlib import asynccontextmanager
 
@@ -7,6 +8,9 @@ from loguru import logger
 from openai import AsyncOpenAI
 
 from clients.base_client import RateLimiter
+
+_MAX_OUTPUT_TOKENS = 4000
+_THINKING_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 
 class AIRateLimiter:
@@ -99,10 +103,18 @@ class AIClientWarper:
                 messages=[
                     {"role": "user", "content": prompt},
                 ],
-                max_tokens=1000,
+                max_tokens=_MAX_OUTPUT_TOKENS,
                 temperature=self.temperature,
             )
-            response_text = response.choices[0].message.content
+            choice = response.choices[0]
+            # 推理模型可能把思考过程写在正文里
+            response_text = _THINKING_RE.sub("", choice.message.content or "").strip()
+            if (
+                choice.finish_reason in ("length", "content_filter")
+                or "<think>" in response_text
+            ):
+                logger.warning("AI 输出不完整，已丢弃：{}", choice.finish_reason)
+                return None
 
             if response_text and any(
                 "\u4e00" <= char <= "\u9fff" for char in response_text

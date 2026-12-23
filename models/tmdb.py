@@ -81,6 +81,13 @@ class TmdbSeason(BaseModel):
             return [TmdbEpisode.model_validate(episode) for episode in value]
         return []
 
+    def find_aired_on(self, air_date: str, number: int | None) -> TmdbEpisode | None:
+        """按首播日期查找单集；同日播出多集时须集号一致，无法确定时返回 ``None``。"""
+        matches = [ep for ep in self.episodes if ep.air_date == air_date]
+        if len(matches) > 1:
+            matches = [ep for ep in matches if ep.episode_number == number]
+        return matches[0] if len(matches) == 1 else None
+
 
 class TmdbFindPayload(BaseModel):
     tv_results: list[TmdbTvSeries] = Field(default_factory=list)

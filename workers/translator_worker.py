@@ -20,6 +20,10 @@ from services.notification_service import emit_notification_safely, resolve_acti
 
 TRANSLATE_JOB_PREFIX = "translate_media_item_"
 _AI_SUFFIX = "（AI翻译）"
+# 仅翻译影视条目；提示词针对剧情类元数据，用于专辑、图片或人物只会产生错误译名
+_TRANSLATABLE_TYPES = frozenset({"Movie", "Series", "Season", "Episode"})
+# 首次翻译后最多再重试的次数，避免 TMDB 始终没有中文资料的条目被无限重试
+_MAX_RETRIES = 4
 _CHINESE_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
@@ -114,22 +118,31 @@ async def _get_tmdb_episode_info(
                 series_tmdb_id, last_season.season_number
             )
 
-    if not tmdb_season or not tmdb_season.episodes:
+    if not tmdb_season or not item.PremiereDate:
         return None
-
-    # 尝试通过首播日期匹配
-    premiere_date = item.PremiereDate
-
-    if premiere_date:
-        for ep in tmdb_season.episodes:
-            if ep.air_date == premiere_date.strftime("%Y-%m-%d"):
-                return ep
-
-    return None
+    return tmdb_season.find_aired_on(
+        item.PremiereDate.strftime("%Y-%m-%d"), item.IndexNumber
+    )
 
 
-async def translate_media_item(server_id: int, item_id: str) -> None:
-    """翻译 Emby/Jellyfin 媒体项的名称、排序名称和概述字段，并在异常时发射运维告警。"""
+async def _schedule_retry(
+    server_id: int, item_id: str, attempt: int, *, days: int
+) -> None:
+    """登记下一次重试；达到次数上限后不再重试。"""
+    if attempt >= _MAX_RETRIES:
+        logger.info("[{}]项目 {} 已达到翻译重试上限，不再重试", server_id, item_id)
+        return
+    await add_translate_media_item(server_id, item_id, days=days, attempt=attempt + 1)
+
+
+async def translate_media_item(server_id: int, item_id: str, attempt: int = 0) -> None:
+    """翻译 Emby/Jellyfin 媒体项的名称和概述字段，并在异常时发射运维告警。
+
+    Args:
+        server_id: 媒体服务器 ID。
+        item_id: 媒体项 ID。
+        attempt: 此前已重试的次数。
+    """
     app = resolve_active_app()
     if app is None:
         logger.warning(
@@ -179,8 +192,9 @@ async def translate_media_item(server_id: int, item_id: str) -> None:
             stage="fetch_item",
             error_message=str(exc) or type(exc).__name__,
         )
+        await _schedule_retry(server_id, item_id, attempt, days=1)
         return
-    if item_info is None:
+    if item_info is None or item_info.Type not in _TRANSLATABLE_TYPES:
         return
 
     item = cast(BaseItem, item_info)
@@ -235,6 +249,7 @@ async def translate_media_item(server_id: int, item_id: str) -> None:
     fields_to_translate_item = {"Name": item.Name, "Overview": item.Overview}
 
     updates: dict[str, Any] = {}
+    ai_failed = False
 
     for field, text in fields_to_translate_item.items():
         # 检查文本是否为空或包含中文字符
@@ -255,9 +270,12 @@ async def translate_media_item(server_id: int, item_id: str) -> None:
 
         # 没有正式译文时稍后重试，以便在 TMDB 补全后替换 AI 译文
         needs_retry = True
-        source_text = text.removesuffix(_AI_SUFFIX)
+        updates[field] = text
+        if _AI_SUFFIX in text or ai_failed:
+            # 已有 AI 译文时只等待正式译文；把译文再次交给 AI 只会越译越偏
+            continue
         try:
-            translated_text = await ai_client.translate(field, source_text)
+            translated_text = await ai_client.translate(field, text)
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.error("调用 AI 翻译异常: item_id={}, err={}", item_id, exc)
             await _emit_translator_error(
@@ -269,16 +287,14 @@ async def translate_media_item(server_id: int, item_id: str) -> None:
                 stage="translate",
                 error_message=str(exc) or type(exc).__name__,
             )
-            return
+            ai_failed = True
+            continue
 
         if translated_text:
             updates[field] = f"{translated_text}{_AI_SUFFIX}"
             is_translated = True
         else:
-            updates[field] = text
-            logger.warning(
-                "项目 {} 中的字段 {} 翻译失败：{}", item_id, field, source_text
-            )
+            logger.warning("项目 {} 中的字段 {} 翻译失败：{}", item_id, field, text)
 
     if item.Genres:
         updates["Genres"] = [genre_mapping.get(genre, genre) for genre in item.Genres]
@@ -306,21 +322,24 @@ async def translate_media_item(server_id: int, item_id: str) -> None:
                 stage="post_item_info",
                 error_message=str(exc) or type(exc).__name__,
             )
+            await _schedule_retry(server_id, item_id, attempt, days=1)
             return
 
     if needs_retry:
-        await add_translate_media_item(server_id, item_id, days=8)
-        logger.info("[{}]计划在 8 天后重试项目 {}", server_id, item_id)
+        await _schedule_retry(server_id, item_id, attempt, days=1 if ai_failed else 8)
     elif not is_translated:
         logger.info("[{}]无需翻译ID: {}", server_id, item_id)
 
 
-async def add_translate_media_item(server_id: int, item_id: str, days: int) -> None:
+async def add_translate_media_item(
+    server_id: int, item_id: str, days: int, *, attempt: int = 0
+) -> None:
     """添加媒体项翻译任务到调度器。
     Args:
         server_id (int): 服务器的唯一标识符。
         item_id (str): 媒体项的唯一标识符。
         days (int): 延迟天数。
+        attempt (int): 此前已重试的次数。
     """
     app = resolve_active_app()
     if app is None:
@@ -337,9 +356,9 @@ async def add_translate_media_item(server_id: int, item_id: str, days: int) -> N
         id=f"{TRANSLATE_JOB_PREFIX}{server_id}_{item_id}",
         replace_existing=True,
         misfire_grace_time=None,
-        args=[server_id, item_id],
+        args=[server_id, item_id, attempt],
     )
-    logger.info("已为项目 {} 添加翻译任务", item_id)
+    logger.info("已为项目 {} 添加翻译任务，{} 天后执行", item_id, days)
 
 
 async def cancel_translate_media_item(server_id: int, item_id: str) -> None:

@@ -12,6 +12,7 @@ from loguru import logger
 
 PROBE_TIMEOUT_SECONDS = 300.0
 MERGE_TIMEOUT_SECONDS = 4 * 3600.0
+_DURATION_TOLERANCE_SECONDS = 10.0
 _CHINESE_LANGUAGES = frozenset({"chi", "zho", "zh", "cmn", "yue"})
 _UNKNOWN_LANGUAGES = frozenset({"", "und"})
 
@@ -63,13 +64,38 @@ async def _probe_mkv_json(
         return None, f"无法解析 mkvmerge JSON 输出: {e}"
 
 
+def _duration_seconds(mkv_json: dict[str, Any]) -> float:
+    """读取音视频时长（秒）；未记录时长时返回 ``0``。
+
+    容器时长取最长的轨道，待移除的字幕可能比视频更长，因此优先采用音视频轨道自己的时长。
+    """
+    properties = mkv_json.get("container", {}).get("properties", {})
+    container = float(properties.get("duration") or 0) / 1e9
+    tracks = [
+        _parse_track_duration(track.get("properties", {}).get("tag_duration"))
+        for track in mkv_json.get("tracks", [])
+        if track.get("type") != "subtitles"
+    ]
+    longest = max(tracks, default=0.0)
+    return min(container, longest) if longest else container
+
+
+def _parse_track_duration(raw: str | None) -> float:
+    """解析形如 ``00:45:10.123000000`` 的轨道时长；缺失或无效时返回 ``0``。"""
+    try:
+        hours, minutes, seconds = str(raw or "").split(":")
+        return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    except ValueError:
+        return 0.0
+
+
 async def get_mkv_info(
     episode_path: Path,
     *,
     stability_wait: float = 2.0,
     timeout: float = 600.0,  # noqa: ASYNC109 - 显式保留 timeout 参数以兼容调用方
-) -> dict[str, list[dict[str, Any]]] | None:
-    """获取 MKV 文件的轨道和附件信息，确保文件存在且大小稳定后再进行处理"""
+) -> dict[str, Any] | None:
+    """获取 MKV 文件的轨道、附件信息与时长（秒），确保文件存在且大小稳定后再进行处理"""
     start_time = time.time()
     while not await aio_os.path.exists(episode_path):
         if time.time() - start_time > timeout:
@@ -125,11 +151,15 @@ async def get_mkv_info(
         }
         for attachment in mkvinfo_json.get("attachments", [])
     ]
-    return {"tracks": tracks, "attachments": attachments}
+    return {
+        "tracks": tracks,
+        "attachments": attachments,
+        "duration": _duration_seconds(mkvinfo_json),
+    }
 
 
 async def _verify_merged_output(
-    output_path: Path, expected_non_sub_count: int
+    output_path: Path, expected_non_sub_count: int, source_duration: float
 ) -> tuple[bool, str | None]:
     """验证独立生成的输出 MKV 文件是否完整可用"""
     if not await aio_os.path.exists(output_path):
@@ -158,6 +188,15 @@ async def _verify_merged_output(
         return (
             False,
             f"输出文件非字幕轨道数量异常（期望至少 {expected_non_sub_count}，实际 {out_non_sub_count}）",
+        )
+
+    # mkvmerge 遇到损坏的源文件时仍可能以成功状态结束，但只写出前面一段
+    out_duration = _duration_seconds(out_json)
+    tolerance = max(_DURATION_TOLERANCE_SECONDS, source_duration * 0.01)
+    if out_duration < source_duration - tolerance:
+        return (
+            False,
+            f"输出文件时长不足（原文件 {source_duration:.0f} 秒，实际 {out_duration:.0f} 秒），原文件可能已损坏",
         )
 
     return True, None
@@ -277,7 +316,7 @@ async def _clean_subtitles(
             return err
 
         verified, verify_err = await _verify_merged_output(
-            output_path, len(tracks) - len(subtitle_tracks)
+            output_path, len(tracks) - len(subtitle_tracks), mkv_info["duration"]
         )
         if not verified:
             return f"独立输出文件校验失败: {verify_err}"

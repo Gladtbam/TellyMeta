@@ -27,6 +27,19 @@ settings = get_settings()
 ALLOWED_EXTENSIONS = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".sup"}
 MAX_SINGLE_FILE_SIZE = 20 * 1024 * 1024
 MAX_TOTAL_EXTRACT_SIZE = 50 * 1024 * 1024
+MAX_ZIP_ENTRIES = 500
+
+
+def _decode_zip_name(entry: zipfile.ZipInfo) -> str:
+    """还原压缩包内的文件名：未声明编码的条目通常来自中文 Windows（GBK）或 macOS（UTF-8）。"""
+    # 两者不同表示条目另外附带了 Unicode 文件名，标准库已经采用
+    if entry.flag_bits & 0x800 or entry.filename != entry.orig_filename:
+        return entry.filename
+    raw = entry.orig_filename.encode("cp437")
+    for encoding in ("utf-8", "gbk"):
+        with contextlib.suppress(UnicodeDecodeError):
+            return raw.decode(encoding)
+    return entry.filename
 
 
 class SubtitleService:
@@ -153,7 +166,7 @@ class SubtitleService:
                 )
         except (OSError, ValueError, TypeError) as e:
             logger.exception(t"处理字幕时发生系统错误: {e}")
-            return Result(False, f"处理过程中发生系统错误: {e!s}")
+            return Result(False, "处理过程中发生系统错误，请联系管理员查看日志。")
 
         return Result(False, "不支持的媒体类型")
 
@@ -353,7 +366,8 @@ class SubtitleService:
         except OSError as e:
             with contextlib.suppress(OSError):
                 dst.unlink(missing_ok=True)
-            return f"文件写入失败: {e}"
+            logger.error("写入字幕文件失败 {}: {}", dst, e)
+            return f"文件写入失败: {e.strerror or type(e).__name__}"
         try:
             dst.chmod(0o644)
         except OSError as e:
@@ -366,7 +380,10 @@ class SubtitleService:
         try:
             with zipfile.ZipFile(zip_path, "r") as zip_ref:
                 entries = zip_ref.infolist()
+                if len(entries) > MAX_ZIP_ENTRIES:
+                    return f"压缩包内文件过多 (超过 {MAX_ZIP_ENTRIES} 个)"
                 for zinfo in entries:
+                    zinfo.filename = _decode_zip_name(zinfo)
                     entry_path = PurePosixPath(zinfo.filename.replace("\\", "/"))
                     if entry_path.is_absolute() or ".." in entry_path.parts:
                         return f"发现不安全的文件路径: {zinfo.filename}"
@@ -378,7 +395,7 @@ class SubtitleService:
                 if sum(zinfo.file_size for zinfo in entries) > MAX_TOTAL_EXTRACT_SIZE:
                     return f"压缩包解压后总大小过大 (超过 {MAX_TOTAL_EXTRACT_SIZE // 1024 // 1024}MB)"
 
-                zip_ref.extractall(target_dir)
+                zip_ref.extractall(target_dir, members=entries)
         except zipfile.BadZipFile:
             return "无效的 Zip 文件。"
         except NotImplementedError:
@@ -398,7 +415,8 @@ class SubtitleService:
             try:
                 error = process_func(full_path)
             except (OSError, ValueError) as e:
-                error = f"处理文件 {full_path.name} 时出错: {e!s}"
+                logger.error("处理字幕文件 {} 时出错: {}", full_path.name, e)
+                error = f"处理文件 {full_path.name} 时出错"
             if error:
                 errors.append(error)
             else:

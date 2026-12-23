@@ -4,6 +4,7 @@ import os
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Awaitable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -70,29 +71,67 @@ VIDEO_EXTENSIONS = {
 }
 
 
+_IGNORE_MARKER = "# Ignore file created by TellyMeta.\n"
+
+
+async def _is_own_ignore_file(path: Path) -> bool:
+    """判断 ``.ignore`` 是否由本程序创建（而非用户自己放置）。"""
+    try:
+        async with aiofiles.open(path, encoding="utf-8", errors="replace") as f:
+            return await f.read(len(_IGNORE_MARKER) + 1) == _IGNORE_MARKER
+    except OSError:
+        return False
+
+
+@dataclass
+class _IgnoredFolder:
+    """正在处理中的目录；同一目录可能有多个任务同时处理。"""
+
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    tasks: int = 0
+
+
+_ignored_folders: dict[Path, _IgnoredFolder] = {}
+
+
 @contextlib.asynccontextmanager
 async def _temporary_ignore_file(path: Path):
-    """创建临时 .ignore 文件上下文管理器；目录不存在时不做任何事"""
-    ignore_file = path / ".ignore"
-    created = False
-    if await aio_os.path.isdir(path) and not await aio_os.path.exists(ignore_file):
-        try:
-            async with aiofiles.open(ignore_file, "w", encoding="utf-8") as f:
-                await f.write("# Ignore file created by TellyMeta.\n")
-            created = True
-            logger.debug("已创建忽略文件: {}", ignore_file)
-        except OSError as e:
-            logger.error("创建忽略文件失败: {} - {}", ignore_file, e)
+    """创建临时 .ignore 文件上下文管理器；目录不存在时不做任何事
 
+    最后一个任务结束时删除带有本程序标记的文件，其中也包括上次异常退出时遗留的，
+    否则媒体服务器会一直忽略该目录。
+    """
+    ignore_file = path / ".ignore"
+    folder = _ignored_folders.setdefault(path, _IgnoredFolder())
+    folder.tasks += 1
     try:
+        async with folder.lock:
+            await _create_ignore_file(ignore_file)
         yield
     finally:
-        if created:
-            try:
-                await aio_os.remove(ignore_file)
-                logger.debug("已删除忽略文件: {}", ignore_file)
-            except OSError as e:
-                logger.error("删除忽略文件失败: {} - {}", ignore_file, e)
+        async with folder.lock:
+            folder.tasks -= 1
+            if folder.tasks == 0 and await _is_own_ignore_file(ignore_file):
+                try:
+                    await aio_os.remove(ignore_file)
+                    logger.debug("已删除忽略文件: {}", ignore_file)
+                except OSError as e:
+                    logger.error("删除忽略文件失败: {} - {}", ignore_file, e)
+            if folder.tasks == 0:
+                _ignored_folders.pop(path, None)
+
+
+async def _create_ignore_file(ignore_file: Path) -> None:
+    if not await aio_os.path.isdir(ignore_file.parent) or await aio_os.path.exists(
+        ignore_file
+    ):
+        return
+    try:
+        async with aiofiles.open(ignore_file, "w", encoding="utf-8") as f:
+            await f.write(_IGNORE_MARKER)
+        logger.debug("已创建忽略文件: {}", ignore_file)
+    except OSError as e:
+        logger.error("创建忽略文件失败: {} - {}", ignore_file, e)
 
 
 def _validate_nfo_target_path(file_path: Path) -> Path:
@@ -164,12 +203,12 @@ def _clean_xml_text(value: Any) -> str:
     return _XML_INVALID_CHARS_RE.sub("", str(value))
 
 
-def _render_nfo_xml(template_name: str, context: dict[str, Any]) -> str | None:
+def _render_nfo_xml(template_name: str, *contexts: dict[str, Any]) -> str | None:
     """使用标准库 ElementTree 构建并缩进格式化 NFO XML 文档。
 
     Args:
         template_name: NFO 类型或兼容的模板文件名（支持 ``movie`` / ``movie.nfo.j2`` 等）。
-        context: 元数据上下文字典。
+        contexts: 元数据上下文字典；一个文件包含多集时每集一个，依次输出各自的根元素。
 
     Returns:
         带 UTF-8 声明与 4 空格缩进的 XML 字符串；未知模板类型返回 ``None``。
@@ -179,7 +218,16 @@ def _render_nfo_xml(template_name: str, context: dict[str, Any]) -> str | None:
     if spec is None:
         return None
 
-    root_tag, fields = spec
+    documents = [_render_nfo_element(*spec, context) for context in contexts]
+    return "\n".join(
+        ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', *documents, ""]
+    )
+
+
+def _render_nfo_element(
+    root_tag: str, fields: tuple[tuple[str, str, str], ...], context: dict[str, Any]
+) -> str:
+    """渲染单个 NFO 根元素。"""
     root = ET.Element(root_tag)
 
     for field_kind, ctx_key, tag_or_type in fields:
@@ -204,16 +252,12 @@ def _render_nfo_xml(template_name: str, context: dict[str, Any]) -> str | None:
             el.text = _clean_xml_text(value)
 
     ET.indent(root, space="    ")
-    return (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-        + ET.tostring(root, encoding="unicode")
-        + "\n"
-    )
+    return ET.tostring(root, encoding="unicode")
 
 
 async def _generate_and_save_nfo(
     template_name: str,
-    context: dict[str, Any],
+    context: dict[str, Any] | list[dict[str, Any]],
     file_path: Path,
     *,
     has_metadata: bool = True,
@@ -244,7 +288,8 @@ async def _generate_and_save_nfo(
         logger.warning("未获取到元数据，保留现有 NFO: {}", file_path)
         return False
 
-    nfo_content = _render_nfo_xml(template_name, context)
+    contexts = context if isinstance(context, list) else [context]
+    nfo_content = _render_nfo_xml(template_name, *contexts)
     if not nfo_content:
         await _emit_nfo_failure(
             target_path=str(file_path),
@@ -329,11 +374,8 @@ async def _get_episode_context(
                         series_tmdb_id, series_info.seasons[-1].season_number
                     )
 
-            if tmdb_season and tmdb_season.episodes:
-                for ep in tmdb_season.episodes:
-                    if ep.air_date == target_air_date:
-                        tmdb_ep = ep
-                        break
+            if tmdb_season:
+                tmdb_ep = tmdb_season.find_aired_on(target_air_date, ep_num)
 
     tmdb_title = None
     if (
@@ -434,9 +476,18 @@ async def create_series_nfo_from_resource(
     )
 
 
+def _group_by_file(episodes: list[EpisodeResource]) -> list[list[EpisodeResource]]:
+    """将已有文件的单集按所在文件分组；一个文件可能包含多集。"""
+    groups: dict[str, list[EpisodeResource]] = {}
+    for ep in episodes:
+        if ep.hasFile and ep.episodeFile and ep.episodeFile.path:
+            groups.setdefault(ep.episodeFile.path, []).append(ep)
+    return list(groups.values())
+
+
 async def create_episode_nfo_from_resource(
     series: SeriesResource | SonarrSeries,
-    episode: EpisodeResource,
+    episodes: list[EpisodeResource],
     tmdb: TmdbClient,
     tvdb: TvdbClient | None = None,
     is_override: bool = True,
@@ -444,17 +495,21 @@ async def create_episode_nfo_from_resource(
     server_name: str = "",
     server_id: int | None = None,
 ) -> None:
-    """从 API 资源对象创建单集 NFO"""
-    if not episode.hasFile or not episode.episodeFile or not episode.episodeFile.path:
+    """从 API 资源对象创建单集 NFO；``episodes`` 为同一文件包含的全部单集"""
+    episode_file = episodes[0].episodeFile
+    if not episode_file or not episode_file.path:
         return
 
-    nfo_path = Path(episode.episodeFile.path).with_suffix(".nfo")
+    nfo_path = Path(episode_file.path).with_suffix(".nfo")
     if await aio_os.path.exists(nfo_path) and not is_override:
         logger.debug("NFO 文件已存在且未设置覆盖，跳过: {}", nfo_path)
         return
 
     try:
-        context = await _get_episode_context(tmdb, tvdb, series.tmdbId or 0, episode)
+        contexts = [
+            await _get_episode_context(tmdb, tvdb, series.tmdbId or 0, episode)
+            for episode in episodes
+        ]
     except Exception as e:  # pylint: disable=broad-exception-caught
         await _emit_nfo_failure(
             target_path=str(nfo_path),
@@ -466,9 +521,10 @@ async def create_episode_nfo_from_resource(
         return
     await _generate_and_save_nfo(
         "episode",
-        context,
+        contexts,
         nfo_path,
-        has_metadata=bool(context["title"] or context["plot"]),
+        # 文件包含多集时，只要有一集缺少内容就不能覆盖已有的完整 NFO
+        has_metadata=all(context["title"] or context["plot"] for context in contexts),
         server_name=server_name,
         server_id=server_id,
     )
@@ -490,17 +546,15 @@ async def _rebuild_series_nfo(
         server_name=sonarr_client.server_name,
         server_id=server_id,
     )
-    episodes = [
-        ep
-        for ep in await sonarr_client.get_episode_by_series_id(series.id) or []
-        if ep.hasFile and ep.episodeFile
-    ]
-    if episodes and series.path and not await aio_os.path.isdir(series.path):
+    files = _group_by_file(
+        await sonarr_client.get_episode_by_series_id(series.id) or []
+    )
+    if files and series.path and not await aio_os.path.isdir(series.path):
         return False
-    for ep in episodes:
+    for file_episodes in files:
         await create_episode_nfo_from_resource(
             series,
-            ep,
+            file_episodes,
             tmdb_client,
             tvdb_client,
             server_name=sonarr_client.server_name,
@@ -620,11 +674,13 @@ async def create_episode_nfo(
     if not payload.episodes or not payload.episodeFile:
         return
 
-    episode = payload.episodes[0]
     nfo_path = Path(payload.episodeFile.path).with_suffix(".nfo")
 
     try:
-        context = await _get_episode_context(tmdb, tvdb, payload.series.tmdbId, episode)
+        contexts = [
+            await _get_episode_context(tmdb, tvdb, payload.series.tmdbId, episode)
+            for episode in payload.episodes
+        ]
     except Exception as e:  # pylint: disable=broad-exception-caught
         await _emit_nfo_failure(
             target_path=str(nfo_path),
@@ -636,9 +692,10 @@ async def create_episode_nfo(
         return
     await _generate_and_save_nfo(
         "episode",
-        context,
+        contexts,
         nfo_path,
-        has_metadata=bool(context["title"] or context["plot"]),
+        # 文件包含多集时，只要有一集缺少内容就不能覆盖已有的完整 NFO
+        has_metadata=all(context["title"] or context["plot"] for context in contexts),
         server_name=server_name,
         server_id=server_id,
     )
@@ -668,18 +725,17 @@ async def handle_series_add_metadata(
             episodes = await client.get_episode_by_series_id(payload.series.id)
             if episodes:
                 count = 0
-                for ep in episodes:
-                    if ep.hasFile and ep.episodeFile and ep.episodeFile.path:
-                        await create_episode_nfo_from_resource(
-                            payload.series,
-                            ep,
-                            tmdb,
-                            tvdb,
-                            False,
-                            server_name=client.server_name,
-                            server_id=server_id,
-                        )
-                        count += 1
+                for file_episodes in _group_by_file(episodes):
+                    await create_episode_nfo_from_resource(
+                        payload.series,
+                        file_episodes,
+                        tmdb,
+                        tvdb,
+                        False,
+                        server_name=client.server_name,
+                        server_id=server_id,
+                    )
+                    count += 1
 
                 if count > 0:
                     logger.info(

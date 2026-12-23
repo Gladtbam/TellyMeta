@@ -113,6 +113,11 @@ class EmbyClient(
             "Taglines",
             "CommunityRating",
             "CriticRating",
+            # 回写时会提交整个条目，缺少以下字段会清空用户设置的标签、原名、分级与字段锁定
+            "Tags",
+            "OriginalTitle",
+            "CustomRating",
+            "Settings",
         ]
         params = {
             "Recursive": "true",

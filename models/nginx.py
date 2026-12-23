@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
@@ -47,6 +47,7 @@ _DIRECT_STREAM_NAME_RE = re.compile(
     r"^(original|stream|universal)(?:\.[a-z0-9]+)?$",
     re.IGNORECASE,
 )
+_PATH_PREFIXES = frozenset({"emby", "jellyfin", "mediabrowser"})
 _ITEM_DOWNLOAD_SEGMENTS = frozenset({"download", "file"})
 _AUTH_DEVICE_ID_RE = re.compile(
     r'(?:^|[,\s])DeviceId\s*=\s*(?:"([^"]*)"|([^,\s]+))',
@@ -292,6 +293,11 @@ class Nginx(BaseModel):
         """自动将 body_bytes_sent 转换为最合适的 1024 进制单位（B, KiB, MiB, GiB, TiB）"""
         return format_traffic_bytes(self.body_bytes_sent)
 
+    @property
+    def _path(self) -> str:
+        """URL 路径部分；还原百分号编码，否则改写一个字母就能绕过计量"""
+        return unquote(urlparse(self.url).path)
+
     def _parse_media_path(
         self, path: str
     ) -> tuple[str, str, list[str], str, str] | None:
@@ -308,8 +314,8 @@ class Nginx(BaseModel):
         if not parts:
             return None
 
-        # 兼容 /emby/...、/jellyfin/... 前缀与无前缀路径；音视频流路径至少包含 <resource>/<item_id>/<segment> 三段
-        offset = 1 if parts[0].lower() in {"emby", "jellyfin"} else 0
+        # 兼容带前缀与无前缀路径；音视频流路径至少包含 <resource>/<item_id>/<segment> 三段
+        offset = 1 if parts[0].lower() in _PATH_PREFIXES else 0
         if len(parts) - offset < 3:
             return None
 
@@ -342,6 +348,11 @@ class Nginx(BaseModel):
                 return item_id
             return None
 
+        if resource == "sync" and item_id.lower() == "jobitems":
+            # Emby 客户端的离线下载：/Sync/JobItems/<任务项 ID>/File
+            is_download = len(tail) == 2 and filename == "file"
+            return tail[0] if is_download else None
+
         if resource not in ("videos", "audio"):
             return None
 
@@ -370,8 +381,7 @@ class Nginx(BaseModel):
         """
         if not self._is_valid_media_get() or self.body_bytes_sent <= 0:
             return False
-        path = urlparse(self.url).path
-        return self._match_media_item_id(path) is not None
+        return self._match_media_item_id(self._path) is not None
 
     @property
     def is_playback_manifest(self) -> bool:
@@ -382,7 +392,7 @@ class Nginx(BaseModel):
         """
         if not self._is_valid_media_get():
             return False
-        parsed = self._parse_media_path(urlparse(self.url).path)
+        parsed = self._parse_media_path(self._path)
         if parsed is None:
             return False
         resource, _item_id, _tail, _filename, ext = parsed
@@ -397,7 +407,6 @@ class Nginx(BaseModel):
             与 ``media_source_id`` 的 ``UrlInfo`` 对象。
         """
         parsed = urlparse(self.url)
-        path = parsed.path
         query = parse_qs(parsed.query, keep_blank_values=False)
         lowered_query = {k.lower(): v for k, v in query.items()}
 
@@ -410,7 +419,7 @@ class Nginx(BaseModel):
                         return cleaned
             return None
 
-        item_id = self._match_media_item_id(path)
+        item_id = self._match_media_item_id(self._path)
         query_auth = first_query("x-emby-authorization", "authorization")
         auth_headers = (self.http_x_emby_authorization, self.http_authorization)
 

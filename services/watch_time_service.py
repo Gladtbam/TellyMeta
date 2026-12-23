@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -60,6 +61,7 @@ _SEEK_FORWARD_SLACK_SECONDS = 5.0
 _STALLED_ZERO_PROGRESS_SECONDS = 3.0
 _STALLED_SAME_POS_SECONDS = 15.0
 _INTERVAL_RETENTION_DAYS = 2
+_SESSION_KEY_MAX_LENGTH = 128  # 与 MediaPlaybackSession.session_key 的列宽一致
 
 # 进程内服务器心跳互斥锁表：加锁顺序必须严格遵守 get_account_lock -> _SERVER_HEARTBEAT_LOCKS，严禁逆序嵌套
 _SERVER_HEARTBEAT_LOCKS: dict[int, asyncio.Lock] = {}
@@ -296,7 +298,7 @@ def normalize_emby_playback_event(
     pb_info = payload.playback_info
     play_session_id = _clean_str(pb_info.play_session_id) if pb_info else None
     # Emby 同一次客户端播放中切换转码流会更换 PlaySessionId，优先使用稳定的 Session.Id 作为会话键
-    session_key = (
+    session_key = _fit_session_key(
         _clean_str(payload.session.id)
         or play_session_id
         or _clean_str(payload.session.device_id)
@@ -312,6 +314,16 @@ def normalize_emby_playback_event(
         position_ticks=pb_info.position_ticks if pb_info else None,
         is_paused=(action == PlaybackAction.PAUSE),
     )
+
+
+def _fit_session_key(key: str) -> str:
+    """将超出数据库列宽的会话键替换为定长摘要。
+
+    Jellyfin 网页端的设备 ID 由 User-Agent 编码而来，常超过列宽；PostgreSQL 会拒绝写入。
+    """
+    if len(key) <= _SESSION_KEY_MAX_LENGTH:
+        return key
+    return hashlib.sha256(key.encode()).hexdigest()
 
 
 def normalize_jellyfin_playback_event(
@@ -342,7 +354,7 @@ def normalize_jellyfin_playback_event(
     if not media_user_id or not item_id:
         return None
 
-    session_key = (
+    session_key = _fit_session_key(
         _clean_str(payload.session_id)
         or _clean_str(payload.device_id)
         or f"{media_user_id}:{item_id}"
@@ -2363,8 +2375,8 @@ class WatchTimeService:
         for item in sessions:
             for key in (item.session_id, item.play_session_id, item.device_id):
                 cleaned = _clean_str(key)
-                if cleaned and cleaned not in indexed:
-                    indexed[cleaned] = item
+                if cleaned:
+                    indexed.setdefault(_fit_session_key(cleaned), item)
         return indexed
 
     @staticmethod

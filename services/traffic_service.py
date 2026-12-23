@@ -66,6 +66,8 @@ async def flush_app_traffic(app: FastAPI | Any | None) -> None:
             await traffic_service.flush()
 
 
+# 无法归属的流量累计到该数量时记录一次日志
+_UNATTRIBUTED_LOG_BYTES = 1024**3
 _CROSS_BIND_KEYS: dict[str, tuple[str, ...]] = {
     "api_key": ("play_session_id", "device_id"),
     "play_session_id": ("api_key", "device_id"),
@@ -150,6 +152,7 @@ class TrafficService(asyncio.DatagramProtocol):
         self.transport: asyncio.DatagramTransport | None = None
         self._inflight_tasks: set[asyncio.Task[None]] = set()
         self._pending_bytes: dict[tuple[int, str], int] = defaultdict(int)
+        self._unattributed_bytes: dict[int, int] = defaultdict(int)
         self._flush_lock = asyncio.Lock()
         self._lifecycle_lock = asyncio.Lock()
         self._flush_task: asyncio.Task[None] | None = None
@@ -311,6 +314,18 @@ class TrafficService(asyncio.DatagramProtocol):
         self._inflight_tasks.add(task)
         task.add_done_callback(self._on_inflight_task_done)
 
+    def _record_unattributed(self, server: ServerInstance, num_bytes: int) -> None:
+        """累计无法归属到账号的流量，每满一定数量记录一次日志，便于发现漏计。"""
+        total = self._unattributed_bytes[server.id] + num_bytes
+        if total >= _UNATTRIBUTED_LOG_BYTES:
+            logger.warning(
+                "服务器 [{}] 有 {} 媒体流量无法归属到任何账号，未计入配额",
+                server.name,
+                format_traffic_bytes(total),
+            )
+            total = 0
+        self._unattributed_bytes[server.id] = total
+
     async def process_datagram(
         self,
         data: bytes,
@@ -326,11 +341,8 @@ class TrafficService(asyncio.DatagramProtocol):
         """
         if not ConfigRepository.is_traffic_enabled_from_cache():
             return
-        try:
-            message = data.decode("utf-8")
-        except UnicodeDecodeError:
-            logger.debug("忽略非 UTF-8 UDP 流量报文: addr={}", addr)
-            return
+        # 请求头由客户端填写，可能含非 UTF-8 字节；不能因此丢弃整条日志，否则可借此绕过计量
+        message = data.decode("utf-8", errors="replace")
 
         # Nginx syslog 往往携带 "<pri>timestamp host tag: " 前缀，从首个 '{' 处剥离得到纯 JSON 体
         json_start = message.find("{")
@@ -354,21 +366,20 @@ class TrafficService(asyncio.DatagramProtocol):
             url_info.play_session_id and (url_info.api_key or url_info.device_id)
         ):
             return
-        if (
-            not url_info.api_key
-            and not url_info.play_session_id
-            and not url_info.device_id
-        ):
-            return
 
         server = await self._resolve_server(log_entry)
         if server is None or not server.is_enabled or not server.enable_traffic:
             return
 
-        media_user_id, resolved_via = await self._resolve_media_user_with_source(
-            server.id, url_info
-        )
+        media_user_id, resolved_via = None, None
+        if url_info.api_key or url_info.play_session_id or url_info.device_id:
+            (
+                media_user_id,
+                resolved_via,
+            ) = await self._resolve_media_user_with_source(server.id, url_info)
         if not media_user_id:
+            if is_stream:
+                self._record_unattributed(server, log_entry.body_bytes_sent)
             return
 
         bind_fields = _CROSS_BIND_KEYS.get(resolved_via or "", ())
