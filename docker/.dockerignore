@@ -17,4 +17,6 @@ web/node_modules/
 data/
 *.db
 .env
-docker/
+docker/*
+# 镜像的启动脚本，由 Dockerfile 安装
+!docker/entrypoint.sh

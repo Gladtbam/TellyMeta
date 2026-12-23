@@ -6,6 +6,7 @@
 import asyncio
 import json
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -49,6 +50,15 @@ class Deployment:
         self, module: str, *args: str, check: bool = True
     ) -> subprocess.CompletedProcess[str]:
         """在独立进程中运行 Python 模块。"""
+        result = self._execute("-m", module, *args)
+        assert not check or result.returncode == 0, result.stdout + result.stderr
+        return result
+
+    def run_code(self, code: str) -> subprocess.CompletedProcess[str]:
+        """在独立进程中运行一段代码，不检查结果。"""
+        return self._execute("-c", code)
+
+    def _execute(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         env = os.environ | {
             "DATA_DIR": str(self.directory),
             "LOG_DIR": str(self.directory / "logs"),
@@ -57,16 +67,18 @@ class Deployment:
             "ENCRYPTION_KEY": self.key,
             "BACKUP_COPY_DIR": self.copy_dir,
         }
-        result = subprocess.run(
-            [sys.executable, "-m", module, *args],
+        return subprocess.run(
+            [sys.executable, *arguments],
             cwd=ROOT,
             env=env,
             capture_output=True,
             text=True,
             check=False,
         )
-        assert not check or result.returncode == 0, result.stdout + result.stderr
-        return result
+
+    def backup(self, *, check: bool = True) -> subprocess.CompletedProcess[str]:
+        """手动备份，额外备份目录视为另一块磁盘。"""
+        return self.run(__name__, "as-other-disk", "scripts.backup_db", check=check)
 
     def alembic(self, *args: str, check: bool = True) -> str:
         result = self.run("alembic", *args, check=check)
@@ -181,9 +193,17 @@ def main() -> None:
 
             asyncio.run(protect_stored_secrets())
         case "backup":
-            from core.backup import backup_database
+            from core import backup
 
-            print(asyncio.run(backup_database()))
+            backup._is_on_data_disk = lambda _directory: False
+            print(asyncio.run(backup.backup_database()))
+        case "as-other-disk":
+            # 测试目录都在同一块磁盘上，将额外备份目录视为已挂载的另一块磁盘
+            from core import backup
+
+            backup._is_on_data_disk = lambda _directory: False
+            sys.argv = sys.argv[2:]
+            runpy.run_module(sys.argv[0], run_name="__main__", alter_sys=True)
         case "read":
             print(json.dumps(asyncio.run(_read())))
         case command:

@@ -94,7 +94,7 @@
 
 > [!NOTE]
 > **运行用户**：`PUID` 与 `PGID` 应与媒体文件的所有者一致（可用 `id emby` 查看），否则无法合并 MKV、写入 NFO 与字幕。
-> * 启动时会自动把数据与日志目录的归属改为该用户，已有部署直接加上这两项再重建容器即可；`backup_copy_dir` 指定的目录需要自行授权。
+> * 启动时会自动把数据与日志目录中本程序文件的归属改为该用户，已有部署直接加上这两项再重建容器即可；`backup_copy_dir` 指定的目录需要自行授权。
 > * 需要额外的组权限时，使用 compose 的 `group_add`。
 > * 不设置 `PUID` 时仍以 root 运行，不建议。
 
@@ -127,7 +127,9 @@ docker compose up -d
 3. 执行 `docker compose up -d`。更新之后产生的数据不会保留。
 
 > [!NOTE]
-> 使用 PostgreSQL 时，数据库不在 `data` 目录中。更新前请先执行 `docker compose exec tellymeta python -m scripts.backup_db` 备份数据库，回退到旧版本后再按「备份与恢复」导回。
+> **使用 PostgreSQL 时**，数据库不在 `data` 目录中，需要另外备份与恢复：
+> * 停止服务之前，先执行 `docker compose exec tellymeta python -m scripts.backup_db`，看到“备份完成”后再继续。提示 `No module named scripts.backup_db` 说明当前版本还没有这个命令，这一次请改用 `pg_dump` 备份。
+> * 回退时，先**删除并重新创建空的数据库**，再换回旧版本，按「备份与恢复」导回（`pg_dump` 的备份用 `psql` 或 `pg_restore` 导回）。旧版本不认识升级后的表结构，不能直接覆盖原来的数据库。
 
 ---
 
@@ -300,14 +302,16 @@ cd /opt/TellyMeta && sudo -u emby .venv/bin/python -m scripts.backup_db
 **更新版本**：
 
 ```bash
-cd /opt/TellyMeta
-sudo -u emby .venv/bin/python -m scripts.backup_db
-sudo systemctl stop tellymeta
-sudo git pull
-sudo env UV_PYTHON_INSTALL_DIR=/opt/uv-python "$(command -v uv)" sync --no-dev --extra sqlite
-(cd web && sudo npm ci && sudo npm run build)
+cd /opt/TellyMeta &&
+sudo -u emby .venv/bin/python -m scripts.backup_db &&
+sudo systemctl stop tellymeta &&
+sudo git pull &&
+sudo env UV_PYTHON_INSTALL_DIR=/opt/uv-python "$(command -v uv)" sync --no-dev --extra sqlite &&
+(cd web && sudo npm ci && sudo npm run build) &&
 sudo systemctl start tellymeta
 ```
+
+任何一步失败都不会继续执行。提示 `No module named scripts.backup_db` 说明当前版本还没有备份命令，这一次请先停止服务，复制整个数据目录（使用 PostgreSQL 时改用 `pg_dump`），再从 `sudo git pull` 开始执行。
 
 ---
 
@@ -353,15 +357,19 @@ sudo systemctl start tellymeta
   volumes:
     - /mnt/nas/tellymeta:/backup   # 并在 .env 中设置 backup_copy_dir=/backup
   ```
-  目录需要事先建好；程序不会自动创建，以免磁盘未挂载时误写到原来的磁盘。启动日志会提示目录不存在或仍在同一块磁盘上。
+  目录需要事先建好，并且必须与数据目录在不同的磁盘上。目录不存在，或因磁盘未挂载而仍在原来的磁盘上时，不会复制，并发送运维告警。Docker 部署重新挂载磁盘后，需要重启容器才能识别。
 * **立即备份**：文件名带时间，不会覆盖每日备份，也不会顺带清理旧备份。
   ```bash
   uv run python -m scripts.backup_db
   ```
-* **恢复 SQLite**：停止服务，删除数据目录中的 `tellymeta.db`、`tellymeta.db-wal` 与 `tellymeta.db-shm`，把备份复制为 `tellymeta.db` 后启动；有同名的 `-jobs.db` 备份时，同样复制为 `tellymeta-jobs.db`。
-* **恢复 PostgreSQL**：停止服务，执行以下命令，数据库中的现有数据会被备份内容**覆盖**。较旧版本的备份会自动升级，备份文件本身不会改动。尚未触发的一次性定时任务（如入群验证超时）不在备份中。
+* **恢复 SQLite**：停止服务，删除数据目录中的 `tellymeta.db`、`tellymeta.db-wal` 与 `tellymeta.db-shm`，把备份复制为 `tellymeta.db` 后启动；有同名的 `-jobs.db` 备份时，同样复制为 `tellymeta-jobs.db`。使用 systemd 部署时，请以服务用户复制（如 `sudo -u emby cp …`），否则文件归 root 所有，程序无法写入。
+* **恢复 PostgreSQL**：停止服务，执行以下命令，数据库中的现有数据会被备份内容**覆盖**。较旧版本的备份会自动升级，备份文件本身不会改动。尚未触发的一次性定时任务（如入群验证超时）不在备份中。如果是为了退回旧版本，请先删除并重新创建空的数据库。
   ```bash
   uv run python -m scripts.migrate_db --source <备份文件> --truncate
+  ```
+  Docker 部署请使用以下命令，`data/backups` 中的备份在容器内位于 `/var/lib/tellymeta/backups`：
+  ```bash
+  docker compose run --rm tellymeta python -m scripts.migrate_db --source /var/lib/tellymeta/backups/<备份文件> --truncate
   ```
 
 > [!IMPORTANT]

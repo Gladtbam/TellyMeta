@@ -100,7 +100,7 @@ def test_extra_copy(deployment: Deployment, tmp_path: Path):
     copies = tmp_path / "other-disk"
     deployment.copy_dir = str(copies)
 
-    failed = deployment.run("scripts.backup_db", check=False)
+    failed = deployment.backup(check=False)
     assert failed.returncode == 1
     assert "可能是磁盘未挂载" in failed.stderr
     assert not copies.exists(), "目录不存在时不能自动创建"
@@ -108,10 +108,47 @@ def test_extra_copy(deployment: Deployment, tmp_path: Path):
     assert str(local) in failed.stderr, "本地备份仍然保留"
 
     copies.mkdir()
-    deployment.run("scripts.backup_db")
+    deployment.backup()
     [copy] = backups(copies)
     assert copy.read_bytes() == (local.parent / copy.name).read_bytes()
     assert not list(copies.glob("*.partial"))
+
+
+def test_unmounted_disk_is_reported(sqlite: Deployment, tmp_path: Path):
+    """磁盘未挂载时，挂载点只是原磁盘上的空目录，不能当作备份成功。"""
+    sqlite.alembic("upgrade", "head")
+    mount_point = tmp_path / "other-disk"
+    mount_point.mkdir()
+    sqlite.copy_dir = str(mount_point)
+    failed = sqlite.run("scripts.backup_db", check=False)
+    assert failed.returncode == 1
+    assert "同一块磁盘" in failed.stderr
+    assert not list(mount_point.iterdir())
+    assert len(backups(sqlite.directory / "backups")) == 1
+
+    # 每日备份仍要清理数据目录中的旧备份，否则会占满数据库所在的磁盘
+    expired = sqlite.directory / "backups" / "tellymeta_20200101.db"
+    expired.touch()
+    os.utime(expired, (0, 0))
+    code = "import asyncio, core.backup as b; asyncio.run(b.backup_database())"
+    assert "同一块磁盘" in sqlite.run_code(code).stderr
+    assert not expired.exists()
+
+
+def test_failed_backup_leaves_no_partial_files(sqlite: Deployment):
+    """磁盘写满等情况下，半成品不能继续占用空间。"""
+    sqlite.alembic("upgrade", "head")
+    limit = 64 * 1024
+    code = (
+        "import resource, signal, runpy, sys;"
+        "signal.signal(signal.SIGXFSZ, signal.SIG_IGN);"
+        f"resource.setrlimit(resource.RLIMIT_FSIZE, ({limit}, {limit}));"
+        "runpy.run_module('scripts.backup_db', run_name='__main__')"
+    )
+    failed = sqlite.run_code(code)
+    assert failed.returncode == 1, failed.stderr
+    assert "备份失败" in failed.stderr
+    assert not list((sqlite.directory / "backups").iterdir())
 
 
 def test_expired_backups_are_removed(sqlite: Deployment, tmp_path: Path):
@@ -124,6 +161,7 @@ def test_expired_backups_are_removed(sqlite: Deployment, tmp_path: Path):
         "tellymeta_20200101-jobs.db",
         "tellymeta_20200101_101500.db",
         "tellymeta_20200101.db.partial",
+        "tellymeta_20200101.db.partial-journal",
     ]
     unrelated = ["photos.db", "tellymeta_old.db", "tellymeta.db"]
     month_ago = time.time() - 30 * 86400
@@ -133,7 +171,7 @@ def test_expired_backups_are_removed(sqlite: Deployment, tmp_path: Path):
             (directory / name).touch()
             os.utime(directory / name, (month_ago, month_ago))
 
-    sqlite.run("scripts.backup_db")
+    sqlite.backup()
     assert (local / expired[0]).exists(), "手动备份不清理旧备份"
     sqlite.run("tests.deployment", "backup")
     for directory in (local, copies):
@@ -148,7 +186,7 @@ def test_backup_includes_scheduled_jobs(sqlite: Deployment, tmp_path: Path):
     with closing(sqlite3.connect(sqlite.directory / "tellymeta-jobs.db")) as jobs:
         jobs.execute("CREATE TABLE apscheduler_jobs AS SELECT 'renew' AS id")
         jobs.commit()
-    sqlite.run("scripts.backup_db")
+    sqlite.backup()
     for directory in (sqlite.directory / "backups", tmp_path):
         [file] = directory.glob("tellymeta_*-jobs.db")
         with closing(sqlite3.connect(file)) as copy:

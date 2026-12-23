@@ -28,8 +28,10 @@ from core.time_utils import local_now
 from repositories.config_repo import ConfigRepository
 
 BACKUP_DIR = DATA_DIR / "backups"
-# 只清理由本程序生成的文件；``.partial`` 是中途退出留下的半成品
-_BACKUP_NAME = re.compile(r"tellymeta_\d{8}(_\d{6})?(-jobs)?\.db(\.partial)?")
+# 只清理由本程序生成的文件；``.partial`` 是进程被强制结束时留下的半成品
+_BACKUP_NAME = re.compile(
+    r"tellymeta_\d{8}(_\d{6})?(-jobs)?\.db(\.partial(-journal)?)?"
+)
 
 
 class BackupError(Exception):
@@ -87,27 +89,36 @@ def _sqlite_database_path() -> Path:
     return Path(database).resolve()
 
 
+def _remove_partial(partial: Path) -> None:
+    for path in (partial, partial.with_name(f"{partial.name}-journal")):
+        path.unlink(missing_ok=True)
+
+
 async def _create_backup(target: Path) -> list[Path]:
     """生成并校验备份，全部完成后才替换同名文件；返回生成的文件。"""
-    files = {target: target.with_name(f"{target.name}.partial")}
-    partial = files[target]
-    partial.unlink(missing_ok=True)
-    if IS_SQLITE:
-        database = _sqlite_database_path()
-        await asyncio.to_thread(_copy_sqlite, database, partial)
-        jobs = sqlite_job_store_path(database)
-        if jobs.exists():
-            jobs_target = sqlite_job_store_path(target)
-            files[jobs_target] = jobs_target.with_name(f"{jobs_target.name}.partial")
-            files[jobs_target].unlink(missing_ok=True)
-            await asyncio.to_thread(_copy_sqlite, jobs, files[jobs_target])
-    else:
-        await _export_postgres(partial)
-    for path in files.values():
-        await asyncio.to_thread(_check_sqlite, path)
-    for final, path in files.items():
-        path.replace(final)
-    return list(files)
+    jobs_target = sqlite_job_store_path(target)
+    partials = {p: p.with_name(f"{p.name}.partial") for p in (target, jobs_target)}
+    for partial in partials.values():
+        _remove_partial(partial)
+    try:
+        if IS_SQLITE:
+            database = _sqlite_database_path()
+            await asyncio.to_thread(_copy_sqlite, database, partials[target])
+            jobs = sqlite_job_store_path(database)
+            if jobs.exists():
+                await asyncio.to_thread(_copy_sqlite, jobs, partials[jobs_target])
+        else:
+            await _export_postgres(partials[target])
+        files = {p: partial for p, partial in partials.items() if partial.exists()}
+        for partial in files.values():
+            await asyncio.to_thread(_check_sqlite, partial)
+        for final, partial in files.items():
+            partial.replace(final)
+        return list(files)
+    finally:
+        # 失败时立即删除半成品：磁盘写满时，正在使用的数据库需要这些空间
+        for partial in partials.values():
+            _remove_partial(partial)
 
 
 def get_copy_dir() -> Path | None:
@@ -116,29 +127,42 @@ def get_copy_dir() -> Path | None:
     return Path(configured).expanduser() if configured else None
 
 
+def _is_on_data_disk(directory: Path) -> bool:
+    return directory.stat().st_dev == DATA_DIR.stat().st_dev
+
+
+def _require_other_disk(directory: Path) -> None:
+    """确认额外目录可用；磁盘未挂载时，目录可能不存在，也可能只是原磁盘上的空挂载点。"""
+    if not directory.is_dir():
+        raise BackupError(f"目录不存在，可能是磁盘未挂载: {directory}")
+    if _is_on_data_disk(directory):
+        raise BackupError(
+            f"目录与数据目录在同一块磁盘上，可能是磁盘未挂载: {directory}"
+        )
+
+
 def check_copy_dir() -> None:
     """启动时检查额外备份目录，有问题只记录日志。"""
     directory = get_copy_dir()
     if directory is None:
         return
-    if not directory.is_dir():
-        logger.error("额外备份目录不存在，可能是磁盘未挂载: {}", directory)
-    elif directory.stat().st_dev == DATA_DIR.stat().st_dev:
-        logger.warning(
-            "额外备份目录与数据目录在同一块磁盘上，磁盘损坏时会一起丢失: {}", directory
-        )
+    try:
+        _require_other_disk(directory)
+    except (BackupError, OSError) as exc:
+        logger.error("额外备份目录不可用: {}", exc)
     else:
         logger.info("数据库备份会同时复制到 {}", directory)
 
 
 def _copy_files(files: list[Path], directory: Path) -> None:
-    # 不自动创建目录：磁盘未挂载时，创建出来的目录仍在原来的磁盘上
-    if not directory.is_dir():
-        raise BackupError(f"目录不存在，可能是磁盘未挂载: {directory}")
+    _require_other_disk(directory)
     for file in files:
         partial = directory / f"{file.name}.partial"
-        shutil.copyfile(file, partial)
-        partial.replace(directory / file.name)
+        try:
+            shutil.copyfile(file, partial)
+            partial.replace(directory / file.name)
+        finally:
+            partial.unlink(missing_ok=True)
 
 
 def _remove_expired(directory: Path, retention_days: int) -> None:
@@ -165,7 +189,7 @@ async def backup_database(*, manual: bool = False) -> Path:
         manual: 手动备份的文件名带时间，不会覆盖每日备份，也不清理旧备份。
 
     Raises:
-        BackupError: 备份或复制失败；已有的备份不受影响，也不会清理旧备份。
+        BackupError: 备份或复制失败。备份失败时不清理旧备份；仅复制失败时只清理数据目录。
     """
     stamp = local_now().strftime("%Y%m%d_%H%M%S" if manual else "%Y%m%d")
     target = BACKUP_DIR / f"tellymeta_{stamp}.db"
@@ -176,6 +200,11 @@ async def backup_database(*, manual: bool = False) -> Path:
         raise BackupError(str(exc) or type(exc).__name__) from exc
     logger.info("数据库备份成功: {}", target)
 
+    days = ConfigRepository.get_ops_config_from_cache()["db_backup_retention_days"]
+    if not manual:
+        # 先于复制执行：额外目录长期不可用时，旧备份不能在数据库所在磁盘上越积越多
+        await asyncio.to_thread(_remove_expired, BACKUP_DIR, days)
+
     copy_dir = get_copy_dir()
     if copy_dir is not None:
         try:
@@ -185,9 +214,6 @@ async def backup_database(*, manual: bool = False) -> Path:
                 f"备份已保存到 {target}，但复制到额外目录失败: {exc}"
             ) from exc
         logger.info("数据库备份已复制到 {}", copy_dir)
-
-    if not manual:
-        days = ConfigRepository.get_ops_config_from_cache()["db_backup_retention_days"]
-        for directory in filter(None, (BACKUP_DIR, copy_dir)):
-            await asyncio.to_thread(_remove_expired, directory, days)
+        if not manual:
+            await asyncio.to_thread(_remove_expired, copy_dir, days)
     return target

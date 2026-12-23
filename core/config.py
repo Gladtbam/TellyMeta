@@ -15,6 +15,17 @@ def _uses_system_dirs() -> bool:
     )
 
 
+def _prefer_system_dir(personal: Path) -> bool:
+    """判断使用系统目录还是用户目录。
+
+    早期镜像以 ``user:`` 指定的普通用户运行时使用用户目录，其中已有数据时继续沿用，
+    否则更新后会打开一个空数据库。
+    """
+    if not _uses_system_dirs():
+        return False
+    return os.geteuid() == 0 or not personal.exists()
+
+
 def get_data_dir() -> Path:
     """获取数据目录（优先使用配置项，否则按操作系统标准路径解析）"""
     configured = (get_settings().data_dir or "").strip()
@@ -27,12 +38,11 @@ def get_data_dir() -> Path:
         return base / "TellyMeta" / "data"
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "TellyMeta"
-    if _uses_system_dirs() and not os.environ.get("XDG_DATA_HOME"):
-        return Path("/var/lib/tellymeta")
-    xdg_data = Path(
-        os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")
-    )
-    return xdg_data / "tellymeta"
+    if configured := os.environ.get("XDG_DATA_HOME"):
+        return Path(configured) / "tellymeta"
+    system = Path("/var/lib/tellymeta")
+    personal = Path.home() / ".local" / "share" / "tellymeta"
+    return system if _prefer_system_dir(personal) else personal
 
 
 def get_logs_dir() -> Path:
@@ -47,12 +57,11 @@ def get_logs_dir() -> Path:
         return base / "TellyMeta" / "logs"
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Logs" / "TellyMeta"
-    if _uses_system_dirs() and not os.environ.get("XDG_STATE_HOME"):
-        return Path("/var/log/tellymeta")
-    xdg_state = Path(
-        os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state")
-    )
-    return xdg_state / "tellymeta" / "logs"
+    if configured := os.environ.get("XDG_STATE_HOME"):
+        return Path(configured) / "tellymeta" / "logs"
+    system = Path("/var/log/tellymeta")
+    personal = Path.home() / ".local" / "state" / "tellymeta" / "logs"
+    return system if _prefer_system_dir(personal) else personal
 
 
 def setup_logging():
