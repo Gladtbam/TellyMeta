@@ -165,5 +165,3 @@ def generate_captcha():
     image_data.name = "captcha.png"
 
     return answer, image_data
-
-
