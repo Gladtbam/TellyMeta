@@ -1,0 +1,202 @@
+"""社区积分结算与入群/退群审计卡片。"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import ClassVar, Literal
+
+from core.telegram_message import TelegramMessage
+from models.events import NotificationEvent
+from services.notification_renderer.base import (
+    EffectiveEconomyContext,
+    RenderedNotification,
+    _make_rendered,
+    _truncate_text,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ScoreLeaderboardEntry:
+    """积分结算榜单条目结构。"""
+
+    user_id: int
+    user_name: str
+    score: int
+
+
+@dataclass(frozen=True, slots=True)
+class ScoreSettlementReportPayload:
+    """社区活跃积分结算榜单播报载荷（SCORE_SETTLEMENT_REPORT）。"""
+
+    event: ClassVar[NotificationEvent] = NotificationEvent.SCORE_SETTLEMENT_REPORT
+
+    total_score_settled: int = 0
+    daily_top: Sequence[ScoreLeaderboardEntry] = ()
+    overall_top: Sequence[ScoreLeaderboardEntry] = ()
+    is_manual: bool = False
+    economy: EffectiveEconomyContext = field(default_factory=EffectiveEconomyContext)
+    action_url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class VerificationRejectAuditPayload:
+    """入群验证超时或管理员拒审踢封审计载荷（VERIFICATION_REJECT_AUDIT）。"""
+
+    event: ClassVar[NotificationEvent] = NotificationEvent.VERIFICATION_REJECT_AUDIT
+
+    user_id: int
+    user_name: str = ""
+    action: Literal["kicked", "banned"] = "kicked"
+    reason: str = "入群验证超时或未通过"
+    cleaned_accounts_summary: str = ""
+    action_url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MemberLeftCleanupAuditPayload:
+    """群成员退群自动清理联动审计载荷（MEMBER_LEFT_CLEANUP_AUDIT）。"""
+
+    event: ClassVar[NotificationEvent] = NotificationEvent.MEMBER_LEFT_CLEANUP_AUDIT
+
+    user_id: int
+    user_name: str = ""
+    cleaned_servers: Sequence[str] = ()
+    success: bool = True
+    detail: str = ""
+    action_url: str | None = None
+
+
+def _format_leaderboard_html(entries: Sequence[ScoreLeaderboardEntry]) -> str:
+    """安全渲染积分排行榜条目列表。"""
+    lines: list[str] = []
+    for idx, entry in enumerate(entries[:10], 1):
+        medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(idx, f"{idx}.")
+        display_name = entry.user_name or str(entry.user_id)
+        lines.append(
+            TelegramMessage.render_html(
+                t'{medal} <a href="tg://user?id={entry.user_id}">{display_name}</a> — <code>{entry.score}</code>'
+            )
+        )
+    return "\n".join(lines)
+
+
+def _render_score_settlement_report(
+    payload: ScoreSettlementReportPayload,
+) -> RenderedNotification:
+    """渲染 SCORE_SETTLEMENT_REPORT 社区活跃积分结算榜单播报。"""
+    mode_tag = "手动结算" if payload.is_manual else "每日定时结算"
+    if payload.total_score_settled <= 0 and not payload.daily_top:
+        html_text = TelegramMessage.render_html(
+            t"""\
+            📊 <b>每日积分结算报告</b>（{mode_tag}）
+
+            今日无活跃积分变动。""",
+            collapse_blank_lines=True,
+        )
+        return _make_rendered(
+            NotificationEvent.SCORE_SETTLEMENT_REPORT,
+            title="每日积分结算报告：今日无活跃积分变动",
+            telegram_html=html_text,
+            action_url=payload.action_url,
+        )
+
+    daily_block = (
+        f"📈 <b>今日积分飙升榜 (Top 10)</b>\n{_format_leaderboard_html(payload.daily_top)}"
+        if payload.daily_top
+        else ""
+    )
+    overall_block = (
+        f"🏆 <b>积分总榜 (Top 10)</b>\n{_format_leaderboard_html(payload.overall_top)}"
+        if payload.overall_top
+        else ""
+    )
+    html_text = TelegramMessage.render_html(
+        t"""\
+        📊 <b>每日积分结算报告</b>（{mode_tag}）
+
+        本次共结算 <b>{payload.total_score_settled}</b> 活跃度积分。
+
+        {daily_block:raw}
+
+        {overall_block:raw}""",
+        collapse_blank_lines=True,
+    )
+    return _make_rendered(
+        NotificationEvent.SCORE_SETTLEMENT_REPORT,
+        title=f"每日积分结算报告：共结算 {payload.total_score_settled} 积分",
+        telegram_html=html_text,
+        action_url=payload.action_url,
+    )
+
+
+def _render_verification_reject_audit(
+    payload: VerificationRejectAuditPayload,
+) -> RenderedNotification:
+    """渲染 VERIFICATION_REJECT_AUDIT 入群验证拒审/超时踢封审计。"""
+    action_label = "封禁移出" if payload.action == "banned" else "踢出群组"
+    display_name = payload.user_name or str(payload.user_id)
+    cleaned_line = (
+        TelegramMessage.render_html(
+            t"关联账号清理: {_truncate_text(payload.cleaned_accounts_summary, 200)}"
+        )
+        if payload.cleaned_accounts_summary.strip()
+        else ""
+    )
+    html_text = TelegramMessage.render_html(
+        t"""\
+        🛡️ <b>入群验证未通过清理审计</b>
+
+        目标用户: <a href="tg://user?id={payload.user_id}">{display_name}</a> (<code>{payload.user_id}</code>)
+        执行动作: <code>{action_label}</code>
+        原因: <code>{payload.reason}</code>
+        {cleaned_line:raw}
+
+        #社区治理 #入群验证""",
+        collapse_blank_lines=True,
+    )
+    return _make_rendered(
+        NotificationEvent.VERIFICATION_REJECT_AUDIT,
+        title=f"入群验证清理审计：{display_name} ({action_label})",
+        telegram_html=html_text,
+        action_url=payload.action_url,
+        dedupe_hint=f"verify_reject:{payload.user_id}",
+    )
+
+
+def _render_member_left_cleanup_audit(
+    payload: MemberLeftCleanupAuditPayload,
+) -> RenderedNotification:
+    """渲染 MEMBER_LEFT_CLEANUP_AUDIT 群成员退群联动清理审计。"""
+    display_name = payload.user_name or str(payload.user_id)
+    servers_str = ", ".join(s for s in payload.cleaned_servers if s.strip())
+    servers_line = (
+        TelegramMessage.render_html(t"已清理媒体服: <code>{servers_str}</code>")
+        if servers_str
+        else "已清理媒体服: <code>无绑定媒体账号</code>"
+    )
+    status_label = "清理完成" if payload.success else "部分失败待重试"
+    detail_line = (
+        TelegramMessage.render_html(t"详情: {_truncate_text(payload.detail, 240)}")
+        if payload.detail.strip()
+        else ""
+    )
+    html_text = TelegramMessage.render_html(
+        t"""\
+        👋 <b>群成员退群自动清理审计</b>
+
+        退群用户: <a href="tg://user?id={payload.user_id}">{display_name}</a> (<code>{payload.user_id}</code>)
+        清理状态: <code>{status_label}</code>
+        {servers_line:raw}
+        {detail_line:raw}
+
+        #社区治理 #退群清理""",
+        collapse_blank_lines=True,
+    )
+    return _make_rendered(
+        NotificationEvent.MEMBER_LEFT_CLEANUP_AUDIT,
+        title=f"退群清理审计：{display_name} ({status_label})",
+        telegram_html=html_text,
+        action_url=payload.action_url,
+        dedupe_hint=f"member_left:{payload.user_id}",
+    )
