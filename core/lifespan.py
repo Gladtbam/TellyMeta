@@ -1,7 +1,7 @@
 import asyncio
-import json
+import contextlib
+from collections.abc import Awaitable
 from contextlib import asynccontextmanager
-from typing import Any
 
 import httpx2
 from apscheduler.jobstores.memory import MemoryJobStore
@@ -10,15 +10,6 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 from loguru import logger
 
-from clients.ai_client import AIClientWarper
-from clients.cached_tmdb_client import CachedTmdbClient
-from clients.cached_tvdb_client import CachedTvdbClient
-from clients.emby_client import EmbyClient
-from clients.jellyfin_client import JellyfinClient
-from clients.qb_client import QbittorrentClient
-from clients.radarr_client import RadarrClient
-from clients.sonarr_client import SonarrClient
-from core.config import get_settings
 from core.database import (
     DATABASE_URL,
     IS_SQLITE,
@@ -41,171 +32,63 @@ from core.scheduler_jobs import (
 )
 from core.telegram_manager import TelethonClientWarper
 from core.time_utils import apply_process_timezone, get_configured_timezone
-from models.orm import ServerType
 from repositories.config_repo import ConfigRepository
 from repositories.server_repo import ServerRepository
 from services.game_service import ChatDropState, recover_active_game_rounds
-from services.notification_service import (
-    attach_external_client_hooks,
-    get_or_create_notification_runtime,
-)
+from services.notification_service import get_or_create_notification_runtime
 from services.score_service import MessageTrackingState
+from services.server_clients import (
+    init_client_maps,
+    register_server_client,
+    release_all_server_clients,
+)
 from services.settings_service import SettingsServices
 from services.traffic_service import sync_traffic_listener
 from services.watch_time_service import recover_active_emby_heartbeats
 from workers.mkv_worker import mkv_merge_task
 
-settings = get_settings()
 
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # 尽早应用进程级时区设置（兼容无 tzset 平台）
-    applied_tz = apply_process_timezone()
-    logger.info("时区已设置为 {}", applied_tz)
-
-    check_required_settings()
-    if IS_SQLITE:
-        check_sqlite_version()
-
-    logger.info("启动应用程序生命周期上下文")
-
+def _init_app_state(app: FastAPI) -> None:
+    """初始化运行期共享状态，并在 mkvtoolnix 可用时启动 MKV 清理协程。"""
     # 启动时检测 mkvtoolnix 可用性并记录状态，供管理面板开关控制使用
-    mkvtoolnix_available = check_mkvtoolnix()
-    app.state.mkvtoolnix_available = mkvtoolnix_available
-    if mkvtoolnix_available:
+    app.state.mkvtoolnix_available = check_mkvtoolnix()
+    app.state.task_queue = None
+    app.state.mkv_worker = None
+    if app.state.mkvtoolnix_available:
         app.state.task_queue = asyncio.Queue()
         app.state.mkv_worker = asyncio.create_task(
             mkv_merge_task(app.state.task_queue, app_state=app.state)
         )
-    else:
-        app.state.task_queue = None
-        app.state.mkv_worker = None
     app.state.message_tracker = MessageTrackingState()
     app.state.chat_drop_state = ChatDropState()
-
     app.state.ai_client = None
     app.state.tmdb_client = None
     app.state.tvdb_client = None
-    app.state.qb_clients = {}  # dict[int, QbittorrentClient]
-
     app.state.db_engine = async_engine
-    app.state.telethon_client = TelethonClientWarper(app)
+    init_client_maps(app)
 
-    await app.state.telethon_client.connect()
-    app.state.telethon_worker = asyncio.create_task(
-        app.state.telethon_client.run_until_disconnected()
-    )
 
-    app.state.sonarr_clients = {}  # dict[int, SonarrClient]
-    app.state.radarr_clients = {}  # dict[int, RadarrClient]
-    app.state.media_clients = {}  # dict[int, MediaService]
-
-    # 初始化管理员用户
+async def _load_persisted_config(app: FastAPI) -> None:
+    """加载管理员、配置缓存、AI/元数据客户端与全部已启用服务器的客户端。"""
     async with async_session() as session:
-        try:
-            admin_ids = await initialize_admin(session, app.state.telethon_client)
-            app.state.admin_ids = set(admin_ids)
-            await ConfigRepository.load_all_to_cache(session)
-            settings_service = SettingsServices(app, session)
-            await settings_service.reload_ai_client()
-            await settings_service.reload_metadata_clients()
+        admin_ids = await initialize_admin(session, app.state.telethon_client)
+        app.state.admin_ids = set(admin_ids)
+        await ConfigRepository.load_all_to_cache(session)
+        settings_service = SettingsServices(app, session)
+        await settings_service.reload_ai_client()
+        await settings_service.reload_metadata_clients()
 
-            servers = await ServerRepository(session).get_all_enabled()
-            for server in servers:
-                logger.info("正在加载服务器：[{}] {}", server.server_type, server.name)
-                mappings = {}
-                if server.path_mappings:
-                    try:
-                        mappings = json.loads(server.path_mappings)
-                    except (json.JSONDecodeError, TypeError, ValueError) as e:
-                        logger.error("解析服务器 {} 的路径映射失败: {}", server.name, e)
-                ext_client: Any = None
-                match server.server_type:
-                    case ServerType.SONARR:
-                        ext_client = SonarrClient(
-                            client=httpx2.AsyncClient(
-                                base_url=server.url,
-                                timeout=httpx2.Timeout(10.0, read=30.0),
-                                proxy=settings.proxy or None,
-                            ),
-                            api_key=server.api_key,
-                            server_name=server.name,
-                            path_mappings=mappings,
-                            notify_topic_id=server.notify_topic_id,
-                            request_notify_topic_id=server.request_notify_topic_id,
-                        )
-                        app.state.sonarr_clients[server.id] = ext_client
-                    case ServerType.RADARR:
-                        ext_client = RadarrClient(
-                            client=httpx2.AsyncClient(
-                                base_url=server.url,
-                                timeout=httpx2.Timeout(10.0, read=30.0),
-                                proxy=settings.proxy or None,
-                            ),
-                            api_key=server.api_key,
-                            server_name=server.name,
-                            path_mappings=mappings,
-                            notify_topic_id=server.notify_topic_id,
-                            request_notify_topic_id=server.request_notify_topic_id,
-                        )
-                        app.state.radarr_clients[server.id] = ext_client
-                    case ServerType.JELLYFIN:
-                        ext_client = JellyfinClient(
-                            client=httpx2.AsyncClient(
-                                base_url=f"{server.url}",
-                                timeout=httpx2.Timeout(10.0, read=30.0),
-                                proxy=settings.proxy or None,
-                            ),
-                            api_key=server.api_key,
-                            server_name=server.name,
-                            notify_topic_id=server.notify_topic_id,
-                        )
-                        app.state.media_clients[server.id] = ext_client
-                    case ServerType.EMBY:
-                        ext_client = EmbyClient(
-                            client=httpx2.AsyncClient(
-                                base_url=f"{server.url}/emby",
-                                timeout=httpx2.Timeout(10.0, read=30.0),
-                                proxy=settings.proxy or None,
-                            ),
-                            api_key=server.api_key,
-                            server_name=server.name,
-                            notify_topic_id=server.notify_topic_id,
-                        )
-                        app.state.media_clients[server.id] = ext_client
-                    case ServerType.QBITTORRENT:
-                        # 使用 username 时将 api_key 视为登录密码，否则视为 API Key
-                        ext_client = QbittorrentClient(
-                            client=httpx2.AsyncClient(
-                                base_url=server.url,
-                                timeout=httpx2.Timeout(10.0, read=30.0),
-                                proxy=settings.proxy or None,
-                            ),
-                            username=server.qb_username or None,
-                            password=server.api_key if server.qb_username else None,
-                            api_key=(
-                                None if server.qb_username else (server.api_key or None)
-                            ),
-                        )
-                        app.state.qb_clients[server.id] = ext_client
-                # 为所有启用的外部客户端统一挂载异常冷却与恢复自愈通知钩子
-                if ext_client is not None:
-                    attach_external_client_hooks(
-                        ext_client,
-                        app=app,
-                        server_id=server.id,
-                        server_name=server.name,
-                        server_type=str(server.server_type),
-                    )
-        finally:
-            await session.close()
+        for server in await ServerRepository(session).get_all_enabled():
+            logger.info("正在加载服务器：[{}] {}", server.server_type, server.name)
+            try:
+                await register_server_client(app, server)
+            except (ValueError, httpx2.InvalidURL) as exc:
+                logger.error("加载服务器 {} 失败，已跳过: {}", server.name, exc)
 
-    # 在 Telethon 就绪与配置缓存加载后启动异步通知投递后台队列
-    notification_runtime = get_or_create_notification_runtime(app)
-    notification_runtime.start()
 
-    app.state.scheduler = AsyncIOScheduler(
+def _start_scheduler(app: FastAPI) -> None:
+    """创建调度器、注册系统任务（应用运维面板的时间覆盖）并启动。"""
+    scheduler = AsyncIOScheduler(
         jobstores={
             "default": SQLAlchemyJobStore(url=get_sync_database_url(DATABASE_URL)),
             # Emby 播放态按需心跳仅作用于运行期进程，使用内存 JobStore 避免重启残留无效持久化任务
@@ -213,6 +96,7 @@ async def lifespan(app: FastAPI):
         },
         timezone=get_configured_timezone(),
     )
+    app.state.scheduler = scheduler
 
     overrides = get_ops_schedule_overrides()
     for job in SCHEDULER_JOBS_REGISTRY:
@@ -225,11 +109,14 @@ async def lifespan(app: FastAPI):
                 if k not in ("day", "hour", "minute", "hours", "minutes")
             }
             merged_kwargs.update(trigger_args)
-            app.state.scheduler.add_job(job.func, trigger, **merged_kwargs)
+            scheduler.add_job(job.func, trigger, **merged_kwargs)
         else:
-            app.state.scheduler.add_job(job.func, job.trigger, **job.kwargs)
+            scheduler.add_job(job.func, job.trigger, **job.kwargs)
+    scheduler.start()
 
-    app.state.scheduler.start()
+
+async def _recover_runtime_state(app: FastAPI) -> None:
+    """恢复停机期间中断的心跳、账号生命周期、公告、小游戏与流量监听。"""
     # 若重启前存在未收尾的 Emby 活跃播放会话，恢复其内存心跳并由对账逻辑兜底结算
     await recover_active_emby_heartbeats(app)
     # 启动恢复校准全部媒体账号的生命周期单次调度节点与停机遗漏状态
@@ -247,58 +134,80 @@ async def lifespan(app: FastAPI):
     except OSError as exc:
         logger.error("启动 Nginx 流量 UDP 监听失败（已降级跳过）: {}", exc)
 
+
+async def _cancel_task(task: asyncio.Task | None) -> None:
+    """取消后台任务并等待其退出。"""
+    if task is None:
+        return
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+async def _shutdown_step(name: str, step: Awaitable[object]) -> None:
+    """执行单个收尾步骤；失败只记录日志，保证后续资源仍被释放。"""
+    try:
+        await step
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.error("关闭 {} 时出错: {}", name, exc)
+
+
+async def _shutdown(app: FastAPI) -> None:
+    """按依赖顺序释放运行期资源。"""
+    state = app.state
+    if (traffic_service := getattr(state, "traffic_service", None)) is not None:
+        await _shutdown_step("流量监听", traffic_service.stop_listener())
+    await _shutdown_step("MKV 工作协程", _cancel_task(state.mkv_worker))
+
+    if state.scheduler.running:
+        state.scheduler.shutdown(wait=True)
+        logger.info("任务计划程序已关闭")
+
+    for attr in ("ai_client", "tmdb_client", "tvdb_client"):
+        if (client := getattr(state, attr, None)) is not None:
+            await _shutdown_step(attr, client.close())
+    await _shutdown_step("服务器客户端", release_all_server_clients(app))
+
+    # 先排空并停止异步通知队列，再断开 Telethon 与释放数据库引擎
+    runtime = getattr(state, "notification_runtime", None)
+    if runtime is not None:
+        await _shutdown_step("通知队列", runtime.stop(drain_timeout=10.0))
+
+    if await state.telethon_client.is_connected():
+        await _shutdown_step("Telethon 连接", state.telethon_client.disconnect())
+    await _shutdown_step("Telethon 工作协程", _cancel_task(state.telethon_worker))
+
+    if state.db_engine:
+        await _shutdown_step("数据库引擎", state.db_engine.dispose())
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # 尽早应用进程级时区设置（兼容无 tzset 平台）
+    applied_tz = apply_process_timezone()
+    logger.info("时区已设置为 {}", applied_tz)
+
+    check_required_settings()
+    if IS_SQLITE:
+        check_sqlite_version()
+
+    logger.info("启动应用程序生命周期上下文")
+    _init_app_state(app)
+
+    app.state.telethon_client = TelethonClientWarper(app)
+    await app.state.telethon_client.connect()
+    app.state.telethon_worker = asyncio.create_task(
+        app.state.telethon_client.run_until_disconnected()
+    )
+
+    await _load_persisted_config(app)
+    # 在 Telethon 就绪与配置缓存加载后启动异步通知投递后台队列
+    get_or_create_notification_runtime(app).start()
+    _start_scheduler(app)
+    await _recover_runtime_state(app)
+
     yield
 
     logger.info("关闭应用程序生命周期上下文")
-
-    traffic_service = getattr(app.state, "traffic_service", None)
-    if traffic_service is not None:
-        await traffic_service.stop_listener()
-
-    if app.state.mkv_worker:
-        app.state.mkv_worker.cancel()
-        try:
-            await app.state.mkv_worker
-        except asyncio.CancelledError:
-            logger.info("MKV 工作线程已取消")
-
-    if app.state.scheduler.running:
-        app.state.scheduler.shutdown(wait=True)
-        logger.info("任务计划程序已关闭")
-
-    ai_client: AIClientWarper | None = getattr(app.state, "ai_client", None)
-    if ai_client:
-        await ai_client.close()
-    tmdb_client: CachedTmdbClient | None = getattr(app.state, "tmdb_client", None)
-    if tmdb_client:
-        await tmdb_client.close()
-    tvdb_client: CachedTvdbClient | None = getattr(app.state, "tvdb_client", None)
-    if tvdb_client:
-        await tvdb_client.close()
-
-    for client in app.state.qb_clients.values():
-        await client.close()
-
-    for client in app.state.sonarr_clients.values():
-        await client.close()
-    for client in app.state.radarr_clients.values():
-        await client.close()
-    for client in app.state.media_clients.values():
-        await client.close()
-
-    # 先排空并停止异步通知队列，再断开 Telethon 与释放数据库引擎
-    notification_runtime = getattr(app.state, "notification_runtime", None)
-    if notification_runtime is not None:
-        await notification_runtime.stop(drain_timeout=10.0)
-
-    if await app.state.telethon_client.is_connected():
-        await app.state.telethon_client.disconnect()
-    app.state.telethon_worker.cancel()
-    try:
-        await app.state.telethon_worker
-    except asyncio.CancelledError:
-        logger.info("Telethon 工作线程已取消")
-
-    if app.state.db_engine:
-        await app.state.db_engine.dispose()
+    await _shutdown(app)
     logger.info("应用程序生命周期上下文已关闭")

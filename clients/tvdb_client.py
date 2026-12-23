@@ -1,20 +1,20 @@
-import asyncio
 from typing import override
 
 import httpx2
 from loguru import logger
 from pydantic import ValidationError
 
-from clients.base_client import AuthenticatedClient, RateLimiter
+from clients.metadata_client import MetadataClient
 from models.tvdb import TvdbData, TvdbEpisodesData, TvdbPayload, TvdbSeriesData
 
 
-class TvdbClient(AuthenticatedClient):
+class TvdbClient(MetadataClient):
+    source_name = "TVDB"
+    requests_per_second = 20
+
     def __init__(self, client: httpx2.AsyncClient, api_key: str) -> None:
-        super().__init__(client)
-        self.api_key = api_key
+        super().__init__(client, api_key)
         self._token: str | None = None
-        self._limiter = RateLimiter(rate=20, per=1.0)
 
     @override
     async def _login(self):
@@ -32,28 +32,6 @@ class TvdbClient(AuthenticatedClient):
         except ValidationError:
             self._token = None
             logger.error("登录 TVDB 失败。检查您的 API 密钥。")
-
-    async def _request(self, *args, **kwargs):
-        await self._limiter.acquire()
-
-        try:
-            return await super()._request(*args, **kwargs)
-        except httpx2.HTTPStatusError as e:
-            if e.response.status_code == 404:
-                logger.debug(t"TVDB 资源未找到 (404): {e.request.url}")
-                return None
-
-            if e.response.status_code == 429:
-                logger.warning(t"TVDB 速率限制触发 (429)。URL: {e.request.url}")
-                retry_after = e.response.headers.get("Retry-After")
-                try:
-                    sleep_time = int(retry_after) + 1 if retry_after else 1
-                except ValueError, TypeError:
-                    sleep_time = 1
-
-                await asyncio.sleep(sleep_time)
-                return await self._request(*args, **kwargs)
-            raise
 
     @override
     async def _apply_auth(self):

@@ -12,19 +12,17 @@ from services.notification_service import NotificationService
 from workers.mkv_utils import mkv_merge
 
 
-class _MkvQueueItem(NamedTuple):
-    """标准化的 MKV 队列任务上下文（保留 4 元组拆包兼容性）。"""
+class MkvTask(NamedTuple):
+    """MKV 清理队列任务：本地文件路径与来源 Arr 服务器。"""
 
-    episode_path: Path | None
-    notify_topic_id: int | None
-    server_id: int | None
+    file_path: Path
+    server_id: int
     server_name: str
 
 
 async def _notify_admin_mkv_failure(
     app_state: Any,
     episode_path: Path,
-    notify_topic_id: int | None,
     error_message: str,
     *,
     server_id: int | None = None,
@@ -35,12 +33,10 @@ async def _notify_admin_mkv_failure(
     Args:
         app_state: FastAPI 应用 ``state`` 对象或包装应用实例。
         episode_path: 触发失败的本地 MKV 文件路径。
-        notify_topic_id: 兼容保留的旧版话题参数（统一管线改由 ``ops_alert`` 路由解析）。
         error_message: 失败诊断详情。
         server_id: 可选来源 Arr 服务器 ID（用于匹配单服覆写路由）。
         server_name: 可选来源服务器名称。
     """
-    _ = notify_topic_id
     if app_state is None:
         return
     app_wrapper = (
@@ -62,79 +58,49 @@ async def _notify_admin_mkv_failure(
         logger.warning("发射 MKV 失败告警通知时出错: {}", exc)
 
 
-def _unpack_mkv_queue_item(item: Any) -> _MkvQueueItem:
-    """解析 MKV 任务队列元素，兼容 Path、二元组及含服务器上下文的四元组。"""
-    if isinstance(item, tuple):
-        if len(item) >= 4:
-            return _MkvQueueItem(item[0], item[1], item[2], str(item[3] or ""))
-        if len(item) == 3:
-            return _MkvQueueItem(item[0], item[1], item[2], "")
-        if len(item) == 2:
-            return _MkvQueueItem(item[0], item[1], None, "")
-        if len(item) == 1:
-            return _MkvQueueItem(item[0], None, None, "")
-        return _MkvQueueItem(None, None, None, "")
-    return _MkvQueueItem(item, None, None, "")
+async def _process_mkv_task(task: MkvTask, app_state: Any) -> None:
+    """校验全局与单服开关后执行单个 MKV 清理任务，失败时发射运维告警。"""
+    path = task.file_path
+    if (
+        ConfigRepository.cache.get(ConfigRepository.KEY_ENABLE_MKV_PROCESS, "true")
+        != "true"
+    ):
+        logger.info("全局 MKV 清理开关已关闭，跳过队列任务: {}", path)
+        return
+    if not await is_server_feature_enabled(
+        app_state, task.server_id, "enable_mkv_process"
+    ):
+        logger.info(
+            "服务器 [{}] 未启用或已关闭 MKV 清理子开关，跳过队列任务: {}",
+            task.server_id,
+            path,
+        )
+        return
+
+    logger.info("正在处理 {} 以进行 MKV 合并", path)
+    ok, err_msg = await mkv_merge(path)
+    if ok:
+        logger.info("{} 的 MKV 合并任务已完成", path)
+    else:
+        raise RuntimeError(err_msg or "MKV 合并失败")
 
 
-async def mkv_merge_task(task_queue: asyncio.Queue, app_state: Any = None) -> NoReturn:
-    """异步处理 MKV 合并任务队列"""
+async def mkv_merge_task(
+    task_queue: asyncio.Queue[MkvTask], app_state: Any = None
+) -> NoReturn:
+    """异步处理 MKV 合并任务队列，单个任务失败不影响后续任务。"""
     while True:
-        item = None
-        episode_path: Path | None = None
-        notify_topic_id: int | None = None
-        server_id: int | None = None
-        server_name: str = ""
+        task = await task_queue.get()
         try:
-            item = await task_queue.get()
-            episode_path, notify_topic_id, server_id, server_name = (
-                _unpack_mkv_queue_item(item)
-            )
-
-            if episode_path is None:
-                continue
-
-            if (
-                ConfigRepository.cache.get(
-                    ConfigRepository.KEY_ENABLE_MKV_PROCESS, "true"
-                )
-                != "true"
-            ):
-                logger.info("全局 MKV 清理开关已关闭，跳过队列任务: {}", episode_path)
-                continue
-            if not await is_server_feature_enabled(
-                app_state, server_id, "enable_mkv_process"
-            ):
-                logger.info(
-                    "服务器 [{}] 未启用或已关闭 MKV 清理子开关，跳过队列任务: {}",
-                    server_id,
-                    episode_path,
-                )
-                continue
-
-            logger.info("正在处理 {} 以进行 MKV 合并", episode_path)
-            ok, err_msg = await mkv_merge(episode_path)
-            if not ok and err_msg:
-                await _notify_admin_mkv_failure(
-                    app_state,
-                    episode_path,
-                    notify_topic_id,
-                    err_msg,
-                    server_id=server_id,
-                    server_name=server_name,
-                )
-        except Exception as e:
+            await _process_mkv_task(task, app_state)
+        except Exception as e:  # pylint: disable=broad-exception-caught
             logger.error("处理 MKV 合并任务时出错：{}", e)
-            if episode_path is not None:
-                await _notify_admin_mkv_failure(
-                    app_state,
-                    episode_path,
-                    notify_topic_id,
-                    str(e),
-                    server_id=server_id,
-                    server_name=server_name,
-                )
+            await _notify_admin_mkv_failure(
+                app_state,
+                task.file_path,
+                str(e),
+                server_id=task.server_id,
+                server_name=task.server_name,
+            )
         finally:
-            if item is not None:
-                task_queue.task_done()
-                logger.info("{} 的 MKV 合并任务已完成", episode_path)
+            task_queue.task_done()

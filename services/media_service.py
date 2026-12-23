@@ -8,7 +8,7 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict
 
 from models.emby import MediaFolder
-from models.protocols import BaseItem, DeviceInfo, Library, PublicSystemInfo, User
+from models.protocols import BaseItem, DeviceInfo, Library, User
 
 
 class ActiveSession(BaseModel):
@@ -45,12 +45,10 @@ class MediaService[
     BaseItemT_co: BaseItem,
     LibraryT: Library,
     DeviceInfoT: DeviceInfo,
-    PublicSystemInfoT: PublicSystemInfo,
 ](ABC):
     """定义媒体服务的抽象基类"""
 
     server_name: str = "Unknown"
-    notify_topic_id: int | None = None
 
     @abstractmethod
     async def create(self, name: str) -> tuple[UserT | None, str | None]:
@@ -99,18 +97,13 @@ class MediaService[
         raise NotImplementedError
 
     @abstractmethod
-    async def post_password(self, user_id: str, reset_password: bool = False) -> str:
-        """更新用户密码"""
+    async def post_password(self, user_id: str) -> str:
+        """生成并设置用户新密码，返回新密码明文"""
         raise NotImplementedError
 
     @abstractmethod
     async def ban_or_unban(self, user_id: str, is_ban: bool = True) -> None:
         """封禁或解封用户"""
-        raise NotImplementedError
-
-    @abstractmethod
-    async def get_session_list(self) -> int:
-        """获取用户在线数量"""
         raise NotImplementedError
 
     @abstractmethod
@@ -139,11 +132,6 @@ class MediaService[
     @abstractmethod
     async def get_user_id_by_device_id(self, device_id: str) -> DeviceInfoT | None:
         """ "通过设备 ID 获取用户 ID"""
-        raise NotImplementedError
-
-    @abstractmethod
-    async def get_system_info_public(self) -> PublicSystemInfoT | None:
-        """获取公开信息"""
         raise NotImplementedError
 
     @abstractmethod
@@ -185,7 +173,7 @@ class ExternalDisableSyncResult:
 
 
 async def sync_external_disabled_state(
-    client: MediaService[Any, Any, Any, Any, Any] | None,
+    client: MediaService[Any, Any, Any, Any] | None,
     *,
     media_id: str,
     target_disabled: bool,

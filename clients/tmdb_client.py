@@ -1,18 +1,12 @@
-import asyncio
 from typing import override
 
-import httpx2
-from loguru import logger
-
-from clients.base_client import AuthenticatedClient, RateLimiter
+from clients.metadata_client import MetadataClient
 from models.tmdb import TmdbFindPayload, TmdbMovie, TmdbSeason, TmdbTvSeries
 
 
-class TmdbClient(AuthenticatedClient):
-    def __init__(self, client: httpx2.AsyncClient, api_key: str):
-        super().__init__(client)
-        self.api_key = api_key
-        self._limiter = RateLimiter(rate=30, per=1.0)
+class TmdbClient(MetadataClient):
+    source_name = "TMDB"
+    requests_per_second = 30
 
     @override
     async def _login(self) -> None:
@@ -22,36 +16,6 @@ class TmdbClient(AuthenticatedClient):
     @override
     async def _apply_auth(self):
         return {"Authorization": f"Bearer {self.api_key}", "accept": "application/json"}
-
-    async def _request(self, *args, **kwargs):
-        """
-        重写 _request 方法以添加速率限制和 429 重试逻辑
-        """
-        await self._limiter.acquire()
-
-        try:
-            return await super()._request(*args, **kwargs)
-        except httpx2.HTTPStatusError as e:
-            if e.response.status_code == 404:
-                logger.debug(t"TMDB 资源未找到 (404): {e.request.url}")
-                return None
-
-            if e.response.status_code == 429:
-                logger.warning(
-                    t"TMDB 速率限制已触发 (429)。正在等待重试... URL: {e.request.url}"
-                )
-
-                retry_after = e.response.headers.get("Retry-After")
-                try:
-                    sleep_time = int(retry_after) + 1 if retry_after else 1
-                except ValueError, TypeError:
-                    sleep_time = 1
-
-                await asyncio.sleep(sleep_time)
-
-                return await self._request(*args, **kwargs)
-
-            raise
 
     async def find_info_by_external_id(
         self, external_source: str, external_id: str

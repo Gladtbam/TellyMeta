@@ -127,6 +127,7 @@ from services.watch_time_service import (
     normalize_emby_playback_event,
     normalize_jellyfin_playback_event,
 )
+from workers.mkv_worker import MkvTask
 from workers.nfo_worker import (
     create_episode_nfo,
     create_movie_nfo,
@@ -1027,12 +1028,7 @@ async def sonarr_webhook(
                 )
             if task_queue and should_mkv and mkv_local_path:
                 await task_queue.put(
-                    (
-                        mkv_local_path,
-                        client.notify_topic_id,
-                        server_instance.id,
-                        client.server_name,
-                    )
+                    MkvTask(mkv_local_path, server_instance.id, client.server_name)
                 )
             elif mkv_diag:
                 logger.warning(mkv_diag)
@@ -1123,12 +1119,7 @@ async def radarrarr_webhook(
                 payload.movieFile.path = mapped_path
             if task_queue and should_mkv and mkv_local_path:
                 await task_queue.put(
-                    (
-                        mkv_local_path,
-                        client.notify_topic_id,
-                        server_instance.id,
-                        client.server_name,
-                    )
+                    MkvTask(mkv_local_path, server_instance.id, client.server_name)
                 )
             elif mkv_diag:
                 logger.warning(mkv_diag)

@@ -1,11 +1,7 @@
 from collections.abc import AsyncGenerator
-from typing import override
 
-import httpx2
-from pydantic import TypeAdapter
-
-from clients.base_client import AuthenticatedClient
-from core.config import get_settings
+from clients.arr_client import ArrClient
+from clients.base_client import list_parser
 from models.sonarr import (
     AddSeriesOptions,
     EpisodeResource,
@@ -15,47 +11,12 @@ from models.sonarr import (
     SeriesResource,
 )
 
-setting = get_settings()
 
+class SonarrClient(ArrClient[RootFolderResource, QualityProfileResource]):
+    """Sonarr v3 API 客户端"""
 
-class SonarrClient(AuthenticatedClient):
-    def __init__(
-        self,
-        client: httpx2.AsyncClient,
-        api_key: str,
-        server_name: str = "Sonarr",
-        path_mappings: dict[str, str] | None = None,
-        notify_topic_id: int | None = None,
-        request_notify_topic_id: int | None = None,
-    ) -> None:
-        super().__init__(client)
-        self.api_key = api_key
-        self.server_name = server_name
-        self.path_mappings = path_mappings or {}
-        self.notify_topic_id = notify_topic_id
-        self.request_notify_topic_id = request_notify_topic_id
-
-    @override
-    async def _login(self) -> None:
-        # Sonarr 使用 API Key 进行认证，无需登录
-        self._is_logged_in = True
-
-    @override
-    async def _apply_auth(self):
-        return {
-            "X-Api-Key": self.api_key,
-            "accept": "application/json",
-            "Content-Type": "application/json",
-        }
-
-    def to_local_path(self, remote_path: str | None) -> str | None:
-        """路径映射，将远程路径转换为本地路径"""
-        if not remote_path:
-            return remote_path
-        for remote, local in self.path_mappings.items():
-            if remote_path.startswith(remote):
-                return remote_path.replace(remote, local, 1)
-        return remote_path
+    _root_folder_model = RootFolderResource
+    _quality_profile_model = QualityProfileResource
 
     async def lookup(self, term: str) -> AsyncGenerator[SeriesResource]:
         """根据电视剧名称查找 The TVDB 获取的剧集信息。
@@ -69,7 +30,7 @@ class SonarrClient(AuthenticatedClient):
         response = await self.get(
             url,
             params=params,
-            parser=lambda data: TypeAdapter(list[SeriesResource]).validate_python(data),
+            parser=list_parser(SeriesResource),
         )
         if response is None:
             return
@@ -90,7 +51,7 @@ class SonarrClient(AuthenticatedClient):
         response = await self.get(
             url,
             params=params,
-            parser=lambda data: TypeAdapter(list[SeriesResource]).validate_python(data),
+            parser=list_parser(SeriesResource),
         )
 
         if response and response[0]:
@@ -118,9 +79,7 @@ class SonarrClient(AuthenticatedClient):
         episodes = await self.get(
             url,
             params=params,
-            parser=lambda data: TypeAdapter(list[EpisodeResource]).validate_python(
-                data
-            ),
+            parser=list_parser(EpisodeResource),
         )
 
         if episodes:
@@ -157,32 +116,6 @@ class SonarrClient(AuthenticatedClient):
             response_model=SeriesResource,
         )
 
-    async def get_root_folders(self) -> list[RootFolderResource] | None:
-        """获取 Sonarr 的根文件夹列表。
-        Returns:
-            list[RootFolderResource] | None: 返回根文件夹路径的列表，如果查询失败则返回 None。
-        """
-        url = "/api/v3/rootfolder"
-        return await self.get(
-            url,
-            parser=lambda data: TypeAdapter(list[RootFolderResource]).validate_python(
-                data
-            ),
-        )
-
-    async def get_quality_profiles(self) -> list[QualityProfileResource] | None:
-        """获取 Sonarr 的质量配置文件列表。
-        Returns:
-            list[QualityProfileResource] | None: 返回质量配置文件的列表，如果查询失败则返回 None。
-        """
-        url = "/api/v3/qualityprofile"
-        return await self.get(
-            url,
-            parser=lambda data: TypeAdapter(
-                list[QualityProfileResource]
-            ).validate_python(data),
-        )
-
     async def get_all_series(self) -> list[SeriesResource] | None:
         """获取 Sonarr 中的所有剧集信息。
         Returns:
@@ -191,7 +124,7 @@ class SonarrClient(AuthenticatedClient):
         url = "/api/v3/series"
         series_list = await self.get(
             url,
-            parser=lambda data: TypeAdapter(list[SeriesResource]).validate_python(data),
+            parser=list_parser(SeriesResource),
         )
 
         if series_list:

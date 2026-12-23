@@ -1019,19 +1019,11 @@ async def delete_server_notification_route(
     ):
         await server_repo.update_notify_config(server_id, notify_topic_id=None)
         legacy_cleared = True
-        for attr in ("media_clients", "sonarr_clients", "radarr_clients"):
-            client_map = getattr(getattr(request.app, "state", None), attr, None)
-            if isinstance(client_map, dict) and server_id in client_map:
-                client_map[server_id].notify_topic_id = None
     elif category == NotificationRouteCategory.MEDIA_REQUEST and (
         server.request_notify_topic_id is not None
     ):
         await server_repo.update_notify_config(server_id, request_notify_topic_id=None)
         legacy_cleared = True
-        for attr in ("sonarr_clients", "radarr_clients"):
-            client_map = getattr(getattr(request.app, "state", None), attr, None)
-            if isinstance(client_map, dict) and server_id in client_map:
-                client_map[server_id].request_notify_topic_id = None
 
     if category in SERVER_OWNED_ROUTE_CATEGORIES:
         msg = (
@@ -1551,7 +1543,7 @@ async def update_server(
         ):
             server = await repo.get_by_id(server_id)
             if server and server.is_enabled:
-                await service._reload_server_client(server)
+                reload_error = await service.reload_server_client(server)
 
     # 同步 Emby/Jellyfin 开放注册主群置顶公告及限时自动关闭任务
     pin_warning_note = ""

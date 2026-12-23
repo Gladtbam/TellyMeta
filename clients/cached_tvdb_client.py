@@ -1,11 +1,10 @@
 from typing import override
 
 import httpx2
-from loguru import logger
 
+from clients.metadata_client import fetch_with_cache
 from clients.tvdb_client import TvdbClient
 from models.tvdb import TvdbEpisodesData, TvdbPayload, TvdbSeriesData
-from services.cache_service import CacheService
 
 
 class CachedTvdbClient(TvdbClient):
@@ -21,102 +20,66 @@ class CachedTvdbClient(TvdbClient):
     async def episodes_translations(
         self, episode_id: int, language: str = "zho"
     ) -> TvdbPayload | None:
-        key = f"tvdb:episode:{episode_id}:translations:{language}"
-
-        cached = await CacheService.get(key, TvdbPayload)
-        if isinstance(cached, TvdbPayload):
-            logger.debug("缓存命中：{}", key)
-            return cached
-
-        result = await super().episodes_translations(episode_id, language)
-
-        if result:
-            await CacheService.set(key, result, self.cache_ttl)
-
-        return result
+        fetch = super().episodes_translations
+        return await fetch_with_cache(
+            f"tvdb:episode:{episode_id}:translations:{language}",
+            TvdbPayload,
+            self.cache_ttl,
+            lambda: fetch(episode_id, language),
+        )
 
     @override
     async def episodes_extended(self, episode_id: int) -> TvdbEpisodesData | None:
-        key = f"tvdb:episode:{episode_id}:extended"
-
-        cached = await CacheService.get(key, TvdbEpisodesData)
-        if isinstance(cached, TvdbEpisodesData):
-            logger.debug("缓存命中：{}", key)
-            return cached
-
-        result = await super().episodes_extended(episode_id)
-
-        if result:
-            await CacheService.set(key, result, self.cache_ttl)
-
-        return result
+        fetch = super().episodes_extended
+        return await fetch_with_cache(
+            f"tvdb:episode:{episode_id}:extended",
+            TvdbEpisodesData,
+            self.cache_ttl,
+            lambda: fetch(episode_id),
+        )
 
     @override
     async def seasons_translations(
         self, season_id: int, language: str = "zho"
     ) -> TvdbPayload | None:
-        key = f"tvdb:season:{season_id}:translations:{language}"
-
-        cached = await CacheService.get(key, TvdbPayload)
-        if isinstance(cached, TvdbPayload):
-            logger.debug("缓存命中：{}", key)
-            return cached
-
-        result = await super().seasons_translations(season_id, language)
-
-        if result:
-            await CacheService.set(key, result, self.cache_ttl)
-
-        return result
+        fetch = super().seasons_translations
+        return await fetch_with_cache(
+            f"tvdb:season:{season_id}:translations:{language}",
+            TvdbPayload,
+            self.cache_ttl,
+            lambda: fetch(season_id, language),
+        )
 
     @override
     async def seasons_extended(self, season_id: int) -> TvdbPayload | None:
-        key = f"tvdb:season:{season_id}:extended"
-
-        cached = await CacheService.get(key, TvdbPayload)
-        if isinstance(cached, TvdbPayload):
-            logger.debug("缓存命中：{}", key)
-            return cached
-
-        result = await super().seasons_extended(season_id)
-
-        if result:
-            await CacheService.set(key, result, self.cache_ttl)
-
-        return result
+        fetch = super().seasons_extended
+        return await fetch_with_cache(
+            f"tvdb:season:{season_id}:extended",
+            TvdbPayload,
+            self.cache_ttl,
+            lambda: fetch(season_id),
+        )
 
     @override
     async def series_extended(
         self, series_id: int, meta: str = "translations"
     ) -> TvdbSeriesData | None:
-        key = f"tvdb:series:{series_id}:extended:{meta}"
-
-        cached = await CacheService.get(key, TvdbSeriesData)
-        if isinstance(cached, TvdbSeriesData):
-            logger.debug("缓存命中：{}", key)
-            return cached
-
-        result = await super().series_extended(series_id, meta)
-
-        if result:
-            await CacheService.set(key, result, self.cache_ttl)
-
-        return result
+        fetch = super().series_extended
+        return await fetch_with_cache(
+            f"tvdb:series:{series_id}:extended:{meta}",
+            TvdbSeriesData,
+            self.cache_ttl,
+            lambda: fetch(series_id, meta),
+        )
 
     @override
     async def series_translations(
         self, series_id: int, language: str = "zho"
     ) -> TvdbPayload | None:
-        key = f"tvdb:series:{series_id}:translations:{language}"
-
-        cached = await CacheService.get(key, TvdbPayload)
-        if isinstance(cached, TvdbPayload):
-            logger.debug("缓存命中：{}", key)
-            return cached
-
-        result = await super().series_translations(series_id, language)
-
-        if result:
-            await CacheService.set(key, result, self.cache_ttl)
-
-        return result
+        fetch = super().series_translations
+        return await fetch_with_cache(
+            f"tvdb:series:{series_id}:translations:{language}",
+            TvdbPayload,
+            self.cache_ttl,
+            lambda: fetch(series_id, language),
+        )

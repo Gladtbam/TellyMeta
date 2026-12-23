@@ -588,9 +588,6 @@ async def handle_series_add_metadata(
                 count = 0
                 for ep in episodes:
                     if ep.hasFile and ep.episodeFile and ep.episodeFile.path:
-                        if mapped_path := client.to_local_path(ep.episodeFile.path):
-                            ep.episodeFile.path = mapped_path
-
                         await create_episode_nfo_from_resource(
                             payload.series,
                             ep,
@@ -781,16 +778,6 @@ async def rebuild_radarr_metadata_task(
             if movie.id is None:
                 continue
             logger.info("[{}/{}] 处理电影: {}", index, total, movie.title)
-            if movie.path and (mapped_dir := radarr_client.to_local_path(movie.path)):
-                movie.path = mapped_dir
-            if (
-                movie.hasFile
-                and movie.movieFile
-                and movie.movieFile.path
-                and (mapped_path := radarr_client.to_local_path(movie.movieFile.path))
-            ):
-                movie.movieFile.path = mapped_path
-
             await create_movie_nfo_from_resource(
                 movie,
                 tmdb_client,

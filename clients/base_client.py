@@ -6,13 +6,26 @@ from typing import Any, Literal, TypeVar, overload
 
 import httpx2
 from loguru import logger
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 T = TypeVar("T", bound=BaseModel)
 T_parser = TypeVar("T_parser")
 
 RequestErrorHook = Callable[[str, int | None, str], Awaitable[None]]
 RequestRecoveredHook = Callable[[str], Awaitable[None]]
+
+
+def list_parser[ItemT](item_type: type[ItemT]) -> Callable[[Any], list[ItemT]]:
+    """构造将 JSON 数组响应校验为 ``list[item_type]`` 的解析回调。"""
+    return TypeAdapter(list[item_type]).validate_python  # type: ignore
+
+
+def is_cloudflare_block(response: httpx2.Response) -> bool:
+    """判断 403 响应是否来自 Cloudflare 拦截页（此时重新登录或重试均无意义）。"""
+    if response.status_code != 403:
+        return False
+    body = response.text.lower()
+    return "cloudflare" in body or "just a moment" in body
 
 
 class RateLimiter:
@@ -194,10 +207,7 @@ class BaseClient:
             try:
                 response = await self._client.request(method, url, **kwargs)
 
-                if response.status_code == 403 and (
-                    "cloudflare" in response.text.lower()
-                    or "just a moment" in response.text.lower()
-                ):
+                if is_cloudflare_block(response):
                     logger.error(
                         "HTTP 错误 403：请求被 Cloudflare 拦截。这通常是因为站点启用了 WAF 机器人检测或“我在受攻击”模式。"
                     )
@@ -239,10 +249,7 @@ class BaseClient:
                 )
                 await asyncio.sleep(1)
             except httpx2.HTTPStatusError as e:
-                is_cf_block = e.response.status_code == 403 and (
-                    "cloudflare" in e.response.text.lower()
-                    or "just a moment" in e.response.text.lower()
-                )
+                is_cf_block = is_cloudflare_block(e.response)
                 if not is_cf_block:
                     # 折叠多行错误响应体中的空白字符，避免日志检索时仅截获首行 "{"
                     response_preview = " ".join(e.response.text.split())[:500]
@@ -534,10 +541,7 @@ class AuthenticatedClient(BaseClient):
         except httpx2.HTTPStatusError as e:
             if e.response.status_code in (401, 403):
                 # 如果是 Cloudflare 拦截，则不应尝试重新登录
-                if (
-                    "cloudflare" in e.response.text.lower()
-                    or "just a moment" in e.response.text.lower()
-                ):
+                if is_cloudflare_block(e.response):
                     raise
 
                 if _retry >= self._max_retries:

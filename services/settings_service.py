@@ -1,5 +1,4 @@
 import contextlib
-import json
 
 import httpx2
 from apscheduler.triggers.cron import CronTrigger
@@ -11,8 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from clients.ai_client import AIClientWarper
 from clients.cached_tmdb_client import CachedTmdbClient
 from clients.cached_tvdb_client import CachedTvdbClient
-from clients.emby_client import EmbyClient
-from clients.jellyfin_client import JellyfinClient
 from clients.qb_client import QbittorrentClient
 from clients.radarr_client import RadarrClient
 from clients.sonarr_client import SonarrClient
@@ -44,7 +41,11 @@ from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
 from services.account_service import AccountService, format_traffic_release_summary
 from services.media_service import MediaService
-from services.notification_service import attach_external_client_hooks
+from services.server_clients import (
+    create_http_client,
+    register_server_client,
+    release_server_client,
+)
 from services.traffic_service import (
     invalidate_traffic_server_cache,
     sync_traffic_listener,
@@ -129,21 +130,13 @@ class SettingsServices:
 
         if meta_cfg["tmdb_api_key"]:
             tmdb_client = CachedTmdbClient(
-                client=httpx2.AsyncClient(
-                    base_url="https://api.themoviedb.org/3",
-                    timeout=httpx2.Timeout(10.0, read=30.0),
-                    proxy=settings.proxy or None,
-                ),
+                client=create_http_client("https://api.themoviedb.org/3"),
                 api_key=meta_cfg["tmdb_api_key"],
             )
 
         if meta_cfg["tvdb_api_key"]:
             tvdb_client = CachedTvdbClient(
-                client=httpx2.AsyncClient(
-                    base_url="https://api4.thetvdb.com/v4",
-                    timeout=httpx2.Timeout(10.0, read=30.0),
-                    proxy=settings.proxy or None,
-                ),
+                client=create_http_client("https://api4.thetvdb.com/v4"),
                 api_key=meta_cfg["tvdb_api_key"],
             )
 
@@ -185,7 +178,10 @@ class SettingsServices:
             (repo.KEY_GAME_MIN_ACTIVE_USERS, str(payload.min_active_users)),
             (repo.KEY_GAME_MIN_MESSAGES, str(payload.min_messages)),
             (repo.KEY_GAME_MAX_MESSAGES, str(payload.max_messages)),
-            (repo.KEY_GAME_TRIGGER_PROBABILITY, f"{payload.trigger_probability:.4f}".rstrip("0").rstrip(".")),
+            (
+                repo.KEY_GAME_TRIGGER_PROBABILITY,
+                f"{payload.trigger_probability:.4f}".rstrip("0").rstrip("."),
+            ),
             (repo.KEY_GAME_DAILY_AWARD_LIMIT, str(payload.daily_award_limit)),
             (
                 repo.KEY_GAME_ALLOW_ADMIN_PARTICIPATE,
@@ -215,7 +211,10 @@ class SettingsServices:
                 repo.KEY_GAME_BOMB_PARTICIPATION_REWARD,
                 "true" if payload.bomb_participation_reward else "false",
             ),
-            (repo.KEY_GAME_SUDOKU_ENABLED, "true" if payload.sudoku_enabled else "false"),
+            (
+                repo.KEY_GAME_SUDOKU_ENABLED,
+                "true" if payload.sudoku_enabled else "false",
+            ),
             (repo.KEY_GAME_SUDOKU_WEIGHT, str(payload.sudoku_weight)),
             (
                 repo.KEY_GAME_SUDOKU_DURATION_SECONDS,
@@ -239,7 +238,10 @@ class SettingsServices:
                 "true" if payload.reward_traffic_enabled else "false",
             ),
             (repo.KEY_GAME_REWARD_TRAFFIC_WEIGHT, str(payload.reward_traffic_weight)),
-            (repo.KEY_GAME_REWARD_TRAFFIC_RATIO, f"{payload.reward_traffic_ratio:.2f}".rstrip("0").rstrip(".")),
+            (
+                repo.KEY_GAME_REWARD_TRAFFIC_RATIO,
+                f"{payload.reward_traffic_ratio:.2f}".rstrip("0").rstrip("."),
+            ),
             (
                 repo.KEY_GAME_REWARD_CODE_SIGNUP_ENABLED,
                 "true" if payload.reward_code_signup_enabled else "false",
@@ -318,7 +320,7 @@ class SettingsServices:
 
         if server.is_enabled:
             try:
-                await self._init_and_add_client(server)
+                await self._connect_server(server)
                 invalidate_traffic_server_cache(self.app)
                 await AccountService(
                     self.app, self.session
@@ -343,7 +345,7 @@ class SettingsServices:
                     ),
                 )
         else:
-            await self._remove_and_close_client(server)
+            await release_server_client(self.app, server_id)
             # 停用服务器时同步停用遗留活跃会话并清理 Emby 按需播放心跳与账号生命周期调度（保留历史数据）
             await self.handle_watch_time_disabled(server_id)
             remove_server_lifecycle_jobs(
@@ -374,111 +376,30 @@ class SettingsServices:
             self._qb_clients = getattr(self.app.state, "qb_clients", {})
         return self._qb_clients
 
-    @staticmethod
-    def _build_qb_client(
-        url: str, api_key: str, qb_username: str | None
-    ) -> QbittorrentClient:
-        """构造 qBittorrent 客户端实例（提供用户名时走账密登录，否则走 API Key）。"""
-        username = qb_username.strip() if qb_username else None
-        return QbittorrentClient(
-            client=httpx2.AsyncClient(
-                base_url=url,
-                timeout=httpx2.Timeout(10.0, read=30.0),
-                proxy=settings.proxy or None,
-            ),
-            username=username or None,
-            password=api_key if username else None,
-            api_key=None if username else (api_key or None),
-        )
-
-    async def _init_and_add_client(self, server: ServerInstance):
-        """(内部) 初始化单个客户端并添加到 app.state"""
-        client = None
-        mappings = {}
-        if server.path_mappings:
-            with contextlib.suppress(json.JSONDecodeError):
-                mappings = json.loads(server.path_mappings)
-
-        if server.server_type == ServerType.EMBY:
-            client = EmbyClient(
-                client=httpx2.AsyncClient(
-                    base_url=f"{server.url}/emby",
-                    timeout=httpx2.Timeout(10.0, read=30.0),
-                ),
-                api_key=server.api_key,
-                server_name=server.name,
-                notify_topic_id=server.notify_topic_id,
-            )
-            self.media_clients[server.id] = client
-        elif server.server_type == ServerType.JELLYFIN:
-            client = JellyfinClient(
-                client=httpx2.AsyncClient(
-                    base_url=server.url, timeout=httpx2.Timeout(10.0, read=30.0)
-                ),
-                api_key=server.api_key,
-                server_name=server.name,
-                notify_topic_id=server.notify_topic_id,
-            )
-            self.media_clients[server.id] = client
-        elif server.server_type == ServerType.SONARR:
-            client = SonarrClient(
-                client=httpx2.AsyncClient(
-                    base_url=server.url, timeout=httpx2.Timeout(10.0, read=30.0)
-                ),
-                api_key=server.api_key,
-                server_name=server.name,
-                path_mappings=mappings,
-                notify_topic_id=server.notify_topic_id,
-                request_notify_topic_id=server.request_notify_topic_id,
-            )
-            self.sonarr_clients[server.id] = client
-        elif server.server_type == ServerType.RADARR:
-            client = RadarrClient(
-                client=httpx2.AsyncClient(
-                    base_url=server.url, timeout=httpx2.Timeout(10.0, read=30.0)
-                ),
-                api_key=server.api_key,
-                server_name=server.name,
-                path_mappings=mappings,
-                notify_topic_id=server.notify_topic_id,
-                request_notify_topic_id=server.request_notify_topic_id,
-            )
-            self.radarr_clients[server.id] = client
-        elif server.server_type == ServerType.QBITTORRENT:
-            client = self._build_qb_client(
-                server.url, server.api_key, server.qb_username
-            )
-            self.qb_clients[server.id] = client
-
-        if client:
-            attach_external_client_hooks(
-                client,
-                app=self.app,
-                server_id=server.id,
-                server_name=server.name,
-                server_type=str(server.server_type),
-            )
+    async def _connect_server(self, server: ServerInstance) -> None:
+        """登记服务器客户端并立即校验登录；失败时释放客户端并抛出原始异常。"""
+        client = await register_server_client(self.app, server)
+        try:
             await client.login()
+        except Exception:
+            await release_server_client(self.app, server.id)
+            raise
 
-    async def _remove_and_close_client(self, server: ServerInstance):
-        """(内部) 移除并关闭单个客户端"""
-        client = None
-        if server.server_type in (ServerType.EMBY, ServerType.JELLYFIN):
-            client = self.media_clients.pop(server.id, None)
-        elif server.server_type == ServerType.SONARR:
-            client = self.sonarr_clients.pop(server.id, None)
-        elif server.server_type == ServerType.RADARR:
-            client = self.radarr_clients.pop(server.id, None)
-        elif server.server_type == ServerType.QBITTORRENT:
-            client = self.qb_clients.pop(server.id, None)
+    async def reload_server_client(self, server: ServerInstance) -> str | None:
+        """按最新配置重建服务器客户端并校验登录。
 
-        if client:
-            await client.close()  # type: ignore
+        登录失败时仍保留新客户端（后续请求会自动重试登录），仅返回供界面展示的原因。
 
-    async def _reload_server_client(self, server: ServerInstance):
-        """(内部) 重载客户端"""
-        await self._remove_and_close_client(server)
-        await self._init_and_add_client(server)
+        Returns:
+            连接正常时返回 ``None``，否则返回失败原因文本。
+        """
+        try:
+            client = await register_server_client(self.app, server)
+            await client.login()
+        except (httpx2.HTTPError, httpx2.InvalidURL, ValueError, OSError) as exc:
+            logger.warning("服务器 {} 配置已更新但连接失败: {}", server.name, exc)
+            return str(exc) or type(exc).__name__
+        return None
 
     async def get_libraries_data(self, server_id: int) -> list[LibraryDto]:
         """获取服务器媒体库及绑定状态 (API)"""
@@ -1358,35 +1279,7 @@ class SettingsServices:
             return Result(False, f"添加失败: {e!s}")
 
         try:
-            new_client = None
-            if server_type == ServerType.EMBY:
-                new_client = EmbyClient(
-                    httpx2.AsyncClient(base_url=f"{url}/emby"), api_key
-                )
-                self.media_clients[instance.id] = new_client
-            elif server_type == ServerType.JELLYFIN:
-                new_client = JellyfinClient(httpx2.AsyncClient(base_url=url), api_key)
-                self.media_clients[instance.id] = new_client
-            elif server_type == ServerType.SONARR:
-                new_client = SonarrClient(httpx2.AsyncClient(base_url=url), api_key)
-                self.sonarr_clients[instance.id] = new_client
-            elif server_type == ServerType.RADARR:
-                new_client = RadarrClient(httpx2.AsyncClient(base_url=url), api_key)
-                self.radarr_clients[instance.id] = new_client
-            elif server_type == ServerType.QBITTORRENT:
-                new_client = self._build_qb_client(url, api_key, qb_username)
-                await new_client.login()
-                self.qb_clients[instance.id] = new_client
-
-            if new_client is not None:
-                attach_external_client_hooks(
-                    new_client,
-                    app=self.app,
-                    server_id=instance.id,
-                    server_name=name,
-                    server_type=str(server_type),
-                )
-
+            await self._connect_server(instance)
             invalidate_traffic_server_cache(self.app)
             return Result(
                 True,
@@ -1432,16 +1325,7 @@ class SettingsServices:
 
         # 删除服务器记录前先取消其主群开放注册置顶公告并标记已关闭
         await close_pinned_announcement_before_delete(self.app, self.session, server_id)
-        if server_id in self.media_clients:
-            del self.media_clients[server_id]
-        if server_id in self.sonarr_clients:
-            del self.sonarr_clients[server_id]
-        if server_id in self.radarr_clients:
-            del self.radarr_clients[server_id]
-        qb_client = self.qb_clients.pop(server_id, None)
-        if qb_client is not None:
-            with contextlib.suppress(Exception):
-                await qb_client.close()
+        await release_server_client(self.app, server_id)
 
         await self.server_repo.delete(server_id)
         invalidate_traffic_server_cache(self.app)
