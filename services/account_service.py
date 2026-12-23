@@ -494,29 +494,20 @@ class AccountService:
             policy_patch = build_default_user_policy_patch(
                 policy_spec, server.server_type
             )
-            if policy_patch:
-                base_policy = getattr(media_user_dto, "Policy", None)
-                if base_policy is None:
-                    fetched_info, _ = await self._fetch_external_user(
-                        media_service, media_user_id
-                    )
-                    base_policy = fetched_info.Policy if fetched_info else None
-                merged_policy = merge_user_policy(base_policy, policy_patch)
-                await self._apply_nsfw_policy(
-                    media_service,
-                    media_user_id,
-                    server,
-                    enable_nsfw=bool(server.nsfw_enabled),
-                    current_policy=merged_policy,
+            # 以新账号的现有策略为基底：Jellyfin 要求提交认证器等必填字段，不能只发送改动项
+            base_policy = getattr(media_user_dto, "Policy", None)
+            if base_policy is None:
+                fetched_info, _ = await self._fetch_external_user(
+                    media_service, media_user_id
                 )
-            elif not server.nsfw_enabled:
-                await self._apply_nsfw_policy(
-                    media_service, media_user_id, server, enable_nsfw=False
-                )
-            else:
-                await media_service.update_policy(
-                    media_user_id, {"EnableAllFolders": True}, is_none=True
-                )
+                base_policy = fetched_info.Policy if fetched_info else None
+            await self._apply_nsfw_policy(
+                media_service,
+                media_user_id,
+                server,
+                enable_nsfw=bool(server.nsfw_enabled),
+                current_policy=merge_user_policy(base_policy, policy_patch),
+            )
 
             reg_now = self._now()
             media_user = await self.media_repo.create(
@@ -730,16 +721,14 @@ class AccountService:
         media_user_id: str,
         server: ServerInstance,
         enable_nsfw: bool,
-        current_policy: Any | None = None,
+        current_policy: Any | None,
         all_libs: Sequence[Any] | None = None,
         account: MediaUser | None = None,
     ) -> None:
         """辅助方法：应用 NSFW 策略到媒体服务器
         Args:
             enable_nsfw: True 表示允许观看 NSFW (解锁)；False 表示禁止观看 (锁定)
-            current_policy: 可选，当前的用户策略对象。
-                            - 如果传入 (Toggle场景)，基于它修改，保留其他权限。
-                            - 如果不传 (Register场景)，使用空字典，底层模型会自动用默认值填充其他字段。
+            current_policy: 账号当前的策略；策略是整体覆盖写入，基于它修改才能保留其他权限与必填字段。
             all_libs: 可选，预先获取的媒体库列表，避免批量撤权时重复请求。
             account: 可选，账号锁内的最新本地账号；策略是整体覆盖写入，传入后以本地封禁/停用状态
                 为准，避免用较早读取的外部策略撤销并发完成的封禁。
