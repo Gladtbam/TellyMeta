@@ -15,8 +15,9 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
+from core.crypto import EncryptedText, hash_token
 from core.database import Base
 from core.time_utils import EPOCH_UTC, UTCDateTime, local_today, to_local, utc_now
 
@@ -88,8 +89,12 @@ class ServerInstance(Base):
     name: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     server_type: Mapped[str] = mapped_column(String(32), nullable=True)
     url: Mapped[str] = mapped_column(String(255), nullable=True)
-    api_key: Mapped[str] = mapped_column(String(255), nullable=True)
-    webhook_token: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    api_key: Mapped[str] = mapped_column(EncryptedText, nullable=True)
+    webhook_token: Mapped[str] = mapped_column(EncryptedText, nullable=False)
+    # 由 webhook_token 自动计算，用于校验 Webhook 请求
+    webhook_token_hash: Mapped[str] = mapped_column(
+        String(64), unique=True, nullable=False
+    )
     is_enabled: Mapped[bool] = mapped_column(
         Boolean, server_default=text("true"), nullable=False
     )
@@ -226,6 +231,12 @@ class ServerInstance(Base):
         ForeignKey("server_instances.id", ondelete="SET NULL"),
         nullable=True,
     )
+
+    @validates("webhook_token")
+    def _update_webhook_token_hash(self, _key: str, token: str) -> str:
+        """令牌变更时同步更新其查找哈希。"""
+        self.webhook_token_hash = hash_token(token)
+        return token
 
 
 class MediaUser(Base):
@@ -379,7 +390,7 @@ class BotConfiguration(Base):
     __tablename__ = "bot_configurations"
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
-    value: Mapped[str] = mapped_column(String(255), nullable=False)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 

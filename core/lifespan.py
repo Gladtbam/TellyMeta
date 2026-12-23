@@ -18,6 +18,7 @@ from core.initialization import (
     check_required_settings,
     check_sqlite_version,
     initialize_admin,
+    protect_stored_secrets,
 )
 from core.job_store import create_scheduler
 from core.scheduler_jobs import (
@@ -192,6 +193,7 @@ async def lifespan(app: FastAPI):
     check_required_settings()
     if IS_SQLITE:
         check_sqlite_version()
+    await protect_stored_secrets()
 
     logger.info("启动应用程序生命周期上下文")
     _init_app_state(app)

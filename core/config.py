@@ -144,6 +144,7 @@ class Settings(BaseSettings):
     telegram_chat_id: int = 0
     telegram_webapp_url: str = ""
     database_url: str = ""
+    encryption_key: str = ""
     data_dir: str = ""
     log_dir: str = ""
 

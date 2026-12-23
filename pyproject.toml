@@ -9,6 +9,7 @@ dependencies = [
     "alembic>=1.20.1",
     "apscheduler>=3.11.3",
     "cryptg>=0.6.1",
+    "cryptography>=51.0.1",
     "fastapi>=0.167.0",
     "httpx2[socks]>=2.16.0",
     "loguru>=0.7.3",

@@ -6,12 +6,22 @@ from pathlib import Path
 
 from alembic.config import Config
 from loguru import logger
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from alembic import command
 from core.config import get_settings
-from core.database import DATABASE_URL
+from core.crypto import SecretKeyError, is_encryption_enabled
+from core.database import (
+    DATA_DIR,
+    DATABASE_URL,
+    IS_SQLITE,
+    async_engine,
+    async_session,
+)
 from core.telegram_manager import TelethonClientWarper
+from repositories.secret_repo import SecretRepository
 from repositories.telegram_repo import TelegramRepository
 
 settings = get_settings()
@@ -112,6 +122,60 @@ def check_sqlite_version():
         )
     else:
         logger.info("SQLite 版本检查通过，当前版本为 {}。", sqlite3.sqlite_version)
+
+
+async def protect_stored_secrets() -> None:
+    """确认数据库中的密钥可以解密，并将明文或使用旧主密钥的密文改用当前主密钥加密。
+
+    主密钥缺失、格式错误或不匹配时退出程序且不修改任何数据，避免以错误的密钥继续写入。
+    """
+    try:
+        async with async_session() as session:
+            encrypted, rotated = await SecretRepository(session).protect_all()
+        enabled = is_encryption_enabled()
+    except SecretKeyError as exc:
+        logger.error("❌ 启动失败：{}", exc)
+        sys.exit(
+            textwrap.dedent(f"""\
+            ==================================================================
+            |                      错误提示                       |
+            ==================================================================
+            | 启动失败：{exc}。
+            | 请在 .env 中填回原来的 encryption_key 后重新启动，数据库未作任何修改。
+            | 如果主密钥已经丢失，请参考 README 的「密钥加密」章节重置。
+            ==================================================================
+            """)
+        )
+
+    if not enabled:
+        logger.warning(
+            "未设置 encryption_key，API Key 等密钥将以明文保存在数据库中，建议按 README 启用加密"
+        )
+        return
+    if rotated:
+        logger.warning(
+            "已改用新的主密钥加密 {} 项密钥。使用旧主密钥的备份仍需要旧主密钥才能恢复",
+            rotated,
+        )
+    if encrypted:
+        logger.warning(
+            "已加密 {} 项明文密钥。{} 中更早的备份仍包含明文，确认运行正常后请自行删除",
+            encrypted,
+            DATA_DIR / "backups",
+        )
+    if IS_SQLITE and (encrypted or rotated):
+        await _purge_sqlite_free_pages()
+
+
+async def _purge_sqlite_free_pages() -> None:
+    """重建 SQLite 文件以清除空闲页中残留的旧值，否则备份会一并复制这些内容。"""
+    try:
+        engine = async_engine.execution_options(isolation_level="AUTOCOMMIT")
+        async with engine.connect() as conn:
+            await conn.execute(text("VACUUM"))
+            await conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
+    except SQLAlchemyError as exc:
+        logger.error("清理数据库文件中的旧密钥残留失败，请手动执行 VACUUM: {}", exc)
 
 
 def check_mkvtoolnix() -> bool:

@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import core.database as _db_module
+from core.crypto import hash_token
 from models.orm import ServerInstance, UsedVerification
 
 _ORIG_DB_ASYNC_SESSION = _db_module.async_session
@@ -134,7 +135,9 @@ class ServerRepository:
 
     async def get_by_token(self, token: str) -> ServerInstance | None:
         """通过 Webhook Token 获取服务器"""
-        stmt = select(ServerInstance).where(ServerInstance.webhook_token == token)
+        stmt = select(ServerInstance).where(
+            ServerInstance.webhook_token_hash == hash_token(token)
+        )
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 

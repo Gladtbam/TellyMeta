@@ -3,6 +3,7 @@ from typing import Any, ClassVar, TypedDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.crypto import decrypt_secret, encrypt_secret
 from core.economy_policy import (
     BYTES_PER_GIB,
     DEFAULT_TRAFFIC_PACK_SIZE_GIB,
@@ -62,6 +63,13 @@ class ConfigRepository:
     KEY_AI_CONCURRENCY = "system:ai_concurrency"
     KEY_TMDB_API_KEY = "system:tmdb_api_key"
     KEY_TVDB_API_KEY = "system:tvdb_api_key"
+
+    # 加密保存的配置键及其在日志中的名称；缓存中始终为明文
+    SECRET_KEYS: ClassVar[dict[str, str]] = {
+        KEY_AI_API_KEY: "AI API Key",
+        KEY_TMDB_API_KEY: "TMDB API Key",
+        KEY_TVDB_API_KEY: "TVDB API Key",
+    }
 
     # Points / Check-in / Pricing Keys
     KEY_ENABLE_POINTS_CHECKIN = "points:enable_checkin"
@@ -185,6 +193,11 @@ class ConfigRepository:
         normalized = raw.replace("\r\n", "\n").replace(",", "\n")
         return [item.strip() for item in normalized.split("\n") if item.strip()]
 
+    @classmethod
+    def _decode(cls, key: str, stored: str) -> str:
+        """还原数据库中保存的配置值，密钥类配置需要解密。"""
+        return decrypt_secret(stored) if key in cls.SECRET_KEYS else stored
+
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
@@ -199,7 +212,7 @@ class ConfigRepository:
 
         cls.cache.clear()
         for config in configs:
-            cls.cache[config.key] = config.value
+            cls.cache[config.key] = cls._decode(config.key, config.value)
 
         # 定义默认值以确保它们存在于数据库（持久性）和缓存中
         # 字典格式：{key:value}
@@ -346,8 +359,8 @@ class ConfigRepository:
 
         value = await self.session.get(BotConfiguration, key)
         if value:
-            self.cache[key] = value.value
-            return value.value
+            self.cache[key] = self._decode(key, value.value)
+            return self.cache[key]
 
         return default
 
@@ -358,11 +371,12 @@ class ConfigRepository:
             value (str): 配置值
         """
         setting = await self.session.get(BotConfiguration, key)
+        stored = encrypt_secret(value) if key in self.SECRET_KEYS else value
 
         if setting:
-            setting.value = value
+            setting.value = stored
         else:
-            setting = BotConfiguration(key=key, value=value)
+            setting = BotConfiguration(key=key, value=stored)
             self.session.add(setting)
 
         await self.session.commit()
