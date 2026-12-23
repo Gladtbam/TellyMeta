@@ -21,12 +21,21 @@ on:
       - '.gitignore'
       - '**/*.md'
 
+# 同一分支依次发布，避免较早的构建在较新的之后覆盖 latest
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
   build:
+    needs: test
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -85,6 +94,22 @@ jobs:
             type=semver,pattern={{version}},suffix=${{ matrix.suffix }}
             type=semver,pattern={{major}}.{{minor}},suffix=${{ matrix.suffix }}
             type=raw,value=${{ matrix.raw_tag }},enable={{is_default_branch}}
+            # 每次发布的固定标签，供回退使用；格式需与 prune_images.py 中的 RELEASE_TAG 一致
+            type=raw,value={{date 'YYYYMMDD' tz='Asia/Shanghai'}}-{{sha}},suffix=${{ matrix.suffix }},enable={{is_default_branch}}
+
+      - name: Build image for checking (${{ matrix.variant }})
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: tellymeta:check
+          build-args: DB_EXTRA=${{ matrix.db_extra }}
+          cache-from: type=gha,scope=build-${{ matrix.variant }}
+
+      - name: Check that the image works
+        run: .github/scripts/check-image.sh tellymeta:check ${{ matrix.variant }}
 
       - name: Build and push Docker image (${{ matrix.variant }})
         id: build-and-push
@@ -102,20 +127,24 @@ jobs:
 
   cleanup:
     needs: build
-    if: always() && github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       actions: write
       packages: write
 
     steps:
-      - name: Delete untagged container package versions
-        uses: actions/delete-package-versions@v5
-        with:
-          package-name: 'tellymeta'
-          package-type: container
-          min-versions-to-keep: 12
-          delete-only-untagged-versions: 'true'
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Delete obsolete images
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGE_OWNER: ${{ github.repository_owner }}
+          OWNER_TYPE: ${{ github.event.repository.owner.type }}
+          PACKAGE_NAME: ${{ github.event.repository.name }}
+        run: python3 .github/scripts/prune_images.py
 
       - name: Cleanup old GitHub Actions caches
         env:

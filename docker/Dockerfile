@@ -57,4 +57,8 @@ VOLUME ["/var/lib/tellymeta", "/var/log/tellymeta"]
 
 EXPOSE 5080
 
+# 数据库、Telegram 连接或定时任务停止工作时标记为 unhealthy；首次启动需要执行数据库迁移，预留 2 分钟
+HEALTHCHECK --interval=30s --timeout=10s --start-period=2m --start-interval=5s --retries=3 \
+    CMD curl -fsS --noproxy '*' --max-time 8 "http://127.0.0.1:${port:-${PORT:-5080}}/healthz"
+
 CMD ["python", "main.py"]

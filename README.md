@@ -55,6 +55,7 @@
 > * `ghcr.io/gladtbam/tellymeta:latest`：内置 SQLite 与 PostgreSQL 全部数据库驱动。
 > * `ghcr.io/gladtbam/tellymeta:sqlite`：仅内置 SQLite 驱动，体积更精简。
 > * `ghcr.io/gladtbam/tellymeta:postgres`：仅内置 PostgreSQL 驱动。
+> * `ghcr.io/gladtbam/tellymeta:<日期>-<提交>`：某一次发布的固定版本，例如 `20261222-b752756`，精简版带 `-sqlite` 或 `-postgres` 后缀。每种镜像保留最近 10 次发布，全部标签见 [镜像列表](https://github.com/Gladtbam/TellyMeta/pkgs/container/tellymeta)。
 
 1.  **创建目录与配置**
     创建 `docker-compose.yaml` 文件：
@@ -93,6 +94,26 @@
     ```bash
     docker compose up -d
     ```
+    `docker compose ps` 显示 `healthy` 表示运行正常。数据库、Telegram 连接或定时任务停止工作时会变为 `unhealthy`，原因见日志。Docker 只标记状态，不会因此自动重启容器。
+
+#### 更新与回退
+
+新版本启动时可能会升级数据库，而旧版本无法使用升级后的数据库。因此每次更新前请先停止服务并备份整个数据目录：
+
+```bash
+docker compose down
+cp -a data data.bak
+docker compose pull
+docker compose up -d
+```
+
+如需退回旧版本：
+1. 执行 `docker compose down`，把当前的 `data` 目录移到别处，再将 `data.bak` 复制为 `data`。
+2. 将 `docker-compose.yaml` 中的 `latest` 改为之前版本的固定标签。
+3. 执行 `docker compose up -d`。更新之后产生的数据不会保留。
+
+> [!NOTE]
+> 使用 PostgreSQL 时，数据库不在 `data` 目录中，更新前请另外用 `pg_dump` 备份，回退时一并恢复。
 
 ---
 
@@ -158,7 +179,19 @@ cd ..
 > Docker 镜像已包含构建好的小程序，无需执行此步骤。
 
 <details>
-<summary>开发小程序</summary>
+<summary>开发与测试</summary>
+
+提交前可在本地运行与发布流程相同的检查。测试使用独立的临时数据，不会读取 `.env`，也不会连接 Telegram 或媒体服务器：
+
+```bash
+uv sync --all-extras
+uv run ruff check . && uv run ruff format --check . && uv run pyright
+uv run pytest
+```
+
+默认只测试 SQLite。设置 `TEST_POSTGRES_URL=postgresql+psycopg://用户:密码@主机:5432/postgres` 后会同时测试 PostgreSQL，测试会自动创建并删除临时数据库。
+
+小程序：
 
 * `npm run dev`：启动开发服务器，`/api` 请求会转发到本机 `5080` 端口。
 * `npm run gen:api`：修改后端接口后，重新生成 `web/src/api/schema.d.ts` 中的类型。

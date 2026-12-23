@@ -67,7 +67,8 @@ def setup_logging():
     logger.remove()
 
     def console_filter(record):
-        return "POST /webhook/" not in record["message"]
+        message = record["message"]
+        return "POST /webhook/" not in message and "GET /healthz " not in message
 
     logger.add(
         sys.stderr,

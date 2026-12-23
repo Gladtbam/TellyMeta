@@ -1,0 +1,462 @@
+"""测试公用的替身对象：模拟 Telegram、媒体服务器与调度器，不访问真实网络。
+
+镜像检查也会导入本模块，因此不能依赖 pytest 等开发依赖。
+"""
+
+import asyncio
+import hashlib
+import hmac
+import json
+import re
+import time
+import urllib.parse
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx2
+from fastapi import FastAPI
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import create_async_engine
+
+import core.task_utils as task_utils
+from clients.emby_client import EmbyClient
+from clients.jellyfin_client import JellyfinClient
+from core.config import get_settings
+from core.database import Base, async_session
+from core.time_utils import utc_now
+from models.orm import MediaUser, ServerInstance, TelegramUser
+from repositories.config_repo import ConfigRepository
+from services.account_service import AccountService
+from services.security_lock_service import SecurityLockService
+
+GIB = 1024**3
+MEDIA_KINDS = ("emby", "jellyfin")
+
+NORMAL_LIBRARY = "00000000000000000000000000000001"
+NSFW_LIBRARY = "00000000000000000000000000000003"
+_LIBRARIES = {"normal": NORMAL_LIBRARY, "nsfw": NSFW_LIBRARY}
+
+
+def _json(body: Any, status: int = 200) -> httpx2.Response:
+    return httpx2.Response(status, json=body)
+
+
+class FakeTelegram:
+    """记录全部调用的 Telegram 客户端。"""
+
+    def __init__(self, app: FastAPI | None = None) -> None:
+        self.app = app
+        self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+        self.client = MagicMock()
+        self.client.send_message = AsyncMock(return_value=SimpleNamespace(id=1))
+        self.connected = True
+
+    async def connect(self) -> None:
+        self.connected = True
+
+    async def disconnect(self) -> None:
+        self.connected = False
+
+    async def is_connected(self) -> bool:
+        return self.connected
+
+    async def run_until_disconnected(self) -> None:
+        await asyncio.Event().wait()
+
+    async def get_user_name(self, user_id: int, **_: Any) -> str:
+        return f"user{user_id}"
+
+    async def get_participant(self, _user_id: int) -> SimpleNamespace:
+        return SimpleNamespace(participant=1)
+
+    async def get_chat_creator_id(self) -> int:
+        return 42
+
+    def __getattr__(self, name: str) -> Callable[..., Awaitable[Any]]:
+        async def record(*args: Any, **kwargs: Any) -> Any:
+            self.calls.append((name, args, kwargs))
+            return (
+                SimpleNamespace(id=len(self.calls)) if name.startswith("send") else None
+            )
+
+        return record
+
+    def take_recipients(self) -> list[int]:
+        """返回自上次调用以来收到消息的会话 ID。"""
+        sent: list[Any] = [
+            kwargs.get("chat_id", args[0] if args else None)
+            for name, args, kwargs in self.calls
+            if name == "send_message"
+        ]
+        sent += [
+            call.args[0] if call.args else call.kwargs.get("entity")
+            for call in self.client.send_message.await_args_list
+        ]
+        self.calls.clear()
+        self.client.reset_mock()
+        return sorted(sent)
+
+
+class FakeScheduler:
+    """只记录任务的调度器。"""
+
+    def __init__(self) -> None:
+        self.jobs: dict[str, Any] = {}
+        self.running = True
+
+    def add_job(self, _func: Any, trigger: Any = None, **kwargs: Any) -> None:
+        self.jobs[kwargs["id"]] = kwargs.get("run_date") or trigger
+
+    def get_job(self, job_id: str, jobstore: str | None = None) -> Any:
+        return self.jobs.get(job_id)
+
+    def remove_job(self, job_id: str) -> None:
+        self.jobs.pop(job_id)
+
+    def get_jobs(self) -> list[SimpleNamespace]:
+        return [SimpleNamespace(id=job_id) for job_id in self.jobs]
+
+
+class FakeMediaServer:
+    """有状态的 Emby/Jellyfin：不允许停用管理员，停用或改密会吊销登录凭据。"""
+
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
+        self.users: dict[str, dict[str, Any]] = {}
+        self.writes: list[tuple[str, str]] = []
+        self.down = False
+        self.fail_policy = False
+        self.failing_users: set[str] = set()
+        self.delay = 0.0
+        self.in_flight = 0
+        self.peak_requests = 0
+
+    @staticmethod
+    def _key(media_id: str) -> str:
+        return media_id.replace("-", "")
+
+    def add_user(
+        self, name: str, *, admin: bool = False, disabled: bool = False
+    ) -> str:
+        media_id = str(uuid.uuid4()) if self.kind == "jellyfin" else uuid.uuid4().hex
+        self.users[self._key(media_id)] = {
+            "Id": media_id,
+            "Name": name,
+            "HasPassword": True,
+            "HasConfiguredPassword": True,
+            "password": "original",
+            "token": "session-token",
+            "Policy": {
+                "IsAdministrator": admin,
+                "IsDisabled": disabled,
+                "IsHidden": False,
+                "EnableAllFolders": True,
+                "EnabledFolders": [],
+                "AuthenticationProviderId": "auth",
+                "PasswordResetProviderId": "reset",
+                "SyncPlayAccess": "None",
+            },
+        }
+        return media_id
+
+    def user(self, media_id: str) -> dict[str, Any]:
+        return self.users[self._key(media_id)]
+
+    def has_user(self, media_id: str) -> bool:
+        return self._key(media_id) in self.users
+
+    def is_disabled(self, media_id: str) -> bool:
+        return self.user(media_id)["Policy"]["IsDisabled"]
+
+    def can_login(self, media_id: str) -> bool:
+        """使用原密码是否仍能登录。"""
+        user = self.user(media_id)
+        return not user["Policy"]["IsDisabled"] and user["password"] == "original"
+
+    async def handle(self, request: httpx2.Request) -> httpx2.Response:
+        self.in_flight += 1
+        self.peak_requests = max(self.peak_requests, self.in_flight)
+        try:
+            await asyncio.sleep(self.delay)
+            return self._route(request)
+        finally:
+            self.in_flight -= 1
+
+    def _dto(self, user: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in user.items() if k not in ("password", "token")}
+
+    def _route(self, request: httpx2.Request) -> httpx2.Response:
+        if self.down:
+            raise httpx2.ConnectError("server is down", request=request)
+        method, path = request.method, request.url.path
+        if method != "GET":
+            self.writes.append((method, path))
+        if (response := self._route_collection(request)) is not None:
+            return response
+
+        match = re.match(r"/Users/([^/]+)", path)
+        media_id = match[1] if match else ""
+        if path == "/Users/Password":
+            media_id = request.url.params["userId"]
+        key = self._key(media_id)
+        if key not in self.users:
+            return httpx2.Response(404)
+        if key in self.failing_users:
+            return httpx2.Response(500)
+        return self._route_user(key, request)
+
+    def _route_collection(self, request: httpx2.Request) -> httpx2.Response | None:
+        method, path = request.method, request.url.path
+        is_jellyfin = self.kind == "jellyfin"
+        if method == "POST" and path == "/Users/New":
+            created = self.add_user(json.loads(request.content)["Name"])
+            return _json(self._dto(self.user(created)))
+        users = [self._dto(user) for user in self.users.values()]
+        if method == "GET" and path == "/Users" and is_jellyfin:
+            return _json(users)
+        if method == "GET" and path == "/Users/Query" and not is_jellyfin:
+            return _json({"Items": users, "TotalRecordCount": len(users)})
+        if "VirtualFolders" in path:
+            folders = [
+                {
+                    "Name": name,
+                    "ItemId": guid,
+                    "Id": guid,
+                    "Guid": guid,
+                    "Locations": [],
+                }
+                for name, guid in _LIBRARIES.items()
+            ]
+            return _json(folders if is_jellyfin else {"Items": folders})
+        if "SelectableMediaFolders" in path:
+            return _json(
+                [
+                    {"Name": name, "Id": guid, "Guid": guid, "SubFolders": []}
+                    for name, guid in _LIBRARIES.items()
+                ]
+            )
+        return None
+
+    def _route_user(self, key: str, request: httpx2.Request) -> httpx2.Response:
+        user, method, path = self.users[key], request.method, request.url.path
+        if method == "GET":
+            return _json(self._dto(user))
+        if method == "DELETE":
+            del self.users[key]
+            return httpx2.Response(204)
+        body = json.loads(request.content or b"null")
+        if path.endswith("Password"):
+            user.update(password=body["NewPw"], token=None)
+            return httpx2.Response(204)
+        if not path.endswith("Policy"):
+            return httpx2.Response(404)
+        if self.fail_policy:
+            return httpx2.Response(500)
+        if body.get("IsDisabled") and user["Policy"]["IsAdministrator"]:
+            return httpx2.Response(403, text="Administrators cannot be disabled.")
+        if body.get("IsDisabled"):
+            user["token"] = None
+        user["Policy"] = {**user["Policy"], **body}
+        return httpx2.Response(204)
+
+
+@dataclass(slots=True)
+class SentNotification:
+    """一次被记录的通知。"""
+
+    payload: Any
+    user_id: int | None
+
+    @property
+    def name(self) -> str:
+        return type(self.payload).__name__
+
+
+@dataclass
+class AppEnv:
+    """单个用例使用的应用环境。"""
+
+    app: FastAPI
+    telegram: FakeTelegram
+    scheduler: FakeScheduler
+    notifications: list[SentNotification] = field(default_factory=list)
+
+    async def add_user(self, *user_ids: int, score: int = 0, **fields: Any) -> None:
+        async with async_session() as session:
+            session.add_all(
+                TelegramUser(id=user_id, score=score, **fields) for user_id in user_ids
+            )
+            await session.commit()
+
+    async def add_server(self, **fields: Any) -> int:
+        name = fields.setdefault("name", "server")
+        fields = {
+            "server_type": "emby",
+            "url": "http://media.test",
+            "api_key": "key",
+            "webhook_token": f"{name}-token",
+            **fields,
+        }
+        async with async_session() as session:
+            server = ServerInstance(**fields)
+            session.add(server)
+            await session.commit()
+            return server.id
+
+    async def add_media_server(
+        self, kind: str, **fields: Any
+    ) -> tuple[int, FakeMediaServer]:
+        """创建服务器并接入模拟的 Emby/Jellyfin。"""
+        clients = self.app.state.media_clients
+        fields.setdefault("name", f"{kind}{len(clients)}")
+        server_id = await self.add_server(server_type=kind, **fields)
+        fake = FakeMediaServer(kind)
+        client_type = EmbyClient if kind == "emby" else JellyfinClient
+        client = client_type(
+            httpx2.AsyncClient(
+                base_url="http://media.test",
+                transport=httpx2.MockTransport(fake.handle),
+            ),
+            "key",
+        )
+        clients[server_id] = client
+        return server_id, fake
+
+    async def add_account(
+        self, user_id: int, server_id: int, media_id: str, **fields: Any
+    ) -> None:
+        now = utc_now()
+        fields = {
+            "expires_at": now + timedelta(days=1),
+            "anchor_day": 5,
+            "cycle_started_at": now - timedelta(days=9),
+            "next_reset_at": now + timedelta(days=9),
+            **fields,
+        }
+        async with async_session() as session:
+            if await session.get(TelegramUser, user_id) is None:
+                session.add(TelegramUser(id=user_id, score=10**6))
+                await session.flush()
+            session.add(
+                MediaUser(
+                    id=user_id,
+                    server_id=server_id,
+                    media_id=media_id,
+                    media_name=f"u{user_id}",
+                    **fields,
+                )
+            )
+            await session.commit()
+
+    async def find_account(self, user_id: int, server_id: int) -> MediaUser | None:
+        async with async_session() as session:
+            return await session.get(MediaUser, (user_id, server_id))
+
+    async def get_account(self, user_id: int, server_id: int) -> MediaUser:
+        account = await self.find_account(user_id, server_id)
+        assert account is not None
+        return account
+
+    async def update_account(self, user_id: int, server_id: int, **fields: Any) -> None:
+        async with async_session() as session:
+            account = await session.get(MediaUser, (user_id, server_id))
+            for name, value in fields.items():
+                setattr(account, name, value)
+            await session.commit()
+
+    async def account_call(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        """在独立会话中调用 ``AccountService`` 的方法。"""
+        async with async_session() as session:
+            return await getattr(AccountService(self.app, session), method)(
+                *args, **kwargs
+            )
+
+    async def lock_all(self) -> Any:
+        """执行一键停用并等待后台处理完成。"""
+        async with async_session() as session:
+            result = await SecurityLockService(self.app, session).lock_all(
+                operator_name="tester"
+            )
+        await self.settle()
+        return result
+
+    async def settle(self) -> None:
+        """等待全部后台任务结束。"""
+        while task_utils._background_tasks:
+            await asyncio.gather(*task_utils._background_tasks)
+
+    def notified(self, name: str) -> list[SentNotification]:
+        return [item for item in self.notifications if item.name == name]
+
+
+@asynccontextmanager
+async def open_app_env(directory: Path) -> AsyncIterator[AppEnv]:
+    """创建使用独立 SQLite 文件的应用环境，退出时释放数据库。"""
+    engine = create_async_engine(f"sqlite+aiosqlite:///{directory / 'test.db'}")
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def set_pragma(connection: Any, _record: Any) -> None:
+        for pragma in ("journal_mode=WAL", "synchronous=NORMAL", "foreign_keys=ON"):
+            connection.execute(f"PRAGMA {pragma}")
+
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    async_session.configure(bind=engine)
+
+    app = FastAPI()
+    env = AppEnv(app=app, telegram=FakeTelegram(app), scheduler=FakeScheduler())
+    app.state.telethon_client = env.telegram
+    app.state.scheduler = env.scheduler
+    app.state.admin_ids = {1}
+    app.state.db_engine = engine
+    for name in ("media_clients", "sonarr_clients", "radarr_clients", "qb_clients"):
+        setattr(app.state, name, {})
+    for name in ("ai_client", "tmdb_client", "tvdb_client", "task_queue"):
+        setattr(app.state, name, None)
+    ConfigRepository.cache.update(
+        {
+            "system:enable_points": "true",
+            "traffic:enable": "true",
+            "watch_time:enable": "true",
+            ConfigRepository.KEY_ENABLE_POINTS_TRAFFIC_PACK: "true",
+            ConfigRepository.KEY_ENABLE_POINTS_RENEW: "true",
+        }
+    )
+    try:
+        yield env
+    finally:
+        runtime = getattr(app.state, "notification_runtime", None)
+        if runtime is not None:
+            await runtime.stop(drain_timeout=1)
+        await engine.dispose()
+
+
+def sign_init_data(
+    user_id: Any,
+    *,
+    bot_token: str | None = None,
+    age: int = 0,
+    tamper: dict[str, str] | None = None,
+) -> str:
+    """生成小程序登录凭据；``tamper`` 在签名之后修改字段，用于伪造。"""
+    fields = {
+        "auth_date": str(int(time.time()) - age),
+        "user": json.dumps({"id": user_id, "first_name": "Test"}),
+    }
+    token = bot_token or get_settings().telegram_bot_token
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    message = "\n".join(f"{key}={value}" for key, value in sorted(fields.items()))
+    fields["hash"] = hmac.new(secret, message.encode(), hashlib.sha256).hexdigest()
+    return urllib.parse.urlencode(fields | (tamper or {}))
+
+
+def login(user_id: int) -> dict[str, str]:
+    """返回以指定用户身份访问接口所需的请求头。"""
+    return {"X-Telegram-Init-Data": sign_init_data(user_id)}
