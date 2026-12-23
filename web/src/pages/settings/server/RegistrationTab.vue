@@ -42,7 +42,7 @@ const canAnnounce = computed(() => ['open', 'count', 'time'].includes(form.value
       <TextField
         v-model="form.registration_external_url"
         label="验证地址前缀"
-        note="用户填写的内容会拼接在后面。多个地址用 | 分隔。"
+        note="用户填写的验证码会拼接在后面，每个验证码只能注册一次。多个地址用 | 分隔。"
         placeholder="https://example.com/verify?code="
         required
       />

@@ -84,6 +84,7 @@ function signup() {
             autocomplete="off"
             autocapitalize="off"
           />
+          <p class="field__note">只填写验证码本身，每个验证码只能使用一次。</p>
         </div>
       </AppSection>
     </template>

@@ -30,7 +30,6 @@ from core.webapp_auth import (
     require_owned_media_account,
     validate_admin_access,
 )
-from models.orm import RegistrationMode
 from models.schemas import (
     AdminActionResponse,
     AdminTrafficAdjustDto,
@@ -969,27 +968,6 @@ async def signup_account(
     if not server:
         return {"success": False, "message": "服务器不存在"}
 
-    async def _do_signup() -> Any:
-        if server.registration_mode == RegistrationMode.EXTERNAL:
-            if not verification_input:
-                return SimpleNamespace(
-                    success=False,
-                    message="该服务器需要验证字符串，请输入后重试。",
-                )
-
-            verify_result = await account_service.verify_external_user(
-                server_id, verification_input
-            )
-            if not verify_result.success:
-                return verify_result
-
-            return await account_service.register(
-                user_id, username, server_id, skip_checks=True, emit_receipt=False
-            )
-        return await account_service.register(
-            user_id, username, server_id, emit_receipt=False
-        )
-
     return await _execute_idempotent_sensitive_action(
         request=request,
         user_id=user_id,
@@ -997,7 +975,13 @@ async def signup_account(
         target_key=str(server_id),
         idempotency_key=x_idempotency_key,
         client=client,
-        operation=_do_signup,
+        operation=lambda: account_service.register(
+            user_id,
+            username,
+            server_id,
+            emit_receipt=False,
+            verification_input=verification_input,
+        ),
         dm_success_notice="注册成功！详细信息已发送到您的 Telegram 私聊。",
         dm_failed_prefix="注册成功",
         session=session,

@@ -2,11 +2,12 @@ import secrets
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import core.database as _db_module
-from models.orm import ServerInstance
+from models.orm import ServerInstance, UsedVerification
 
 _ORIG_DB_ASYNC_SESSION = _db_module.async_session
 
@@ -190,6 +191,36 @@ class ServerRepository:
                 registration_count_limit=ServerInstance.registration_count_limit + 1
             )
             .execution_options(synchronize_session="fetch")
+        )
+        await self.session.commit()
+
+    async def claim_verification(
+        self, server_id: int, verification_hash: str, user_id: int
+    ) -> bool:
+        """占用一次外部验证，并发提交同一验证码时至多一人成功；已被使用时返回 ``False``。"""
+        self.session.add(
+            UsedVerification(
+                server_id=server_id,
+                verification_hash=verification_hash,
+                user_id=user_id,
+            )
+        )
+        try:
+            await self.session.commit()
+        except IntegrityError:
+            await self.session.rollback()
+            return False
+        return True
+
+    async def release_verification(
+        self, server_id: int, verification_hash: str
+    ) -> None:
+        """释放因注册失败而占用的外部验证。"""
+        await self.session.execute(
+            delete(UsedVerification).where(
+                UsedVerification.server_id == server_id,
+                UsedVerification.verification_hash == verification_hash,
+            )
         )
         await self.session.commit()
 

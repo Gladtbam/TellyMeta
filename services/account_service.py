@@ -1,16 +1,18 @@
 import asyncio
 import contextlib
+import hashlib
 import ipaddress
 import math
 import re
 import socket
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from dataclasses import replace as dataclass_replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any, Literal
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, unquote_plus, urlparse
 
 from fastapi import FastAPI
 from httpx2 import AsyncClient, HTTPError, HTTPStatusError, RequestError
@@ -312,6 +314,9 @@ class AccountService:
         用户可粘贴完整链接或仅填写前缀之后的部分。完整链接须与某个前缀同源，且其路径与查询串
         以完整前缀开头；前缀之后必须带有实际内容且不得包含 ``..``，否则请求会落到前缀自身或
         站点首页，在未配置解析器时仅凭 2xx 响应就会误判为验证通过。
+
+        前缀之后只接受验证码本身：外部网站通常会忽略附加参数、片段与空白，放行它们会让同一个
+        验证码改写后被当作新验证码重复使用。
         """
         candidates: list[tuple[str, str]] = []
         if parsed_input := _URL_PATTERN.fullmatch(user_input):
@@ -329,17 +334,30 @@ class AccountService:
             candidates.append((prefixes[0], user_input))
 
         for prefix, suffix in candidates:
-            if re.search(r"[@\\\s]", suffix) or re.match(r"/*([?#&.]|$)", suffix):
+            decoded = unquote_plus(suffix) if "?" in prefix else unquote(suffix)
+            if not decoded.isprintable() or re.search(r"[@\\\s?#&;\ufffd]", decoded):
                 continue
-            if ".." in re.split(r"[/?#]", unquote(suffix)):
+            if re.match(r"/*(\.|$)", decoded) or ".." in decoded.split("/"):
                 continue
             return f"{prefix}{suffix}"
         return None
 
-    async def verify_external_user(self, server_id: int, user_input: str) -> Result:
-        """执行外部验证"""
-        server = await self.server_repo.get_by_id(server_id)
-        if not server or not server.registration_external_url:
+    @staticmethod
+    def _hash_verification_url(url: str) -> str:
+        """计算验证地址的去重指纹，忽略协议、大小写、转义方式与多余斜杠等不影响含义的写法差异。"""
+        path, _, query = url.partition("://")[2].partition("?")
+        segments = [part for part in unquote(path).split("/") if part not in ("", ".")]
+        canonical = f"{'/'.join(segments)}?{unquote_plus(query)}"
+        normalized = unicodedata.normalize("NFKC", canonical).casefold()
+        return hashlib.sha256(normalized.encode()).hexdigest()
+
+    async def _verify_external_user(
+        self, server: ServerInstance, user_input: str
+    ) -> Result:
+        """向外部网站验证用户输入；通过时 ``extra_data`` 为该验证码的去重指纹。"""
+        if not user_input.strip():
+            return Result(False, "该服务器需要验证字符串，请输入后重试。")
+        if not server.registration_external_url:
             return Result(False, "服务器配置错误：缺少外部验证链接。")
 
         prefixes = [
@@ -351,13 +369,17 @@ class AccountService:
             return Result(False, "服务器未配置有效的验证前缀。")
         target_url = self._build_verification_url(prefixes, user_input.strip())
         if target_url is None:
-            return Result(False, "提供的链接或验证字符串不在允许的验证范围内。")
+            return Result(
+                False,
+                "验证码或链接无效。请只填写验证码本身，不要附带空格或 ?、& 等额外参数。",
+            )
 
         # 域名解析为阻塞调用，放入线程执行
         if not await asyncio.to_thread(self._is_safe_url, target_url):
             logger.warning("外部验证被阻止，目标地址不安全: {}", target_url)
             return Result(False, "验证请求被拒绝：目标地址不允许。")
 
+        verification_hash = self._hash_verification_url(target_url)
         try:
             headers = {"User-Agent": "TellyMeta/1.0"}
             async with AsyncClient(
@@ -376,7 +398,9 @@ class AccountService:
                             server.registration_external_parser, context
                         )
                         if is_valid:
-                            return Result(True, "验证通过")
+                            return Result(
+                                True, "验证通过", extra_data=verification_hash
+                            )
                         return Result(False, "验证失败 (解析未通过)。")
                     except (
                         NameError,
@@ -392,7 +416,7 @@ class AccountService:
                         return Result(False, f"验证解析出错: {e}")
                 else:
                     if response.is_success:
-                        return Result(True, "验证通过")
+                        return Result(True, "验证通过", extra_data=verification_hash)
                     return Result(False, f"验证失败 (Status: {response.status_code})。")
         except RequestError as e:
             logger.error("外部验证错误：{}", e)
@@ -406,6 +430,7 @@ class AccountService:
         skip_checks: bool = False,
         *,
         emit_receipt: bool = True,
+        verification_input: str = "",
     ) -> Result:
         """在指定服务器上注册新媒体账号，按服务器注册模式扣费或落库并调度生命周期任务。
 
@@ -413,8 +438,9 @@ class AccountService:
             user_id (int): 用户的 Telegram ID。
             username (str | Literal[False] | None): 用户的 Telegram 用户名（为空或 ``False`` 时拒绝注册）。
             server_id (int): 目标媒体服务器 ID。
-            skip_checks (bool): 是否跳过注册模式及余额前置校验（外部验证或激活码注册时为 ``True``）。
+            skip_checks (bool): 是否跳过注册模式及余额前置校验（激活码注册时为 ``True``）。
             emit_receipt (bool): 是否通过统一通知管线发射脱敏自助注册回执（同步敏感弹窗通道调用时可置 ``False``）。
+            verification_input (str): 外部验证模式下用户填写的验证码或链接。
 
         Returns:
             注册结果 ``Result``（成功时包含外部账号初始密码提示）。
@@ -441,6 +467,7 @@ class AccountService:
         mode = server.registration_mode
         reserved_score = 0
         reserved_count = False
+        reserved_verification: str | None = None
 
         if skip_checks or mode == RegistrationMode.OPEN:
             pass
@@ -473,6 +500,15 @@ class AccountService:
                     False, f"您的积分不足，注册该服务器需要 **{register_score}** 积分。"
                 )
             reserved_score = register_score
+        elif mode == RegistrationMode.EXTERNAL:
+            verified = await self._verify_external_user(server, verification_input)
+            if not verified.success:
+                return verified
+            reserved_verification = str(verified.extra_data)
+            if not await self.server_repo.claim_verification(
+                server_id, reserved_verification, user_id
+            ):
+                return Result(False, "该验证码已被使用，无法再次注册。")
         else:
             return Result(False, "该服务器当前未开放注册。")
 
@@ -481,7 +517,11 @@ class AccountService:
             media_user_dto, pw = await media_service.create(username)
             if not media_user_dto or not media_user_dto.Id:
                 await self._rollback_registration_cost(
-                    user_id, server_id, reserved_score, reserved_count
+                    user_id,
+                    server_id,
+                    reserved_score,
+                    reserved_count,
+                    reserved_verification,
                 )
                 return Result(False, "注册失败，无法创建账户，请联系管理员。")
 
@@ -529,7 +569,11 @@ class AccountService:
                 )
 
             await self._rollback_registration_cost(
-                user_id, server_id, reserved_score, reserved_count
+                user_id,
+                server_id,
+                reserved_score,
+                reserved_count,
+                reserved_verification,
             )
 
             if not cleanup_ok:
@@ -632,19 +676,25 @@ class AccountService:
         server_id: int,
         reserved_score: int,
         reserved_count: bool,
+        reserved_verification: str | None,
     ) -> None:
-        """全额恢复注册失败时本次占用的积分或名额。
+        """全额恢复注册失败时本次占用的积分、名额或外部验证。
 
         Args:
             user_id (int): 用户的 Telegram ID
             server_id (int): 服务器 ID
             reserved_score (int): 本次扣减的积分数
             reserved_count (bool): 本次是否扣减了名额
+            reserved_verification (str | None): 本次占用的外部验证指纹
         """
         if reserved_score > 0:
             await self.telegram_repo.update_score(user_id, reserved_score)
         if reserved_count:
             await self.server_repo.return_registration_slot(server_id)
+        if reserved_verification is not None:
+            await self.server_repo.release_verification(
+                server_id, reserved_verification
+            )
 
     async def _cleanup_orphan_media_user(
         self,

@@ -347,6 +347,21 @@ class ActiveCode(Base):
     server: Mapped[ServerInstance] = relationship()
 
 
+class UsedVerification(Base):
+    """已用于注册的外部验证，同一验证码在每台服务器只能使用一次"""
+
+    __tablename__ = "used_verifications"
+
+    server_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("server_instances.id", ondelete="CASCADE"), primary_key=True
+    )
+    verification_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    used_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utc_now, nullable=False
+    )
+
+
 class PendingVerification(Base):
     """待验证用户模型"""
 
