@@ -11,6 +11,8 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 T = TypeVar("T", bound=BaseModel)
 T_parser = TypeVar("T_parser")
 
+USER_AGENT = "TellyMeta/1.0"
+
 RequestErrorHook = Callable[[str, int | None, str], Awaitable[None]]
 RequestRecoveredHook = Callable[[str], Awaitable[None]]
 
@@ -202,7 +204,7 @@ class BaseClient:
 
         # 设置识别程序的 User-Agent
         kwargs["headers"] = {
-            "User-Agent": "TellyMeta/1.0",
+            "User-Agent": USER_AGENT,
             **(kwargs.get("headers") or {}),
         }
 

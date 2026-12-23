@@ -175,18 +175,6 @@ async def chat_id_handler(app: FastAPI, event: events.NewMessage.Event) -> None:
         await safe_reply(event, f"当前群组ID: `{event.chat_id}`")
 
 
-async def _get_bot_self_id(tg_client: TelethonClientWarper) -> int | None:
-    """获取并缓存 Bot 自身的 Telegram 用户 ID，避免每次入/退群重复发起 RPC。"""
-    cached = getattr(tg_client, "_cached_me_id", None)
-    if cached is not None:
-        return cached
-    me = await tg_client.client.get_me()
-    me_id = getattr(me, "id", None)
-    if me_id is not None:
-        tg_client._cached_me_id = me_id
-    return me_id
-
-
 def _extract_action_user_ids(event: events.ChatAction.Event) -> list[int]:
     """从群成员变动事件中提取去重后的目标用户 ID 列表（兼容批量拉人）。"""
     users = getattr(event, "users", None) or []
@@ -210,7 +198,7 @@ async def user_join_handler(
     if not target_ids:
         return
 
-    me_id = await _get_bot_self_id(app.state.telethon_client)
+    me_id = await app.state.telethon_client.get_own_id()
     admin_ids = app.state.admin_ids
     effective_ids = [uid for uid in target_ids if uid != me_id and uid not in admin_ids]
     if not effective_ids:
@@ -342,8 +330,10 @@ async def group_message_handler(
     副作用：更新内存连续发言与防刷屏状态；触发刷屏阈值时回复警告并记录警告次数；
     当小游戏开启或存在进行中游戏局时，更新分话题内存掉落计数、路由同话题作答并在需要时回复 10 秒自毁提示。
     """
-    if not event.sender_id or not event.message or not event.message.text:
-        return  # 忽略无发送者或无文本的消息
+    if not event.message or not event.message.text:
+        return  # 忽略无文本的消息
+    if (event.sender_id or 0) <= 0:
+        return  # 以频道或匿名管理员身份发言，不是具体成员，不计分也不参与游戏
 
     if getattr(event, "out", False) or getattr(
         getattr(event, "sender", None), "bot", False

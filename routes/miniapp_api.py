@@ -79,6 +79,7 @@ from services.notification_service import (
 from services.request_service import RequestService
 from services.score_service import resolve_telegram_display_name
 from services.user_service import UserService
+from services.verification_service import VerificationService
 
 router = APIRouter(prefix="/api/miniapp", tags=["miniapp"])
 
@@ -890,7 +891,7 @@ async def admin_ban_user(
 ) -> AdminActionResponse:
     """管理员在群组中封禁目标用户"""
     try:
-        await client.ban_user(target_user_id)
+        await VerificationService.mute_member(session, client, target_user_id)
         user_service = UserService(request.app, session)
         operator_name = await _resolve_api_operator_name(user_service, admin_id)
         await user_service.notify_admin_ban_or_kick(

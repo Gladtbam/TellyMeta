@@ -125,8 +125,11 @@ class FakeScheduler:
         self.jobs: dict[str, Any] = {}
         self.running = True
 
-    def add_job(self, _func: Any, trigger: Any = None, **kwargs: Any) -> None:
+    def add_job(
+        self, _func: Any, trigger: Any = None, **kwargs: Any
+    ) -> SimpleNamespace:
         self.jobs[kwargs["id"]] = kwargs.get("run_date") or trigger
+        return SimpleNamespace(id=kwargs["id"])
 
     def get_job(self, job_id: str, jobstore: str | None = None) -> Any:
         return self.jobs.get(job_id)
@@ -148,6 +151,7 @@ class FakeMediaServer:
         self.down = False
         self.fail_policy = False
         self.failing_users: set[str] = set()
+        self.lost_replies: set[str] = set()  # 这些路径会被执行，但客户端收不到响应
         self.sessions: list[dict[str, Any]] = []
         self.probes = 0
         self.delay = 0.0
@@ -220,7 +224,10 @@ class FakeMediaServer:
         self.peak_requests = max(self.peak_requests, self.in_flight)
         try:
             await asyncio.sleep(self.delay)
-            return self._route(request)
+            response = self._route(request)
+            if request.url.path in self.lost_replies:
+                raise httpx2.ReadTimeout("no reply", request=request)
+            return response
         finally:
             self.in_flight -= 1
 
@@ -286,7 +293,11 @@ class FakeMediaServer:
         if path == "/Devices":
             return self._route_devices(request)
         if method == "POST" and path == "/Users/New":
-            created = self.add_user(json.loads(request.content)["Name"])
+            name = json.loads(request.content)["Name"]
+            names = {str(user["Name"]).casefold() for user in self.users.values()}
+            if name.casefold() in names:
+                return httpx2.Response(400, text="A user with the name already exists.")
+            created = self.add_user(name)
             return _json(self._dto(self.user(created)))
         users = [self._dto(user) for user in self.users.values()]
         if method == "GET" and path == "/Users" and is_jellyfin:

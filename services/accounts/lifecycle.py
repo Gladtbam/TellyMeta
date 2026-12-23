@@ -12,6 +12,7 @@ from core.scheduler_jobs import (
     remove_account_lifecycle_jobs,
     schedule_account_lifecycle_jobs,
 )
+from models.orm import MediaUser
 from services.accounts.base import PendingNotification
 from services.accounts.renewal import (
     EXPIRY_RESCUE_JITTER_GRACE,
@@ -29,6 +30,9 @@ from services.notification_renderer import (
     PreExpiryReminderPayload,
 )
 from services.watch_time_service import evaluate_watch_time_renewal
+
+# 删除时间已过去这么久仍未执行，说明当时程序未运行或服务器停用、离线
+MISSED_DELETION_TOLERANCE = timedelta(hours=1)
 
 
 class AccountLifecycle(AccountRenewal):
@@ -396,6 +400,9 @@ class AccountLifecycle(AccountRenewal):
         严格检查 ``is_banned == True`` 且 ``delete_at <= now``，绝不误删仅处于
         超流停用（``is_traffic_suspended == True``）但未过期封禁的账号（遵循 ADR-0002）。
 
+        因停机、服务器停用或离线而错过删除时间时，成员在此期间无法续期，因此重新给出完整的
+        宽限期并再次提醒，而不是立即删除。
+
         Args:
             user_id: Telegram 用户 ID。
             server_id: 目标媒体服务器 ID。
@@ -436,6 +443,17 @@ class AccountLifecycle(AccountRenewal):
                 )
                 return "retryable_error"
 
+            if now - fresh_user.delete_at > MISSED_DELETION_TOLERANCE:
+                # 服务器恢复后才重新计算，否则停用期间反复顺延，恢复时剩余的时间长短不定
+                if not await client.is_online():
+                    return "retryable_error"
+                await self._restart_deletion_grace(fresh_user)
+                if fresh_user.delete_at > now:
+                    schedule_account_lifecycle_jobs(
+                        self._get_scheduler(), fresh_user, now=now
+                    )
+                    return "skipped"
+
             if await delete_external_account(client, fresh_user) is None:
                 return "retryable_error"
 
@@ -463,6 +481,18 @@ class AccountLifecycle(AccountRenewal):
                 source_key=f"account_deleted:{user_id}:{server_id}",
             )
         return "deleted"
+
+    async def _restart_deletion_grace(self, account: MediaUser) -> None:
+        """重新计算已错过删除时间的账号的宽限期；宽限期设为 0 天时仍会立即删除。"""
+        missed_at = account.delete_at
+        account = await self.media_repo.mark_banned(account)
+        logger.warning(
+            "账号 {} (Server: {}) 错过了原定删除时间 {}，宽限期重新计算至 {}",
+            account.id,
+            account.server_id,
+            missed_at,
+            account.delete_at,
+        )
 
     async def calibrate_account_lifecycles(
         self, *, server_id: int | None = None

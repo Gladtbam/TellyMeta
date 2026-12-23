@@ -1,6 +1,7 @@
 """媒体库访问权限与默认权限模板。"""
 
 import contextlib
+import json
 from collections.abc import Sequence
 from typing import Any
 
@@ -16,6 +17,7 @@ from core.user_policy import (
 )
 from models.orm import MEDIA_SERVER_TYPES, MediaUser, ServerInstance, ServerType
 from models.protocols import User
+from repositories.config_repo import ConfigRepository
 from services.accounts.base import ADMIN_BOUND_REJECTION, AccountBase, split_ids
 from services.media_service import MediaService, compute_external_disabled_state
 from services.notification_renderer import UserPolicySyncSummaryPayload
@@ -40,8 +42,8 @@ class AccountPermissions(AccountBase):
             enable_nsfw: True 表示允许观看 NSFW (解锁)；False 表示禁止观看 (锁定)
             current_policy: 账号当前的策略；策略是整体覆盖写入，基于它修改才能保留其他权限与必填字段。
             all_libs: 可选，预先获取的媒体库列表，避免批量撤权时重复请求。
-            account: 可选，账号锁内的最新本地账号；策略是整体覆盖写入，传入后以本地封禁/停用状态
-                为准，避免用较早读取的外部策略撤销并发完成的封禁。
+            account: 可选，账号锁内的最新本地账号；策略是整体覆盖写入，传入后本地封禁/停用的账号
+                保持禁用，避免用较早读取的外部策略撤销并发完成的封禁。
         """
         # 1. 准备基础策略字典（支持传入已合并的字典或外部 UserPolicy 模型）
         if isinstance(current_policy, dict):
@@ -52,7 +54,10 @@ class AccountPermissions(AccountBase):
             policy_dict = {}
 
         if account is not None:
-            policy_dict["IsDisabled"] = compute_external_disabled_state(
+            # 管理员直接在媒体服务器后台停用的账号，不能因为切换权限而恢复
+            policy_dict["IsDisabled"] = bool(
+                policy_dict.get("IsDisabled")
+            ) or compute_external_disabled_state(
                 is_banned=bool(account.is_banned),
                 is_traffic_suspended=bool(account.is_traffic_suspended),
                 is_security_locked=account.is_security_locked,
@@ -162,21 +167,36 @@ class AccountPermissions(AccountBase):
                 ),
             )
 
-    def _get_pending_nsfw_revokes(self) -> dict[int, set[str]]:
-        """获取挂载在 app.state 上的待重试 NSFW 撤权映射 (server_id -> set[media_id])。"""
+    def get_pending_nsfw_revokes(self) -> dict[int, set[str]]:
+        """返回待重试的 NSFW 撤权映射 (server_id -> set[media_id])；首次调用时读取上次保存的内容。"""
         pending = getattr(self.app.state, "_pending_nsfw_revokes", None)
         if pending is None:
-            pending = {}
+            saved = ConfigRepository.cache.get(
+                ConfigRepository.KEY_PENDING_NSFW_REVOKES, "{}"
+            )
+            pending = {
+                int(server_id): set(media_ids)
+                for server_id, media_ids in json.loads(saved).items()
+            }
             self.app.state._pending_nsfw_revokes = pending
         return pending
+
+    async def _save_pending_nsfw_revokes(self) -> None:
+        """保存待重试的撤权，重启后可以继续。"""
+        pending = {
+            str(server_id): sorted(media_ids)
+            for server_id, media_ids in self.get_pending_nsfw_revokes().items()
+            if media_ids
+        }
+        value = json.dumps(pending)
+        key = ConfigRepository.KEY_PENDING_NSFW_REVOKES
+        if value != ConfigRepository.cache.get(key, "{}"):
+            await self.config_repo.set_settings(key, value)
 
     async def revoke_server_nsfw(
         self, server_id: int, target_media_ids: Sequence[str] | None = None
     ) -> tuple[int, int]:
-        """撤销指定服务器上已有媒体账户的 NSFW 授权。
-
-        外部服务器暂不可用或单账户撤权失败时，将失败的 media_id 记录到待重试队列，
-        供定时任务后续重试，不将未撤权账户误报为已撤权。
+        """撤销指定服务器上已有媒体账户的 NSFW 授权，未完成的部分保存下来供定时任务重试。
 
         Args:
             server_id (int): 服务器 ID
@@ -185,7 +205,16 @@ class AccountPermissions(AccountBase):
         Returns:
             tuple[int, int]: (本次确认已撤权数量, 本次撤权失败/待重试数量)
         """
-        pending = self._get_pending_nsfw_revokes()
+        try:
+            return await self._revoke_server_nsfw(server_id, target_media_ids)
+        finally:
+            await self._save_pending_nsfw_revokes()
+
+    async def _revoke_server_nsfw(
+        self, server_id: int, target_media_ids: Sequence[str] | None = None
+    ) -> tuple[int, int]:
+        """执行撤权；服务器暂不可用或单账户失败时留在待重试队列，不误报为已撤权。"""
+        pending = self.get_pending_nsfw_revokes()
         server = await self.server_repo.get_by_id(server_id)
         if not server or server.nsfw_enabled:
             pending.pop(server_id, None)
@@ -201,9 +230,12 @@ class AccountPermissions(AccountBase):
             pending.pop(server_id, None)
             return 0, 0
 
+        # 先保存再执行，执行到一半时重启也能继续
+        pending.setdefault(server_id, set()).update(media_ids)
+        await self._save_pending_nsfw_revokes()
+
         client = self.media_clients.get(server_id)
         if not client:
-            pending.setdefault(server_id, set()).update(media_ids)
             logger.warning(
                 "服务器 {} 客户端未连接，{} 个账户的 NSFW 撤权已加入待重试队列",
                 server_id,
@@ -214,7 +246,6 @@ class AccountPermissions(AccountBase):
         try:
             all_libs = await client.get_libraries() or []
         except (HTTPError, ValueError) as e:
-            pending.setdefault(server_id, set()).update(media_ids)
             logger.warning(
                 "获取服务器 {} 媒体库失败，{} 个账户的 NSFW 撤权已加入待重试队列: {}",
                 server_id,

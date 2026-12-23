@@ -11,6 +11,7 @@ from urllib.parse import unquote, unquote_plus, urlparse
 from httpx2 import AsyncClient, RequestError
 from loguru import logger
 
+from clients.base_client import USER_AGENT
 from core.safe_expr import evaluate_safe_expression
 from models.orm import ServerInstance
 from services.accounts.base import AccountBase
@@ -92,17 +93,36 @@ class ExternalVerification(AccountBase):
                 continue
             if re.match(r"/*(\.|$)", decoded) or ".." in decoded.split("/"):
                 continue
+            if "?" not in prefix and "/" in decoded.strip("/"):
+                # 用户主页的子页面（如 /u/名称/summary）与主页对应同一个人
+                continue
             return f"{prefix}{suffix}"
         return None
 
     @staticmethod
     def _hash_verification_url(url: str) -> str:
-        """计算验证地址的去重指纹，忽略协议、大小写、转义方式与多余斜杠等不影响含义的写法差异。"""
+        """计算验证地址的去重指纹，忽略不影响含义的写法差异。
+
+        包括协议、大小写、转义方式、多余斜杠，以及末尾验证码的格式后缀与前导零。后两项只处理
+        验证码本身，不改动管理员配置的前缀（如 ``verify.php?code=``），否则已保存的指纹会失效。
+        """
+        canonical = ExternalVerification._canonical_verification_url(url)
+        canonical = re.sub(r"\.(json|xml|rss|atom|html?|php)(?=\??$)", "", canonical)
+        canonical = re.sub(r"(?<=[/?=])0+(?=\d+\??$)", "", canonical)
+        return hashlib.sha256(canonical.encode()).hexdigest()
+
+    @staticmethod
+    def _legacy_verification_hash(url: str) -> str:
+        """旧版本保存的指纹，不区分带格式后缀或前导零的写法。"""
+        canonical = ExternalVerification._canonical_verification_url(url)
+        return hashlib.sha256(canonical.encode()).hexdigest()
+
+    @staticmethod
+    def _canonical_verification_url(url: str) -> str:
         path, _, query = url.partition("://")[2].partition("?")
         segments = [part for part in unquote(path).split("/") if part not in ("", ".")]
         canonical = f"{'/'.join(segments)}?{unquote_plus(query)}"
-        normalized = unicodedata.normalize("NFKC", canonical).casefold()
-        return hashlib.sha256(normalized.encode()).hexdigest()
+        return unicodedata.normalize("NFKC", canonical).casefold()
 
     async def _verify_external_user(
         self, server: ServerInstance, user_input: str
@@ -133,8 +153,12 @@ class ExternalVerification(AccountBase):
             return Result(False, "验证请求被拒绝：目标地址不允许。")
 
         verification_hash = self._hash_verification_url(target_url)
+        if await self.server_repo.is_verification_used(
+            server.id, self._legacy_verification_hash(target_url)
+        ):
+            return Result(False, "该验证码已被使用，无法再次注册。")
         try:
-            headers = {"User-Agent": "TellyMeta/1.0"}
+            headers = {"User-Agent": USER_AGENT}
             async with AsyncClient(
                 timeout=10.0, follow_redirects=False, headers=headers
             ) as client:
@@ -165,12 +189,12 @@ class ExternalVerification(AccountBase):
                         ZeroDivisionError,
                         re.error,
                     ) as e:
-                        logger.error(t"外部验证解析代码执行错误: {e}")
-                        return Result(False, f"验证解析出错: {e}")
+                        logger.error("外部验证解析代码执行错误: {}", e)
+                        return Result(False, "验证规则执行出错，请联系管理员。")
                 else:
                     if response.is_success:
                         return Result(True, "验证通过", extra_data=verification_hash)
                     return Result(False, f"验证失败 (Status: {response.status_code})。")
         except RequestError as e:
             logger.error("外部验证错误：{}", e)
-            return Result(False, f"验证请求发生网络错误: {e!s}")
+            return Result(False, "无法连接验证网站，请稍后重试。")

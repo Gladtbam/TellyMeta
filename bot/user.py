@@ -47,6 +47,9 @@ async def checkin_handler(
     client: TelethonClientWarper = app.state.telethon_client
 
     user_id = event.sender_id
+    if (user_id or 0) <= 0:
+        await safe_reply(event, "请使用个人身份签到，不能以频道或匿名管理员身份签到。")
+        return
     username = await client.get_user_name(user_id)
 
     user_service = UserService(app, session)
@@ -70,3 +73,7 @@ async def checkin_handler(
         )
         if not ok:
             logger.warning("向用户 {} 发送签到私聊消息失败: {}", user_id, err)
+            await safe_reply(
+                event,
+                "⚠️ 奖励激活码私信发送失败。请先私聊我并点击“开始”，再联系管理员补发。",
+            )

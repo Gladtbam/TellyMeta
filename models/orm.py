@@ -400,6 +400,20 @@ class PendingVerification(Base):
     message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
+class GroupMute(Base):
+    """管理员通过 Bot 禁言的成员；成员离群后保留，重新入群时据此维持禁言。"""
+
+    __tablename__ = "group_mutes"
+
+    # 离群会删除 telegram_users 记录，因此不设外键
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utc_now, nullable=False
+    )
+
+
 class BotConfiguration(Base):
     """Bot 配置模型"""
 

@@ -50,6 +50,7 @@ class ConfigRepository:
     KEY_ENABLE_POINTS = "system:enable_points"
     KEY_ENABLE_VERIFICATION = "system:enable_verification"
     KEY_ENABLE_CLEANUP_INACTIVE_USERS = "system:enable_cleanup_inactive_users"
+    KEY_PENDING_NSFW_REVOKES = "system:pending_nsfw_revokes"
     KEY_ENABLE_MKV_PROCESS = "system:enable_mkv_process"
     KEY_MKV_EXCLUDE_KEYWORDS = "system:mkv_exclude_keywords"
     KEY_ENABLE_LLM_TRANSLATE = "system:enable_llm_translate"

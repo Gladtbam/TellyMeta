@@ -197,6 +197,16 @@ class ServerRepository:
         )
         await self.session.commit()
 
+    async def is_verification_used(
+        self, server_id: int, verification_hash: str
+    ) -> bool:
+        """返回指定指纹的外部验证是否已被占用。"""
+        stmt = select(UsedVerification.server_id).where(
+            UsedVerification.server_id == server_id,
+            UsedVerification.verification_hash == verification_hash,
+        )
+        return (await self.session.execute(stmt)).first() is not None
+
     async def claim_verification(
         self, server_id: int, verification_hash: str, user_id: int
     ) -> bool:

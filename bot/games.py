@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 
 from fastapi import FastAPI
+from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import errors, events
 
@@ -84,7 +85,17 @@ async def chest_claim_callback_handler(
     """处理「拼手气开宝箱」内联按钮抢夺回调。"""
     round_id = int(event.pattern_match.group(1).decode("utf-8"))  # type: ignore[union-attr]
     user_id = int(event.sender_id or 0)
-    client = getattr(getattr(app, "state", None), "telethon_client", None)
+    client: TelethonClientWarper = app.state.telethon_client
+    try:
+        # 公开群组中未加入的人也能看到并点击按钮
+        is_member = bool(await client.get_participant(user_id))
+    except (errors.RPCError, ConnectionError, TimeoutError, ValueError) as exc:
+        logger.warning("无法核验用户 {} 的群成员身份: {}", user_id, exc)
+        await event.answer("暂时无法核验您的群成员身份，请稍后再试。", alert=True)
+        return
+    if not is_member:
+        await event.answer("加入群组后才能参与。", alert=True)
+        return
     username = await resolve_telegram_display_name(client, user_id)
 
     ok, toast = await GameService(app, session).handle_chest_claim(

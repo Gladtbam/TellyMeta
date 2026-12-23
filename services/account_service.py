@@ -138,8 +138,8 @@ class AccountService(AccountRegistration, AccountLifecycle):
             return Result(False, "无效的码类型")
 
         server = await self.server_repo.get_by_id(server_id)
-        if not server:
-            return Result(False, "服务器不存在。")
+        if not server or not server.is_enabled:
+            return Result(False, "该服务器不存在或已停用。")
 
         user = await self.telegram_repo.get_or_create(user_id)
         if user.is_admin:

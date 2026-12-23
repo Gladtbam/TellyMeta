@@ -1,6 +1,7 @@
 """账号注册与外部验证码。"""
 
 import asyncio
+import hashlib
 import json
 from urllib.parse import unquote
 
@@ -10,7 +11,7 @@ from sqlalchemy import select
 
 from core.database import async_session
 from models.orm import ServerInstance, UsedVerification
-from services.accounts import external_verification
+from services.accounts import external_verification, registration
 from tests.support import MEDIA_KINDS, NORMAL_LIBRARY, NSFW_LIBRARY, AppEnv
 
 QUERY_PREFIX = "https://example.com/verify?code="
@@ -133,6 +134,9 @@ async def test_code_variants_cannot_be_reused(
     encoded = unquote("%E5%BC%A0%E4%B8%89")
     assert not (await register(env, 52, server_id, encoded)).success
     assert "404" in (await register(env, 53, server_id, "nope")).message
+    # 用户主页的其他格式与子页面仍是同一个人
+    for variant in ("abc.json", "abc/summary", "abc.rss"):
+        assert not (await register(env, 55, server_id, variant)).success
     assert "需要验证" in (await register(env, 54, server_id, "")).message
     assert len(await used_codes()) == 3
 
@@ -171,6 +175,176 @@ async def test_code_is_returned_when_registration_fails(env: AppEnv, site: Verif
     requests = site.requests
     assert "已经在" in (await register(env, 2, server_id, "DEF")).message
     assert site.requests == requests, "已有账号时不应消耗新的验证码"
+
+
+@pytest.mark.parametrize(
+    ("prefix", "saved"),
+    [
+        (QUERY_PREFIX, "example.com/verify?code=abc"),
+        (PATH_PREFIX, "example.com/invite/abc?"),
+        ("https://example.com/verify.php?code=", "example.com/verify.php?code=abc"),
+        ("https://example.com/v/007?code=", "example.com/v/007?code=abc"),
+    ],
+)
+async def test_codes_used_before_upgrade_stay_used(
+    env: AppEnv, site: VerifySite, prefix: str, saved: str
+):
+    """已保存的指纹由旧版本计算，升级后不能失效。"""
+    server_id, _ = await env.add_media_server(
+        "emby", registration_mode="external", registration_external_url=prefix
+    )
+    await env.add_user(1, 2)
+    async with async_session() as session:
+        fingerprint = hashlib.sha256(saved.encode()).hexdigest()
+        session.add(
+            UsedVerification(
+                server_id=server_id, verification_hash=fingerprint, user_id=1
+            )
+        )
+        await session.commit()
+    result = await register(env, 2, server_id, "ABC")
+    assert not result.success and "已被使用" in result.message
+    assert (await register(env, 2, server_id, "DEF")).success
+
+
+async def test_codes_used_before_upgrade_with_suffix(env: AppEnv, site: VerifySite):
+    """旧版本把 ABC.json 与 ABC 当作两个验证码，分别保存。"""
+    server_id, _ = await env.add_media_server(
+        "emby", registration_mode="external", registration_external_url=PATH_PREFIX
+    )
+    await env.add_user(1, 2)
+    async with async_session() as session:
+        fingerprint = hashlib.sha256(b"example.com/invite/abc.json?").hexdigest()
+        session.add(
+            UsedVerification(
+                server_id=server_id, verification_hash=fingerprint, user_id=1
+            )
+        )
+        await session.commit()
+    result = await register(env, 2, server_id, "ABC.json")
+    assert not result.success and "已被使用" in result.message
+
+
+async def test_numeric_codes_ignore_leading_zeros():
+    hash_of = external_verification.ExternalVerification._hash_verification_url
+    for prefix in (QUERY_PREFIX, PATH_PREFIX):
+        assert hash_of(f"{prefix}0123") == hash_of(f"{prefix}123")
+        assert hash_of(f"{prefix}0") != hash_of(f"{prefix}00a")
+        assert hash_of(f"{prefix}john.doe") != hash_of(f"{prefix}john")
+
+
+@pytest.mark.parametrize("kind", MEDIA_KINDS)
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_unconfirmed_account_is_not_left_behind(
+    env: AppEnv, monkeypatch: pytest.MonkeyPatch, kind: str, cleanup_fails: bool
+):
+    """创建请求超时但服务器实际已建好账号时，必须删除或停用，不能留下可用的账号。"""
+    monkeypatch.setattr(registration, "_CREATED_LOOKUP_INTERVAL_SECONDS", 0)
+    server_id, media = await env.add_media_server(kind, registration_mode="open")
+    await env.add_user(9)
+    media.lost_replies = {"/Users/New"}
+    if cleanup_fails:
+
+        async def refuse(*_args: object) -> None:
+            raise httpx2.ReadTimeout("no reply")
+
+        monkeypatch.setattr(
+            env.app.state.media_clients[server_id], "delete_user", refuse
+        )
+
+    result = await env.account_call("register", 9, "nine", server_id)
+
+    assert not result.success
+    assert await env.find_account(9, server_id) is None
+    if cleanup_fails:
+        (user,) = media.users.values()
+        assert user["Policy"]["IsDisabled"]
+        assert "联系管理员核对" in result.message
+        return
+    assert not media.users
+    media.lost_replies = set()
+    assert (await env.account_call("register", 9, "nine", server_id)).success
+
+
+@pytest.mark.parametrize("kind", MEDIA_KINDS)
+async def test_simultaneous_registrations_keep_the_account(env: AppEnv, kind: str):
+    """同时点击注册与兑换注册码时，后一次失败不能删除前一次建好的账号。"""
+    server_id, media = await env.add_media_server(kind, registration_mode="open")
+    media.delay = 0.01
+    await env.add_user(9)
+    results = await asyncio.gather(
+        env.account_call("register", 9, "nine", server_id),
+        env.account_call("register", 9, "nine", server_id, True),
+    )
+    assert sorted(result.success for result in results) == [False, True]
+    assert any("已经在" in result.message for result in results)
+    account = await env.find_account(9, server_id)
+    assert account is not None and media.has_user(account.media_id)
+
+
+async def test_account_without_password_is_not_left_behind(
+    env: AppEnv, monkeypatch: pytest.MonkeyPatch
+):
+    """账号已建好但设置密码被拒绝，且当场清理失败时，之后仍要删除。"""
+    server_id, media = await env.add_media_server("emby", registration_mode="open")
+    await env.add_user(9)
+    client = env.app.state.media_clients[server_id]
+    original, failures = client.delete_user, [httpx2.ReadTimeout("no reply")]
+
+    async def refuse_password(media_id: str) -> str:
+        request = httpx2.Request("POST", f"http://media.test/Users/{media_id}/Password")
+        response = httpx2.Response(403, request=request)
+        raise httpx2.HTTPStatusError("denied", request=request, response=response)
+
+    async def delete(media_id: str) -> object:
+        if failures:
+            raise failures.pop()
+        return await original(media_id)
+
+    monkeypatch.setattr(client, "post_password", refuse_password)
+    monkeypatch.setattr(client, "delete_user", delete)
+    assert not (await env.account_call("register", 9, "nine", server_id)).success
+    assert not failures and not media.users
+
+
+async def test_account_created_by_someone_else_is_left_alone(
+    env: AppEnv, monkeypatch: pytest.MonkeyPatch
+):
+    """检查用户名之后、创建之前，媒体服务器管理员手动建了同名账号。"""
+    server_id, media = await env.add_media_server("emby", registration_mode="open")
+    await env.add_user(9)
+    client = env.app.state.media_clients[server_id]
+    original = client.create
+
+    async def create(name: str) -> object:
+        media.add_user("Nine")
+        return await original(name)
+
+    monkeypatch.setattr(client, "create", create)
+    assert not (await env.account_call("register", 9, "nine", server_id)).success
+    (user,) = media.users.values()
+    assert not user["Policy"]["IsDisabled"]
+
+
+async def test_existing_media_account_is_left_alone(env: AppEnv):
+    """用户名与服务器上已有的账号相同时拒绝注册，退还积分，且不能动那个账号。"""
+    server_id, media = await env.add_media_server("emby", registration_mode="count")
+    async with async_session() as session:
+        server = await session.get(ServerInstance, server_id)
+        assert server is not None
+        server.registration_count_limit = 1
+        await session.commit()
+    media_id = media.add_user("Nine")
+    media.lost_replies = {"/Users/New"}
+    await env.add_user(9)
+
+    result = await env.account_call("register", 9, "nine", server_id)
+
+    assert "已有名为 nine 的账号" in result.message
+    assert media.can_login(media_id)
+    async with async_session() as session:
+        server = await session.get(ServerInstance, server_id)
+        assert server is not None and server.registration_count_limit == 1
 
 
 async def test_codes_are_scoped_to_server_and_site(env: AppEnv, site: VerifySite):

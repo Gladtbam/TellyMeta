@@ -125,10 +125,16 @@ async def safe_delete(message) -> None:
         logger.warning(t"删除消息失败 (RPCError): {e}")
 
 
-def generate_captcha():
-    """生成一个简单的数学验证码图片，返回答案和图片数据"""
+def generate_captcha(expected: int | None = None):
+    """生成一个简单的数学验证码图片，返回答案和图片数据
+
+    Args:
+        expected: 指定答案，用于为已有的验证重新出题；缺省时随机出题。
+    """
     num1, num2 = randint(1, 50), randint(1, 50)
     operators = choice([("+", operator.add), ("-", operator.sub), ("*", operator.mul)])
+    if expected is not None:
+        num1, operators = expected + num2, ("-", operator.sub)
 
     if operators[0] == "-" and num1 < num2:
         num1, num2 = num2, num1  # 确保结果为非负数

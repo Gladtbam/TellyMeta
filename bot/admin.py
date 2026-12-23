@@ -344,7 +344,7 @@ async def ban_handler(
             getattr(event, "sender_id", None), fallback="管理员"
         )
         user_name = await client.get_user_name(target_user_id)
-        await client.ban_user(target_user_id)
+        await VerificationService.mute_member(session, client, target_user_id)
         await user_service.notify_admin_ban_or_kick(
             action_type="ban",
             target_user_id=target_user_id,

@@ -1,4 +1,4 @@
-"""新增求片跟随、积分明细与片源报错表。
+"""新增求片跟随、积分明细、片源报错与群内禁言表。
 
 Revision ID: a1c2e3f4b5d6
 Revises: f9a0b1c2d3e4
@@ -31,7 +31,7 @@ def _user_id_column(*, primary_key: bool = False) -> sa.Column[int]:
 
 
 def upgrade() -> None:
-    """新增三张表，并为求片补充年份与简介；存量求片的年份与简介为空。"""
+    """新增四张表，并为求片补充年份与简介；存量求片的年份与简介为空。"""
     op.add_column("media_requests", sa.Column("media_year", sa.Integer()))
     op.add_column("media_requests", sa.Column("overview", sa.Text()))
 
@@ -91,9 +91,22 @@ def upgrade() -> None:
     op.create_index("ix_media_issues_user_id", "media_issues", ["user_id"])
     op.create_index("ix_media_issues_status", "media_issues", ["status"])
 
+    op.create_table(
+        "group_mutes",
+        sa.Column(
+            "user_id",
+            sa.BigInteger(),
+            primary_key=True,
+            autoincrement=False,
+            nullable=False,
+        ),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    )
+
 
 def downgrade() -> None:
-    """删除三张表及其全部数据；积分余额不受影响。"""
+    """删除四张表及其全部数据；积分余额不受影响。"""
+    op.drop_table("group_mutes")
     op.drop_table("media_issues")
     op.drop_table("score_records")
     op.drop_table("media_request_followers")

@@ -269,11 +269,11 @@ class MediaRepository:
     ) -> MediaUser:
         """将 Media 用户标记为已封禁，并设置待删除时间。
 
-        默认从到期时间起满 7 天后允许自动删除。
+        宽限期从封禁时起算，停机期间到期的账号恢复后仍有完整的宽限期可以续期。
 
         Args:
             media_user (MediaUser): 需要标记封禁的 Media 用户对象
-            delete_at (datetime | None): 自定义待删除时间，默认为 expires_at + 7 天
+            delete_at (datetime | None): 自定义待删除时间，默认为当前时间 + 宽限天数
 
         Returns:
             MediaUser: 更新后的 Media 用户对象
@@ -286,7 +286,9 @@ class MediaRepository:
             grace_days = (await ConfigRepository(self.session).get_policy_config())[
                 "account_delete_grace_days"
             ]
-            media_user.delete_at = media_user.expires_at + timedelta(days=grace_days)
+            media_user.delete_at = max(media_user.expires_at, utc_now()) + timedelta(
+                days=grace_days
+            )
         await self.session.commit()
         await self.session.refresh(media_user)
         return media_user
@@ -319,7 +321,7 @@ class MediaRepository:
             "account_delete_grace_days"
         ]
         for user in users:
-            user.delete_at = user.expires_at + timedelta(days=grace_days)
+            user.delete_at = current_now + timedelta(days=grace_days)
         await self.session.commit()
         return len(users)
 

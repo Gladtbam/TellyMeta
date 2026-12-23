@@ -46,6 +46,7 @@ import httpx2  # noqa: E402
 from sqlalchemy import create_engine, make_url, text  # noqa: E402
 
 import main  # noqa: E402
+from core import media_utils  # noqa: E402
 from core.database import async_engine, async_session  # noqa: E402
 from repositories.config_repo import ConfigRepository  # noqa: E402
 from services import notification_service  # noqa: E402
@@ -61,6 +62,7 @@ def _reset_shared_state() -> Iterator[None]:
     app_state = main.app.state
     yield
     ConfigRepository.cache.clear()
+    media_utils._ACCOUNT_LOCKS.clear()  # 锁绑定在上一个用例的事件循环上
     ConfigRepository.cache.update(cache)
     main.app.state = app_state
     async_session.configure(bind=async_engine)

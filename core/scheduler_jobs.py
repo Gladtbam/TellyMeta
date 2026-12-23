@@ -855,15 +855,10 @@ async def retry_pending_nsfw_revokes() -> None:
     from main import app  # 避免循环导入
     from services.account_service import AccountService
 
-    pending: dict[int, set[str]] | None = getattr(
-        app.state, "_pending_nsfw_revokes", None
-    )
-    if not pending:
-        return
-
     async with async_session() as session:
         try:
             account_service = AccountService(app, session)
+            pending = account_service.get_pending_nsfw_revokes()
             server_repo = ServerRepository(session)
             failed_alerts: list[tuple[int, str, int, int]] = []
             for server_id, media_ids in list(pending.items()):

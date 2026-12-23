@@ -114,6 +114,8 @@ class TelethonClientWarper:
             str(DATA_DIR / "telegram"),
             settings.telegram_api_id,
             settings.telegram_api_hash,
+            # 否则 Telegram 持续故障时只抛出 ValueError，无法与参数错误区分并安排重试
+            raise_last_call_error=True,
             **kwargs,
         )
         self.chat_id = settings.telegram_chat_id
@@ -311,6 +313,23 @@ class TelethonClientWarper:
         ):
             return None
         return result
+
+    async def get_mute_source(self, user_id: int) -> Literal["bot", "admin"] | None:
+        """返回成员当前的禁言来自 Bot 还是其他管理员；未被禁言时返回 ``None``。"""
+        result = await self.get_participant(user_id)
+        member = getattr(result, "participant", None)
+        if (
+            not isinstance(member, ChannelParticipantBanned)
+            or not member.banned_rights.send_messages
+        ):
+            return None
+        return "bot" if member.kicked_by == await self.get_own_id() else "admin"
+
+    async def get_own_id(self) -> int | None:
+        """返回 Bot 自身的用户 ID。"""
+        if self._cached_me_id is None:
+            self._cached_me_id = getattr(await self.client.get_me(), "id", None)
+        return self._cached_me_id
 
     async def send_message(
         self,
