@@ -1,5 +1,7 @@
+import asyncio
 import contextlib
 import inspect
+import time
 from collections.abc import Callable
 from datetime import datetime
 from functools import partial
@@ -38,6 +40,18 @@ settings = get_settings()
 
 DATA_DIR = get_data_dir()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+# Telethon 自行重连失败后，由 ``keep_connected`` 按此间隔继续重试，每次失败后加倍
+_RECONNECT_MIN_DELAY_SECONDS = 2.0
+_RECONNECT_MAX_DELAY_SECONDS = 60.0
+# Telegram 拒绝登录（如 Bot Token 失效）时重试无助于恢复，拉长间隔以免触发登录限流
+_LOGIN_REJECTED_DELAY_SECONDS = 300.0
+# 连接保持超过该时长才视为恢复稳定并重置间隔，避免刚连上就断开时频繁重连
+_STABLE_CONNECTION_SECONDS = 60.0
+# 单次重连的时限：代理可连接但上游不通时，登录请求会一直收不到响应
+_RECONNECT_TIMEOUT_SECONDS = 120.0
+# 断线期间其它调用等待恢复的最长时间
+_ONLINE_WAIT_SECONDS = 30.0
 
 
 def _normalize_edit_buttons(buttons: MarkupLike | None) -> MarkupLike | None:
@@ -98,6 +112,8 @@ class TelethonClientWarper:
         self.chat_id = settings.telegram_chat_id
         # 缓存当前 Bot 自身的用户 ID，避免频繁调用 get_me()
         self._cached_me_id: int | None = None
+        # 已连接且登录成功；断线后由 keep_connected 清除
+        self._online = asyncio.Event()
         self._register_handlers()
 
     @staticmethod
@@ -122,41 +138,99 @@ class TelethonClientWarper:
             )
 
     async def connect(self) -> None:
-        """连接到Telegram"""
-        if not self.client.is_connected():
-            try:
-                if settings.telegram_bot_token:
-                    await self.client.start(bot_token=settings.telegram_bot_token)  # type: ignore
-                else:
-                    await self.client.start()  # type: ignore
-                # await self.client(functions.updates.GetStateRequest())
-            except errors.SessionPasswordNeededError:
-                logger.error(
-                    "Two-step verification is enabled. Please provide the password."
-                )
-                raise
+        """连接并登录 Telegram；仅供启动流程与 ``keep_connected`` 调用。"""
+        try:
+            await self.client.start(bot_token=settings.telegram_bot_token)  # type: ignore
+        except errors.SessionPasswordNeededError:
+            logger.error(
+                "Two-step verification is enabled. Please provide the password."
+            )
+            raise
+        self._online.set()
 
     async def disconnect(self) -> None:
-        """断开与Telegram的连接"""
-        if self.client.is_connected():
-            await self.client.disconnect()  # type: ignore
+        """断开与 Telegram 的连接；须先停止 ``keep_connected``，否则会被重新连接。"""
+        self._online.clear()
+        await self.client.disconnect()  # type: ignore
 
     async def is_connected(self) -> bool:
-        """检查是否已连接到Telegram
-        Returns:
-            bool: 如果已连接则返回True，否则返回False
-        """
-        return self.client.is_connected()
+        """检查是否已连接并登录 Telegram。"""
+        return self._online.is_set() and self.client.is_connected()
 
-    async def run_until_disconnected(self) -> None:
-        """运行客户端直到断开连接"""
-        if not self.client.is_connected():
-            await self.connect()
+    async def _wait_until_online(self) -> None:
+        """断线时等待后台重连。
+
+        Raises:
+            ConnectionError: 等待超时仍未恢复。
+        """
+        if self._online.is_set():
+            return
         try:
-            await self.client.run_until_disconnected()  # type: ignore
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            logger.error("运行 Telethon 客户端时出错：{}", e)
-            raise
+            async with asyncio.timeout(_ONLINE_WAIT_SECONDS):
+                await self._online.wait()
+        except TimeoutError:
+            raise ConnectionError("Telegram 连接已断开，正在自动重连") from None
+
+    async def _reconnect(self) -> None:
+        """清理上次残留的连接后重新登录，并补收断线期间的消息。"""
+        # 登录中途失败时底层连接仍在，不先断开会被误认为已登录
+        await self.client.disconnect()  # type: ignore
+        await self.connect()
+        await self.client.catch_up()
+
+    async def keep_connected(self) -> None:
+        """保持在线直到任务被取消。
+
+        Telethon 只能自行恢复短暂断线，连续失败后会彻底断开，此后由本协程持续重连。
+        """
+        delay = _RECONNECT_MIN_DELAY_SECONDS
+        while True:
+            online_since: float | None = None
+            rejected = False
+            try:
+                if not self._online.is_set():
+                    async with asyncio.timeout(_RECONNECT_TIMEOUT_SECONDS):
+                        await self._reconnect()
+                    logger.info("Telegram 已恢复连接")
+                online_since = time.monotonic()
+                await self.client.run_until_disconnected()  # type: ignore
+                reason = "连接已关闭"
+            except asyncio.CancelledError:
+                # 连接关闭时 Telethon 会取消未完成的请求，须与停机时的任务取消区分
+                task = asyncio.current_task()
+                if task is None or task.cancelling():
+                    raise
+                reason = "连接已关闭"
+            except errors.FloodWaitError as exc:
+                delay = max(delay, float(exc.seconds or 0))
+                reason = str(exc)
+            except (errors.UnauthorizedError, errors.BadRequestError) as exc:
+                # 在线时会话失效可立即重新登录；重新登录仍被拒绝才需要人工处理
+                rejected = online_since is None
+                reason = str(exc)
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                reason = str(exc) or type(exc).__name__
+            finally:
+                self._online.clear()
+
+            if (
+                online_since is not None
+                and time.monotonic() - online_since >= _STABLE_CONNECTION_SECONDS
+            ):
+                delay = _RECONNECT_MIN_DELAY_SECONDS
+            if rejected:
+                delay = max(delay, _LOGIN_REJECTED_DELAY_SECONDS)
+                logger.error(
+                    "Telegram 拒绝登录，请检查 Bot Token，将于 {:.0f} 秒后重试: {}",
+                    delay,
+                    reason,
+                )
+            else:
+                logger.warning(
+                    "Telegram 连接已断开，将于 {:.0f} 秒后重连: {}", delay, reason
+                )
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, _RECONNECT_MAX_DELAY_SECONDS)
 
     async def get_user_name(
         self, user_id: int | str, need_username: bool = False
@@ -168,8 +242,7 @@ class TelethonClientWarper:
         Returns:
             str | bool: 返回用户名或名称，如果不存在则返回False
         """
-        if not self.client.is_connected():
-            await self.connect()
+        await self._wait_until_online()
         try:
             entity = await self.client.get_entity(user_id)
             if isinstance(entity, User):
@@ -191,8 +264,7 @@ class TelethonClientWarper:
 
     async def get_chat_creator_id(self) -> int | None:
         """获取频道/群组的创建者"""
-        if not self.client.is_connected():
-            await self.connect()
+        await self._wait_until_online()
         try:
             async for participant in self.client.iter_participants(self.chat_id):
                 if isinstance(participant.participant, ChannelParticipantCreator):
@@ -206,8 +278,7 @@ class TelethonClientWarper:
     async def get_chat_admin_ids(self) -> list[User]:
         """获取频道/群组的管理员列表"""
         admin_ids = []
-        if not self.client.is_connected():
-            await self.connect()
+        await self._wait_until_online()
         try:
             async for participant in self.client.iter_participants(
                 self.chat_id, filter=ChannelParticipantsAdmins()
@@ -229,8 +300,7 @@ class TelethonClientWarper:
         Returns:
             成员信息；用户不在群内（含被限制后已离开）时返回 ``None``
         """
-        if not self.client.is_connected():
-            await self.connect()
+        await self._wait_until_online()
         try:
             result = await self.client(
                 functions.channels.GetParticipantRequest(
@@ -263,8 +333,7 @@ class TelethonClientWarper:
             message (str): 要发送的消息内容
             chat_id (str): 目标聊天ID
         """
-        if not self.client.is_connected():
-            await self.connect()
+        await self._wait_until_online()
         try:
             return await self.client.send_message(
                 chat_id,
@@ -316,8 +385,7 @@ class TelethonClientWarper:
             parse_mode: 文本解析模式，默认启用 ``"markdown"`` 以支持用户提及链接。
             file: 可选的新媒体文件（用于猜片等场景原地替换图片）。
         """
-        if not self.client.is_connected():
-            await self.connect()
+        await self._wait_until_online()
         if clear_buttons:
             # MTProto EditMessageRequest 传 ReplyInlineMarkup(rows=[]) 会触发 REPLY_MARKUP_INVALID；
             # 传 None 使底层不携带 reply_markup 字段，从而移除原有内联键盘。
@@ -365,8 +433,7 @@ class TelethonClientWarper:
             or message_id <= 0
         ):
             raise ValueError(f"无效的置顶消息 ID: {message_id!r}")
-        if not self.client.is_connected():
-            await self.connect()
+        await self._wait_until_online()
         await self.client.pin_message(chat_id, message_id, notify=notify)
 
     async def unpin_message(
@@ -386,16 +453,14 @@ class TelethonClientWarper:
             or message_id <= 0
         ):
             raise ValueError(f"无效的取消置顶消息 ID: {message_id!r}")
-        if not self.client.is_connected():
-            await self.connect()
+        await self._wait_until_online()
         await self.client.unpin_message(chat_id, message_id)
 
     async def _edit_banned_rights(
         self, user_id: int, rights: ChatBannedRights, action: str
     ) -> None:
         """更新用户在主群中的受限权限。"""
-        if not self.client.is_connected():
-            await self.connect()
+        await self._wait_until_online()
         try:
             await self.client(
                 functions.channels.EditBannedRequest(
@@ -459,8 +524,7 @@ class TelethonClientWarper:
         Args:
             user_id (int): 要移出的用户ID
         """
-        if not self.client.is_connected():
-            await self.connect()
+        await self._wait_until_online()
         try:
             await self.client.kick_participant(self.chat_id, user_id)
         except (PeerIdInvalidError, UserNotParticipantError) as e:

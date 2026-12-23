@@ -176,9 +176,9 @@ async def _shutdown(app: FastAPI) -> None:
     if runtime is not None:
         await _shutdown_step("通知队列", runtime.stop(drain_timeout=10.0))
 
-    if await state.telethon_client.is_connected():
-        await _shutdown_step("Telethon 连接", state.telethon_client.disconnect())
+    # 先停止自动重连，否则断开后会被重新连接
     await _shutdown_step("Telethon 工作协程", _cancel_task(state.telethon_worker))
+    await _shutdown_step("Telethon 连接", state.telethon_client.disconnect())
 
     if state.db_engine:
         await _shutdown_step("数据库引擎", state.db_engine.dispose())
@@ -201,7 +201,7 @@ async def lifespan(app: FastAPI):
     app.state.telethon_client = TelethonClientWarper(app)
     await app.state.telethon_client.connect()
     app.state.telethon_worker = asyncio.create_task(
-        app.state.telethon_client.run_until_disconnected()
+        app.state.telethon_client.keep_connected()
     )
 
     await _load_persisted_config(app)

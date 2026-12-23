@@ -97,12 +97,11 @@ def setup_logging():
 
     class InterceptHandler(logging.Handler):
         def emit(self, record):
-            # 获取 Loguru 的日志级别
-            level = (
-                logger.level(record.levelname).name
-                if record.levelname
-                else record.levelno
-            )
+            # Loguru 不认识第三方库自定义的级别（如 Telethon 的跟踪日志），此时改用数值
+            try:
+                level: str | int = logger.level(record.levelname).name
+            except ValueError:
+                level = record.levelno
             # 找到调用日志的堆栈深度
             frame, depth = logging.currentframe(), 2
             while frame and frame.f_code.co_filename == logging.__file__:

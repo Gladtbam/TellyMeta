@@ -94,7 +94,7 @@
     ```bash
     docker compose up -d
     ```
-    `docker compose ps` 显示 `healthy` 表示运行正常。数据库、Telegram 连接或定时任务停止工作时会变为 `unhealthy`，原因见日志。Docker 只标记状态，不会因此自动重启容器。
+    `docker compose ps` 显示 `healthy` 表示运行正常。数据库、Telegram 连接或定时任务停止工作时会变为 `unhealthy`，原因见日志。Docker 只标记状态，不会因此自动重启容器。Telegram 断线后 Bot 会自动重连，无需重启。
 
 #### 更新与回退
 

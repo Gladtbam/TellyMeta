@@ -67,7 +67,7 @@ class FakeTelegram:
     async def is_connected(self) -> bool:
         return self.connected
 
-    async def run_until_disconnected(self) -> None:
+    async def keep_connected(self) -> None:
         await asyncio.Event().wait()
 
     async def get_user_name(self, user_id: int, **_: Any) -> str:
