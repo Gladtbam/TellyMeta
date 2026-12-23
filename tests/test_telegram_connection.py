@@ -132,6 +132,8 @@ async def test_calls_fail_when_outage_lasts_too_long(
 ) -> None:
     monkeypatch.setattr(telegram_manager, "_ONLINE_WAIT_SECONDS", 0.1)
     await bot.lose_network()
+    # Telethon 刚放弃重连、keep_connected 尚未察觉时发出的请求同样要等待
+    bot.telegram._online.set()
     with pytest.raises(ConnectionError, match="正在自动重连"):
         await bot.telegram.send_message(_BOT_ID, "hello")
 

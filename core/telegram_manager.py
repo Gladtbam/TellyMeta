@@ -163,8 +163,10 @@ class TelethonClientWarper:
         Raises:
             ConnectionError: 等待超时仍未恢复。
         """
-        if self._online.is_set():
+        if await self.is_connected():
             return
+        # Telethon 刚放弃重连时 keep_connected 可能尚未察觉
+        self._online.clear()
         try:
             async with asyncio.timeout(_ONLINE_WAIT_SECONDS):
                 await self._online.wait()
