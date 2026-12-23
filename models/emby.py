@@ -3,7 +3,6 @@
 
 from datetime import time
 from enum import StrEnum
-from ipaddress import IPv4Address
 from typing import Annotated
 
 from pydantic import AwareDatetime, BaseModel, Field, RootModel
@@ -44,7 +43,7 @@ class DeviceInfo(BaseModel):
     ] = None
     DateLastActivity: AwareDatetime | None = None
     IconUrl: str | None = None
-    IpAddress: IPv4Address | None = None
+    IpAddress: str | None = None
 
 
 class DynamicDayOfWeek(StrEnum):
@@ -1610,7 +1609,7 @@ class SessionInfo(BaseModel):
     PlayState: PlayerStateInfo | None = None
     AdditionalUsers: list[SessionUserInfo] | None = None
     RemoteEndPoint: Annotated[
-        IPv4Address | None, Field(description="The remote end point.")
+        str | None, Field(description="The remote end point.")
     ] = None
     Protocol: str | None = None
     PlayableMediaTypes: Annotated[

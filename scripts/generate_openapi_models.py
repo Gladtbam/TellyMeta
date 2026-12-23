@@ -252,6 +252,22 @@ def _strip_additional_properties_false(node: Any) -> None:
             _strip_additional_properties_false(item)
 
 
+def _relax_ipv4_format(node: Any) -> None:
+    """递归移除 ``format: ipv4``，使地址字段生成为普通字符串。
+
+    Emby 文档把客户端地址标为 IPv4，实际也会返回 IPv6；按 IPv4 校验时，
+    一名 IPv6 用户就会让整个会话列表解析失败。
+    """
+    if isinstance(node, dict):
+        if node.get("type") == "string" and node.get("format") == "ipv4":
+            del node["format"]
+        for val in node.values():
+            _relax_ipv4_format(val)
+    elif isinstance(node, list):
+        for item in node:
+            _relax_ipv4_format(item)
+
+
 def _avoid_field_type_name_collisions(filtered: dict[str, Any]) -> None:
     """当 Schema 类名与字段名相同时重命名类型名，避免生成器给字段加 ``_1`` 后缀。"""
     containers: list[tuple[str, dict[str, Any]]] = []
@@ -372,6 +388,7 @@ def filter_openapi_spec(
     _flatten_dotted_schema_names(filtered)
     _avoid_field_type_name_collisions(filtered)
     _strip_additional_properties_false(filtered)
+    _relax_ipv4_format(filtered)
     _sort_filtered_sections(filtered)
     return filtered, matched_summary
 
