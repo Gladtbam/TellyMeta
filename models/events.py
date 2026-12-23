@@ -865,9 +865,10 @@ OPTIONAL_EVENT_SERVER_TYPES: dict[NotificationEvent, tuple[str, ...]] = {
     NotificationEvent.MEDIA_LIBRARY_DELETED: ("emby", "jellyfin"),
 }
 
-# 允许路由到管理员私聊组 (admin_dm_group) 的路由类别集合（全局与单服运维/审计均支持）
+# 允许路由到管理员私聊组 (admin_dm_group) 的路由类别集合
 ADMIN_DM_ALLOWED_CATEGORIES: frozenset[NotificationRouteCategory] = frozenset(
     {
+        NotificationRouteCategory.MEDIA_REQUEST,
         NotificationRouteCategory.OPS_ALERT,
         NotificationRouteCategory.ACCOUNT_LIFECYCLE,
         NotificationRouteCategory.COMMUNITY_VERIFICATION,

@@ -81,7 +81,7 @@ async def sync_request_topic_card_status(
     approver_name: str | None = None,
     detail_text: str | None = None,
 ) -> None:
-    """若求片存在 ``topic_message_id``，非致命回写群内原审核卡片并清空过期按钮。
+    """将该求片已发出的全部审核卡片更新为最新状态并移除按钮；更新失败不影响主流程。
 
     Args:
         notification_service: 统一通知服务实例。
@@ -94,7 +94,18 @@ async def sync_request_topic_card_status(
         approver_name: 可选审核管理员展示名。
         detail_text: 可选失败/拒绝/超时详情说明。
     """
-    if not req.topic_message_id:
+    cards = RequestRepository.parse_review_cards(req.review_cards_json)
+    if not cards and req.topic_message_id:
+        # 旧记录没有保存会话，只能按当前路由推断；旧卡片只会发到群组或频道，
+        # 路由改为管理员私聊后不能按消息 ID 去改私聊中的其他消息
+        chat_id = await notification_service.get_route_chat_id(
+            category=NotificationRouteCategory.MEDIA_REQUEST,
+            server_id=req.arr_id,
+            session=session,
+        )
+        if chat_id is not None and chat_id < 0:
+            cards = [(chat_id, req.topic_message_id)]
+    if not cards:
         return
     card_html = render_request_topic_card_status(
         stage=stage,
@@ -113,13 +124,7 @@ async def sync_request_topic_card_status(
         ),
         economy=economy,
     )
-    await notification_service.edit_route_message(
-        category=NotificationRouteCategory.MEDIA_REQUEST,
-        server_id=req.arr_id,
-        message_id=req.topic_message_id,
-        new_content=card_html,
-        session=session,
-    )
+    await notification_service.edit_messages(cards, card_html)
 
 
 class RequestService:
@@ -268,7 +273,7 @@ class RequestService:
         Returns:
             包含提交状态与提示文案的 ``Result`` 对象；未放行积分求片或校验失败时返回 ``success=False``。
 
-        副作用：原子预留用户积分、创建求片记录并通知管理审核群组/话题。
+        副作用：原子预留用户积分、创建求片记录并向审核路由的全部目标发送卡片。
         """
         # 查询服务器开关、定价与积分门槛：免费求片（cost == 0）完全独立于积分开关；付费求片受总开关与子开关管控
         media_server = await self.server_repo.get_by_id(media_server_id, fresh=True)
@@ -394,20 +399,20 @@ class RequestService:
             buttons=buttons,
             economy=economy,
         )
-        sent_msg = await self.notification_service.emit_sync(
+        cards = await self.notification_service.emit_sync(
             submit_payload,
             server_id=arr_id,
             session=self.request_repo.session,
         )
 
-        # 只有通知成功送达管理员话题，提交才算成功；失败则回滚状态并释放全部预留积分
-        if not sent_msg:
+        # 至少有一处审核卡片送达，提交才算成功；否则回滚状态并释放全部预留积分
+        if not cards:
             await self.request_repo.atomic_transition(
                 req_id,
                 from_status="pending",
                 to_status="failed",
                 cost_status="released",
-                fail_reason="管理员话题通知发送失败",
+                fail_reason="审核通知发送失败",
             )
             if fixed_cost > 0:
                 logger.warning(
@@ -430,9 +435,9 @@ class RequestService:
                 "❌ 求片通知发送失败，请稍后重试。",
             )
 
-        msg_id = getattr(sent_msg, "id", None)
-        if msg_id:
-            await self.request_repo.update_topic_message_id(req_id, msg_id)
+        await self.request_repo.record_review_cards(req_id, cards)
+        # 多张卡片陆续送达期间可能已有管理员处理，此时记录的卡片还显示待审核
+        await self.refresh_review_cards(req_id)
 
         logger.info(
             "求片提交成功: request_id={}, user_id={}, arr_id={}, media={}:{}, reserved_cost={}",
@@ -556,7 +561,7 @@ class RequestService:
         approver_name: str | None = None,
         detail_text: str | None = None,
     ) -> None:
-        """若请求记录存在 topic_message_id，非致命更新群内原审核卡片文本并移除过期内联按钮。"""
+        """更新该求片的全部审核卡片并移除按钮。"""
         await sync_request_topic_card_status(
             self.notification_service,
             req,
@@ -568,6 +573,32 @@ class RequestService:
             approver_name=approver_name,
             detail_text=detail_text,
         )
+
+    async def refresh_review_cards(self, request_id: int) -> bool:
+        """按数据库中的处理结果重新渲染审核卡片。
+
+        Returns:
+            求片已有最终结果且留有卡片记录时返回 ``True``。
+        """
+        req = await self.request_repo.get_by_id(request_id)
+        if (
+            req is None
+            or req.status in ("pending", "processing")
+            or not req.review_cards_json
+        ):
+            return False
+        server_name, economy = await self._resolve_media_server_and_economy(
+            req.media_server_id
+        )
+        await self._sync_topic_card_status(
+            req,
+            stage="completed" if req.completed_at else req.status,  # type: ignore[arg-type]
+            server_name=server_name,
+            economy=economy,
+            approver_name=req.approver_name,
+            detail_text=req.fail_reason,
+        )
+        return True
 
     async def _emit_requester_dm(
         self,

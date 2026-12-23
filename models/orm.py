@@ -468,7 +468,10 @@ class MediaRequest(Base):
     cost_status: Mapped[str] = mapped_column(
         String(32), nullable=False, default="reserved"
     )
+    # 首张审核卡片的消息 ID；仅供没有 review_cards_json 的旧记录定位卡片
     topic_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # 全部审核卡片的 [会话 ID, 消息 ID] JSON 列表，用于逐张更新状态
+    review_cards_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     approver_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     fail_reason: Mapped[str | None] = mapped_column(String(512), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

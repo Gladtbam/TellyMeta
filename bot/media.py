@@ -60,7 +60,10 @@ async def request_approve_by_id_handler(
 
     post_req = await request_service.request_repo.get_by_id(request_id)
     if was_pending_with_topic and post_req and post_req.status != "pending":
-        # RequestService 已同步更新原审核卡片（含失败原因）并移除按钮
+        # RequestService 已同步更新全部审核卡片（含失败原因）并移除按钮
+        return
+    if not result.success and await request_service.refresh_review_cards(request_id):
+        # 其他管理员已处理，此卡片当时未能更新
         return
 
     msg = await event.get_message()
@@ -161,6 +164,8 @@ async def request_deny_handler(
         )
     else:
         await event.answer(result.message, alert=True)
+        if await request_service.refresh_review_cards(target_id):
+            return
         if latest and latest.status != "pending":
             await event.edit(
                 original_text

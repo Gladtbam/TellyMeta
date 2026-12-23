@@ -24,6 +24,7 @@ import httpx2
 from fastapi import FastAPI
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import create_async_engine
+from telethon.errors import UserIsBlockedError
 
 import core.task_utils as task_utils
 from clients.emby_client import EmbyClient
@@ -57,6 +58,7 @@ class FakeTelegram:
         self.client = MagicMock()
         self.client.send_message = AsyncMock(return_value=SimpleNamespace(id=1))
         self.connected = True
+        self.unreachable: set[int] = set()  # 向这些会话发送消息会失败
 
     async def connect(self) -> None:
         self.connected = True
@@ -81,6 +83,8 @@ class FakeTelegram:
 
     def __getattr__(self, name: str) -> Callable[..., Awaitable[Any]]:
         async def record(*args: Any, **kwargs: Any) -> Any:
+            if name.startswith("send") and kwargs.get("chat_id") in self.unreachable:
+                raise UserIsBlockedError(None)
             self.calls.append((name, args, kwargs))
             return (
                 SimpleNamespace(id=len(self.calls)) if name.startswith("send") else None

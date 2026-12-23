@@ -1,3 +1,4 @@
+import json
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
@@ -120,12 +121,23 @@ class RequestRepository:
         await self.session.refresh(req)
         return req
 
-    async def update_topic_message_id(self, request_id: int, message_id: int) -> None:
-        """记录管理员话题通知消息 ID，便于追踪与更新状态"""
+    @staticmethod
+    def parse_review_cards(raw_json: str | None) -> list[tuple[int, int]]:
+        """解析审核卡片的 (会话 ID, 消息 ID) 列表；旧记录返回空列表。"""
+        return [
+            (int(chat), int(message)) for chat, message in json.loads(raw_json or "[]")
+        ]
+
+    async def record_review_cards(
+        self, request_id: int, cards: Sequence[tuple[int, int]]
+    ) -> None:
+        """记录已发出的全部审核卡片，便于之后逐张更新状态。"""
         stmt = (
             update(MediaRequest)
             .where(MediaRequest.id == request_id)
-            .values(topic_message_id=message_id)
+            .values(
+                topic_message_id=cards[0][1], review_cards_json=json.dumps(list(cards))
+            )
             .execution_options(synchronize_session=False)
         )
         await self.session.execute(stmt)

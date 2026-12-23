@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from fastapi import FastAPI
 from loguru import logger
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
-from telethon.errors import RPCError
+from telethon.errors import MessageNotModifiedError, RPCError
 
 from clients.base_client import BaseClient
 from core.config import get_settings
@@ -214,6 +215,13 @@ async def emit_notification_safely(
     except Exception:  # pylint: disable=broad-exception-caught
         logger.exception("发射通知失败: event={}", payload.event.value)
         return False
+
+
+class SentMessage(NamedTuple):
+    """已送达的通知消息位置。"""
+
+    chat_id: int
+    message_id: int
 
 
 @dataclass(slots=True)
@@ -732,18 +740,18 @@ class NotificationService:
         *,
         rendered: RenderedNotification,
         targets: Sequence[DeliveryTarget],
-    ) -> tuple[Any, NotificationTestReport]:
-        """同步向已解析目标列表投递消息，返回首个成功发送的消息与投递报告。"""
+    ) -> tuple[list[SentMessage], NotificationTestReport]:
+        """同时向全部目标投递消息，返回已送达的消息与投递报告（均按目标顺序）。"""
         report = NotificationTestReport(delivered_targets=[], errors=[])
         client = self.runtime.get_telethon_client()
         if client is None:
             report.errors.append("Telethon 客户端不可用")
-            return None, report
+            return [], report
 
-        first_sent: Any = None
-        for target in targets:
+        async def send(target: DeliveryTarget) -> SentMessage | str:
+            """返回已送达的消息；失败时返回错误说明。"""
             try:
-                sent = await self.runtime.send_with_chat_pacing(
+                message = await self.runtime.send_with_chat_pacing(
                     client,
                     chat_id=target.chat_id,
                     message=rendered.telegram_html,
@@ -758,11 +766,18 @@ class NotificationService:
                     target.label,
                     exc,
                 )
-                report.errors.append(f"{target.label}: {exc}")
-                continue
-            report.delivered_targets.append(target.label)
-            first_sent = first_sent or sent
-        return first_sent, report
+                return f"{target.label}: {exc}"
+            return SentMessage(int(target.chat_id), message.id)
+
+        sent: list[SentMessage] = []
+        results = await asyncio.gather(*map(send, targets))
+        for target, result in zip(targets, results, strict=True):
+            if isinstance(result, str):
+                report.errors.append(result)
+            else:
+                report.delivered_targets.append(target.label)
+                sent.append(result)
+        return sent, report
 
     async def emit_sync(
         self,
@@ -770,22 +785,18 @@ class NotificationService:
         *,
         server_id: int | None = None,
         session: AsyncSession | None = None,
-    ) -> Any:
-        """同步直投强类型通知并返回首个成功发送的 Telethon ``Message``（供 ``REQUEST_SUBMIT`` 等同步取回消息 ID）。
-
-        Returns:
-            成功投递时返回 Telethon ``Message``，被抑制、无客户端或发送失败返回 ``None``。
-        """
+    ) -> list[SentMessage]:
+        """同步投递通知并返回已送达的全部消息，供之后更新这些消息；均未送达时返回空列表。"""
         spec = get_event_spec(payload.event)
         _, targets = await self._resolve_event_targets(
             spec, spec.category, server_id=server_id, session=session
         )
         if not targets:
-            return None
-        first_sent, _ = await self._send_targets_sync(
+            return []
+        sent, _ = await self._send_targets_sync(
             rendered=NotificationRenderer.render(payload), targets=targets
         )
-        return first_sent
+        return sent
 
     async def has_route_targets(
         self,
@@ -801,34 +812,46 @@ class NotificationService:
         )
         return bool(targets)
 
-    async def edit_route_message(
+    async def edit_messages(
+        self, messages: Iterable[tuple[int, int]], new_content: str
+    ) -> None:
+        """将已发出的 ``(会话 ID, 消息 ID)`` 全部更新为指定 HTML 并移除按钮。
+
+        单条失败只记录日志，不影响其余消息与调用方事务。
+        """
+        client = self.runtime.get_telethon_client()
+        if client is None:
+            return
+
+        async def edit(chat_id: int, message_id: int) -> None:
+            try:
+                await client.edit_message(
+                    chat_id,
+                    message_id,
+                    new_content,
+                    clear_buttons=True,
+                    parse_mode="html",
+                )
+            except MessageNotModifiedError:
+                pass
+            except (RPCError, ValueError, TypeError, OSError) as exc:
+                logger.warning(
+                    "更新通知消息失败: chat={}, msg_id={}, err={}",
+                    chat_id,
+                    message_id,
+                    exc,
+                )
+
+        await asyncio.gather(*(edit(*message) for message in messages))
+
+    async def get_route_chat_id(
         self,
         *,
         category: NotificationRouteCategory,
-        message_id: int,
-        new_content: str,
         server_id: int | None = None,
-        clear_buttons: bool = True,
-        parse_mode: str | None = "html",
         session: AsyncSession | None = None,
-    ) -> bool:
-        """在对应路由主目标会话中非致命编辑既有通知消息（如同步更新求片审核卡片状态）。
-
-        Args:
-            category: 通知路由类别。
-            message_id: 原 Telegram 消息 ID。
-            new_content: 更新后的 HTML 或文本内容。
-            server_id: 关联服务器实例 ID。
-            clear_buttons: 是否清空原消息内联按钮，默认 ``True``。
-            parse_mode: Telegram 解析模式，默认 ``"html"``。
-            session: 可选异步数据库会话。
-
-        Returns:
-            编辑成功返回 ``True``；无客户端、无目标或 Telegram RPC 异常时记录日志并返回 ``False``。
-        """
-        client = self.runtime.get_telethon_client()
-        if not message_id or client is None:
-            return False
+    ) -> int | None:
+        """返回路由当前的首个投递会话；路由已关闭时返回 ``None``。"""
         targets = await self._resolve_route_targets(
             route_cfg=await self._resolve_route_config(
                 category=category, server_id=server_id, session=session
@@ -837,26 +860,7 @@ class NotificationService:
             is_critical=False,
             session=session,
         )
-        if not targets:
-            return False
-        try:
-            await client.edit_message(
-                targets[0].chat_id,
-                message_id,
-                new_content,
-                clear_buttons=clear_buttons,
-                parse_mode=parse_mode,
-            )
-        except (RPCError, ValueError, TypeError, OSError) as exc:
-            logger.warning(
-                "编辑通知卡片失败（忽略以保护主事务）: category={}, server_id={}, msg_id={}, err={}",
-                category.value,
-                server_id,
-                message_id,
-                exc,
-            )
-            return False
-        return True
+        return int(targets[0].chat_id) if targets else None
 
     async def send_test_to_route(
         self,
@@ -873,8 +877,12 @@ class NotificationService:
         target_description: str = "",
         message: str = "这是一条系统通知通路测试消息。",
         session: AsyncSession | None = None,
-    ) -> Any:
-        """同步发送 ``SYSTEM_TEST`` 通路测试消息到持久化路由或指定候选目标配置，并记录投递报告。"""
+    ) -> bool:
+        """同步发送 ``SYSTEM_TEST`` 通路测试消息到持久化路由或指定候选目标配置，并记录投递报告。
+
+        Returns:
+            至少送达一个目标时返回 ``True``。
+        """
         normalized_cat = NotificationRouteCategory(category)
         if target_type is None:
             route_cfg = await self._resolve_route_config(
@@ -907,7 +915,7 @@ class NotificationService:
                 errors=["当前路由目标处于禁用状态 (disabled)"],
                 disabled=True,
             )
-            return None
+            return False
 
         targets = await self._resolve_route_targets(
             route_cfg=route_cfg,
@@ -923,13 +931,13 @@ class NotificationService:
                 ],
                 disabled=False,
             )
-            return None
+            return False
 
         rendered = NotificationRenderer.render(payload)
-        first_sent, self.last_test_report = await self._send_targets_sync(
+        sent, self.last_test_report = await self._send_targets_sync(
             rendered=rendered, targets=targets
         )
-        return first_sent
+        return bool(sent)
 
     async def deliver_direct_dm(
         self,

@@ -807,7 +807,7 @@ def _validate_route_target_params(
     if target_type == NotificationTargetType.ADMIN_DM_GROUP:
         if category not in ADMIN_DM_ALLOWED_CATEGORIES:
             raise ValueError(
-                "admin_dm_group 仅适用于运维告警、账号审计与群组治理审计路由类别"
+                "admin_dm_group 仅适用于求片审核、运维告警、账号审计与群组治理审计路由类别"
             )
         return None, None
     raise ValueError(f"不支持的目标类型: {target_type}")
