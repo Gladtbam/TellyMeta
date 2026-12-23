@@ -339,18 +339,17 @@ class TrafficService(asyncio.DatagramProtocol):
 
         try:
             log_entry = Nginx.model_validate_json(message[json_start:])
+            is_stream = log_entry.is_media_stream
+            is_manifest = not is_stream and log_entry.is_playback_manifest
+            if not is_stream and not is_manifest:
+                return
+            url_info = log_entry.url_info
         except (ValidationError, ValueError) as exc:
             logger.debug(
                 "解析 Nginx 流量 JSON 失败，已忽略: addr={}, err={}", addr, exc
             )
             return
 
-        is_stream = log_entry.is_media_stream
-        is_manifest = not is_stream and log_entry.is_playback_manifest
-        if not is_stream and not is_manifest:
-            return
-
-        url_info = log_entry.url_info
         if is_manifest and not (
             url_info.play_session_id and (url_info.api_key or url_info.device_id)
         ):
@@ -686,86 +685,59 @@ class TrafficService(asyncio.DatagramProtocol):
         """
         async with self._flush_lock:
             await self._drain_inflight_tasks()
+            self._prune_attribution_caches()
             if not self._pending_bytes:
                 return 0
 
             batch = dict(self._pending_bytes)
             self._pending_bytes.clear()
+            # 尚未落库的增量；无论因异常还是任务取消退出，都在 finally 中回补缓冲
+            unsaved = dict(batch)
             flushed_total = 0
             pending_alerts: list[_PendingTrafficAlert] = []
 
             try:
                 account_deltas = await self._map_batch_to_accounts(batch)
-            except SQLAlchemyError as exc:
+                unsaved = {key: delta for delta, key in account_deltas.values()}
+                for (user_id, server_id), (delta, buffer_key) in account_deltas.items():
+                    try:
+                        # 逐账号持有互斥锁并独立开启短事务提交，避免锁释放与 commit 之间的陈旧快照覆盖
+                        async with (
+                            get_account_lock(user_id, server_id),
+                            self._session_factory() as session,
+                        ):
+                            account = await self._load_flush_account(
+                                session, user_id, server_id, force=force
+                            )
+                            if account is None:
+                                del unsaved[buffer_key]
+                                continue
+                            server, media_user = account
+                            self._apply_traffic_consumption(server, media_user, delta)
+                            await session.commit()
+                            # 用量已落库，此后的失败不得再回补，否则会重复计费
+                            del unsaved[buffer_key]
+                            flushed_total += delta
+                            alert = await self._enforce_quota(
+                                session, server, media_user
+                            )
+                            if alert is not None:
+                                pending_alerts.append(alert)
+                    except (SQLAlchemyError, OSError) as exc:
+                        logger.exception(
+                            "刷盘账号流量失败: user_id={}, server_id={}, 用量{}, err={}",
+                            user_id,
+                            server_id,
+                            "已回补缓冲" if buffer_key in unsaved else "已落库",
+                            exc,
+                        )
+            except (SQLAlchemyError, OSError) as exc:
                 logger.exception(
                     "解析待刷盘流量账号归属失败，已回补缓冲等待下次重试: {}", exc
                 )
-                for key, delta in batch.items():
+            finally:
+                for key, delta in unsaved.items():
                     self._pending_bytes[key] += delta
-                return 0
-
-            for (user_id, server_id), (delta_bytes, orig_key) in account_deltas.items():
-                # 逐账号持有互斥锁并独立开启短事务提交，避免锁释放与 commit 之间的陈旧快照覆盖
-                async with get_account_lock(user_id, server_id):
-                    try:
-                        async with self._session_factory() as session:
-                            fresh_srv = (
-                                await session.execute(
-                                    select(ServerInstance)
-                                    .where(ServerInstance.id == server_id)
-                                    .execution_options(populate_existing=True)
-                                )
-                            ).scalar_one_or_none()
-                            if fresh_srv is None or (
-                                not force
-                                and (
-                                    not fresh_srv.is_enabled
-                                    or not fresh_srv.enable_traffic
-                                )
-                            ):
-                                continue
-
-                            fresh_mu = (
-                                await session.execute(
-                                    select(MediaUser)
-                                    .where(
-                                        MediaUser.id == user_id,
-                                        MediaUser.server_id == server_id,
-                                    )
-                                    .execution_options(populate_existing=True)
-                                )
-                            ).scalar_one_or_none()
-                            if fresh_mu is None:
-                                continue
-
-                            self._apply_traffic_consumption(
-                                fresh_srv, fresh_mu, delta_bytes
-                            )
-                            # 先持久化已消费字节数，避免后续外部禁用 API 失败导致流量丢失或重复扣减
-                            await session.commit()
-                            flushed_total += delta_bytes
-
-                            suspended_now = False
-                            if self._should_auto_suspend(fresh_srv, fresh_mu):
-                                suspended_now = await self._suspend_media_account(
-                                    fresh_srv, fresh_mu
-                                )
-
-                            alert = self._evaluate_quota_alert(
-                                fresh_srv, fresh_mu, auto_suspended=suspended_now
-                            )
-                            if suspended_now or alert is not None:
-                                await session.commit()
-                            if alert is not None:
-                                pending_alerts.append(alert)
-                    except SQLAlchemyError as exc:
-                        logger.exception(
-                            "刷盘账号流量失败，已回补该账号未提交增量: user_id={}, server_id={}, err={}",
-                            user_id,
-                            server_id,
-                            exc,
-                        )
-                        self._pending_bytes[orig_key] += delta_bytes
 
             # 所有数据库事务均提交并释放账号锁后再通过统一通知管线异步入队，避免网络 IO 阻塞锁
             if pending_alerts and self.app is not None:
@@ -774,6 +746,46 @@ class TrafficService(asyncio.DatagramProtocol):
                         await self._send_quota_alert_dm(alert, session=notify_session)
 
             return flushed_total
+
+    @staticmethod
+    async def _load_flush_account(
+        session: AsyncSession, user_id: int, server_id: int, *, force: bool
+    ) -> tuple[ServerInstance, MediaUser] | None:
+        """读取待刷盘账号的最新快照；服务器停止计量或账号已删除时返回 ``None``。"""
+        server = await session.get(ServerInstance, server_id, populate_existing=True)
+        if server is None or (
+            not force and not (server.is_enabled and server.enable_traffic)
+        ):
+            return None
+        media_user = (
+            await session.execute(
+                select(MediaUser)
+                .where(MediaUser.id == user_id, MediaUser.server_id == server_id)
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        return None if media_user is None else (server, media_user)
+
+    async def _enforce_quota(
+        self, session: AsyncSession, server: ServerInstance, media_user: MediaUser
+    ) -> _PendingTrafficAlert | None:
+        """按最新用量执行超流停用与告警去重置位，返回待发送的告警（如有）。"""
+        suspended_now = self._should_auto_suspend(
+            server, media_user
+        ) and await self._suspend_media_account(server, media_user)
+        alert = self._evaluate_quota_alert(
+            server, media_user, auto_suspended=suspended_now
+        )
+        if suspended_now or alert is not None:
+            await session.commit()
+        return alert
+
+    def _prune_attribution_caches(self) -> None:
+        """清除已过期的归因映射；PlaySessionId 通常不会再次出现，仅靠查询时淘汰会无限增长。"""
+        now = self._monotonic()
+        for cache in (self._token_cache, self._play_session_cache, self._device_cache):
+            for key in [k for k, (_, expires_at) in cache.items() if expires_at <= now]:
+                del cache[key]
 
     @staticmethod
     def _apply_traffic_consumption(

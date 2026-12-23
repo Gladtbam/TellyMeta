@@ -1,13 +1,21 @@
 from collections.abc import Sequence
 from statistics import median
 
-from sqlalchemy import bindparam, select, update
+from sqlalchemy import ColumnElement, bindparam, case, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.economy_policy import PointsDiscountScope, evaluate_points_discount
 from core.time_utils import utc_now
 from models.orm import TelegramUser
 from repositories.config_repo import ConfigRepository
+
+
+def _floor_zero(expr: ColumnElement[int]) -> ColumnElement[int]:
+    """将计算结果下限钳制为 0。
+
+    积分与警告次数一律以 SQL 表达式在数据库侧增减，避免「读出再写回」覆盖并发的扣分或发分。
+    """
+    return case((expr < 0, 0), else_=expr)
 
 
 class TelegramRepository:
@@ -96,7 +104,7 @@ class TelegramRepository:
             user.consecutive_checkin_count = (user.consecutive_checkin_count or 0) + 1
         else:
             user.consecutive_checkin_count = 1
-        user.score += score_reward
+        user.score = TelegramUser.score + score_reward
         user.last_checkin = utc_now()
 
         await self.session.commit()
@@ -117,11 +125,10 @@ class TelegramRepository:
             更新后的 ``TelegramUser`` 对象。
         """
         user = await self.get_or_create(user_id)
-        user.warning_count += increment
+        new_count = TelegramUser.warning_count + increment
+        user.warning_count = new_count
         if deduct_score:
-            user.score -= user.warning_count
-            if user.score < 0:
-                user.score = 0
+            user.score = _floor_zero(TelegramUser.score - new_count)
 
         await self.session.commit()
         await self.session.refresh(user)
@@ -166,9 +173,7 @@ class TelegramRepository:
             TelegramUser: 更新后的用户对象
         """
         user = await self.get_or_create(user_id)
-        user.score += score
-        if user.score < 0:
-            user.score = 0
+        user.score = _floor_zero(TelegramUser.score + score)
         await self.session.commit()
         await self.session.refresh(user)
         return user

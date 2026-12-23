@@ -90,6 +90,8 @@ class WatchTimePolicy:
     daily_cap_seconds: int
     grace_seconds: int
     heartbeat_interval_seconds: int
+    # 会话确认在线时单步最多入账的秒数；断线截断始终使用 grace_seconds
+    step_cap_seconds: int
 
 
 @dataclass(slots=True, frozen=True)
@@ -483,6 +485,11 @@ def _classify_step_validity(
     return StepValidity.VALID
 
 
+def _emby_heartbeat_jobstore(scheduler: Any) -> str:
+    """返回心跳任务所在的 JobStore；显式指定可避免逐事件对持久化 JobStore 同步查库。"""
+    return "memory" if "memory" in getattr(scheduler, "_jobstores", {}) else "default"
+
+
 def ensure_emby_heartbeat_job(
     scheduler: AsyncIOScheduler | None,
     app: FastAPI,
@@ -500,13 +507,10 @@ def ensure_emby_heartbeat_job(
     if scheduler is None:
         return
     job_id = emby_heartbeat_job_id(server_id)
-    existing = scheduler.get_job(job_id)
-    if existing is not None:
+    jobstore = _emby_heartbeat_jobstore(scheduler)
+    if scheduler.get_job(job_id, jobstore=jobstore) is not None:
         return
 
-    jobstore = (
-        "memory" if "memory" in getattr(scheduler, "_jobstores", {}) else "default"
-    )
     scheduler.add_job(
         run_emby_heartbeat_tick,
         "interval",
@@ -533,10 +537,11 @@ def remove_emby_heartbeat_job(
     if scheduler is None:
         return
     job_id = emby_heartbeat_job_id(server_id)
-    if scheduler.get_job(job_id) is None:
+    jobstore = _emby_heartbeat_jobstore(scheduler)
+    if scheduler.get_job(job_id, jobstore=jobstore) is None:
         return
     with contextlib.suppress(Exception):
-        scheduler.remove_job(job_id)
+        scheduler.remove_job(job_id, jobstore=jobstore)
 
 
 def clear_all_emby_heartbeat_jobs(scheduler: AsyncIOScheduler | None) -> int:
@@ -793,17 +798,25 @@ class WatchTimeService:
         """读取归一化后的当前配置时区时间"""
         return _normalize_dt(self._clock_fn())
 
-    async def _load_policy(self) -> WatchTimePolicy:
+    async def _load_policy(self, server_type: str | None = None) -> WatchTimePolicy:
         """加载并封装当前播放时长采集与 Emby 心跳策略配置
 
-        Returns:
-            包含单日上限、断线宽限与 Emby 心跳周期的 ``WatchTimePolicy`` 对象。
+        Emby 依赖主动心跳推进，两次推进可能相隔一整个心跳周期，因此单步上限取宽限窗口与
+        「心跳周期 + 15 秒」的较大值；其余服务器由客户端持续上报进度，单步上限即宽限窗口。
+
+        Args:
+            server_type: 目标媒体服务器类型。
         """
         wt_cfg = await self.config_repo.get_watch_time_config()
+        grace = wt_cfg["watch_time_disconnect_grace_seconds"]
+        interval = wt_cfg["watch_time_heartbeat_interval_seconds"]
         return WatchTimePolicy(
             daily_cap_seconds=wt_cfg["watch_time_daily_cap_seconds"],
-            grace_seconds=wt_cfg["watch_time_disconnect_grace_seconds"],
-            heartbeat_interval_seconds=wt_cfg["watch_time_heartbeat_interval_seconds"],
+            grace_seconds=grace,
+            heartbeat_interval_seconds=interval,
+            step_cap_seconds=(
+                max(grace, interval + 15) if server_type == ServerType.EMBY else grace
+            ),
         )
 
     async def _reload_server(self, server_id: int) -> ServerInstance | None:
@@ -1467,7 +1480,7 @@ class WatchTimeService:
         user_id = media_user.id
 
         now = self._now()
-        policy = await self._load_policy()
+        policy = await self._load_policy(server.server_type)
         if commit:
             if self.session.in_transaction():
                 await self.session.commit()
@@ -1634,7 +1647,7 @@ class WatchTimeService:
                 media_user=media_user,
                 sess=sess,
                 curr_ticks=event.position_ticks,
-                step_cap_seconds=policy.grace_seconds,
+                step_cap_seconds=policy.step_cap_seconds,
                 daily_cap_seconds=policy.daily_cap_seconds,
                 now=now,
                 is_stop=False,
@@ -1766,7 +1779,7 @@ class WatchTimeService:
             media_user=media_user,
             sess=sess,
             curr_ticks=event.position_ticks,
-            step_cap_seconds=policy.grace_seconds,
+            step_cap_seconds=policy.step_cap_seconds,
             daily_cap_seconds=policy.daily_cap_seconds,
             now=now,
             is_stop=False,
@@ -1800,7 +1813,7 @@ class WatchTimeService:
                 media_user=media_user,
                 sess=sess,
                 curr_ticks=event.position_ticks,
-                step_cap_seconds=policy.grace_seconds,
+                step_cap_seconds=policy.step_cap_seconds,
                 daily_cap_seconds=policy.daily_cap_seconds,
                 now=now,
                 is_stop=True,
@@ -1877,7 +1890,6 @@ class WatchTimeService:
         db_sess: MediaPlaybackSession,
         live_by_key: dict[str, ActiveSession],
         policy: WatchTimePolicy,
-        live_step_cap: int,
         now: datetime,
     ) -> int:
         """在账号锁内完成单条 Emby 数据库会话与 ``/Sessions`` 快照的对账结算
@@ -1887,7 +1899,6 @@ class WatchTimeService:
             db_sess: 加锁后强制刷新的活跃数据库会话快照。
             live_by_key: 远端 ``get_active_sessions()`` 建立的查找索引。
             policy: 当前播放时长策略配置。
-            live_step_cap: 正常在线心跳步长封顶秒数。
             now: 归一化后的当前时间。
 
         Returns:
@@ -1944,7 +1955,7 @@ class WatchTimeService:
                     media_user=mu,
                     sess=db_sess,
                     curr_ticks=live.position_ticks,
-                    step_cap_seconds=policy.grace_seconds,
+                    step_cap_seconds=policy.step_cap_seconds,
                     daily_cap_seconds=policy.daily_cap_seconds,
                     now=now,
                     is_stop=False,
@@ -1970,7 +1981,7 @@ class WatchTimeService:
             media_user=mu,
             sess=db_sess,
             curr_ticks=live.position_ticks,
-            step_cap_seconds=live_step_cap,
+            step_cap_seconds=policy.step_cap_seconds,
             daily_cap_seconds=policy.daily_cap_seconds,
             now=now,
             is_stop=False,
@@ -2024,6 +2035,8 @@ class WatchTimeService:
                 remove_emby_heartbeat_job(scheduler, server_id)
             return 0
 
+        # 快照请求发出后（含同一时刻）更新过的会话不可用本次快照判定，否则刚开播的会话会被误判为掉线
+        snapshot_at = self._now()
         try:
             live_sessions = await media_client.get_active_sessions()
         except Exception as exc:  # pylint: disable=broad-exception-caught
@@ -2031,11 +2044,7 @@ class WatchTimeService:
             return 0
 
         now = self._now()
-        policy = await self._load_policy()
-        # 正常心跳单步推进上限取宽限窗口与心跳周期+15s 较大值，避免配置心跳>宽限时正常步长被截断
-        live_step_cap = max(
-            policy.grace_seconds, policy.heartbeat_interval_seconds + 15
-        )
+        policy = await self._load_policy(ServerType.EMBY)
         live_by_key = self._index_live_sessions(live_sessions)
 
         stmt = (
@@ -2076,7 +2085,11 @@ class WatchTimeService:
                         .execution_options(populate_existing=True)
                     )
                 ).scalar_one_or_none()
-                if db_sess is None or not db_sess.is_active:
+                if (
+                    db_sess is None
+                    or not db_sess.is_active
+                    or db_sess.last_event_at >= snapshot_at
+                ):
                     if commit and self.session.in_transaction():
                         await self.session.commit()
                     continue
@@ -2092,7 +2105,6 @@ class WatchTimeService:
                     db_sess=db_sess,
                     live_by_key=live_by_key,
                     policy=policy,
-                    live_step_cap=live_step_cap,
                     now=now,
                 )
                 total_added += added

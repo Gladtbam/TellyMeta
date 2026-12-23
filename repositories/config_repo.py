@@ -1038,7 +1038,9 @@ class ConfigRepository:
         if max_messages < min_messages:
             max_messages = min_messages
 
-        prob = cls._parse_float(source.get(cls.KEY_GAME_TRIGGER_PROBABILITY), 0.15, 0.01)
+        prob = cls._parse_float(
+            source.get(cls.KEY_GAME_TRIGGER_PROBABILITY), 0.15, 0.01
+        )
         if prob > 1.0:
             prob = 1.0
 
@@ -1054,8 +1056,8 @@ class ConfigRepository:
             traffic_ratio = 5.0
 
         difficulty = (
-            source.get(cls.KEY_GAME_SUDOKU_DIFFICULTY) or "easy"
-        ).strip().lower()
+            (source.get(cls.KEY_GAME_SUDOKU_DIFFICULTY) or "easy").strip().lower()
+        )
         if difficulty not in ("easy", "medium", "hard"):
             difficulty = "easy"
 
@@ -1082,7 +1084,9 @@ class ConfigRepository:
                 source.get(cls.KEY_GAME_ALLOWED_TOPIC_IDS)
             ),
             "chest_enabled": source.get(cls.KEY_GAME_CHEST_ENABLED, "true") == "true",
-            "chest_weight": cls._parse_int(source.get(cls.KEY_GAME_CHEST_WEIGHT), 30, 0),
+            "chest_weight": cls._parse_int(
+                source.get(cls.KEY_GAME_CHEST_WEIGHT), 30, 0
+            ),
             "chest_duration_seconds": cls._parse_int(
                 source.get(cls.KEY_GAME_CHEST_DURATION_SECONDS), 60, 15
             ),

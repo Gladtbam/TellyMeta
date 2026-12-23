@@ -1396,9 +1396,7 @@ async def get_sudoku_round(
     return SudokuRoundViewDto(**view)
 
 
-@router.post(
-    "/games/sudoku/{round_id}/submit", response_model=SudokuSubmitResponseDto
-)
+@router.post("/games/sudoku/{round_id}/submit", response_model=SudokuSubmitResponseDto)
 async def submit_sudoku_round(
     request: Request,
     round_id: int,

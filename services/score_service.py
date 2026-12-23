@@ -107,24 +107,19 @@ class ScoreService:
 
         return None
 
-    def _calculate_distribution(self) -> tuple[dict[int, int], int]:
+    @staticmethod
+    def _calculate_distribution(counts: dict[int, int]) -> dict[int, int]:
         """积分计算逻辑: 简单线性模型
         每条消息 = 1 积分
         单次结算每人上限 = 可配置的 points_message_daily_cap（默认 20 积分）
         """
         points_cfg = ConfigRepository.get_points_config_from_cache()
         daily_cap = int(points_cfg["points_message_daily_cap"])
-        user_deltas = {}
-        total_deltas = 0
-
-        for user_id, count in self.state.message_counts.items():
-            # 简单限流: 超过上限也只算上限积分
-            score = min(count, daily_cap)
-            if score > 0:
-                user_deltas[user_id] = score
-                total_deltas += score
-
-        return user_deltas, total_deltas
+        return {
+            user_id: score
+            for user_id, count in counts.items()
+            if (score := min(count, daily_cap)) > 0
+        }
 
     async def settle_and_clear_scores(self) -> SettlementResult | None:
         """结算每日群聊发言积分并清理统计队列。
@@ -134,25 +129,28 @@ class ScoreService:
 
         副作用：开关放行时批量累加用户积分并清空计数队列；开关关闭时直接清空暂存计数不发分。
         """
-        if not await self.config_repo.is_points_feature_enabled(
-            ConfigRepository.KEY_ENABLE_POINTS_CHAT
-        ):
-            self.state.message_counts.clear()
-            return None
-
-        if not self.state.message_counts:
-            return None
-
-        score_deltas, total_score = self._calculate_distribution()
-        if not score_deltas:
-            return None
-
-        await self.telegram_repo.batch_update_scores(score_deltas)
-
+        # 在首个 await 之前整体取走计数：并发结算不会重复发放，结算期间的新消息计入下一轮
+        counts = dict(self.state.message_counts)
         self.state.message_counts.clear()
+        try:
+            if not await self.config_repo.is_points_feature_enabled(
+                ConfigRepository.KEY_ENABLE_POINTS_CHAT
+            ):
+                return None
+            score_deltas = self._calculate_distribution(counts)
+            if not score_deltas:
+                return None
+            await self.telegram_repo.batch_update_scores(score_deltas)
+        except BaseException:
+            for user_id, count in counts.items():
+                self.state.message_counts[user_id] = (
+                    self.state.message_counts.get(user_id, 0) + count
+                )
+            raise
 
         return SettlementResult(
-            total_score_settled=total_score, user_score_changes=score_deltas
+            total_score_settled=sum(score_deltas.values()),
+            user_score_changes=score_deltas,
         )
 
 

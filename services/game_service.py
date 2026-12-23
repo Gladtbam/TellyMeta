@@ -159,6 +159,14 @@ def build_sudoku_deep_link(round_id: int) -> str | None:
     return f"https://t.me/{clean_bot_name}?startapp=sudoku_{round_id}"
 
 
+# 各玩法超时结算时「有人获奖 / 无人获奖」对应的结束原因文案
+_TIMEOUT_REASONS: dict[GameType, tuple[str, str]] = {
+    GameType.CHEST: ("时间到", "无人领取已结束"),
+    GameType.QUIZ: ("时间到", "时间到，无人猜中"),
+    GameType.SUDOKU: ("时间到，结榜公布", "时间到，无人解出"),
+}
+
+
 def game_timeout_job_id(round_id: int) -> str:
     """生成指定游戏局超时自动结算任务的 APScheduler 任务 ID。"""
     return f"{GAME_TIMEOUT_JOB_PREFIX}{round_id}"
@@ -178,8 +186,9 @@ def remove_game_round_jobs(scheduler: Any, round_id: int) -> None:
     ]
     for jid in job_ids:
         with contextlib.suppress(Exception):
-            if scheduler.get_job(jid) is not None:
-                scheduler.remove_job(jid)
+            # 指定 memory 避免对持久化 JobStore 做同步 SQL 查询
+            if scheduler.get_job(jid, jobstore="memory") is not None:
+                scheduler.remove_job(jid, jobstore="memory")
 
 
 def _business_day_start_utc(now: datetime) -> datetime:
@@ -195,7 +204,7 @@ def _parse_json_dict(raw: str | None) -> dict[str, Any]:
     try:
         parsed = json.loads(raw)
         return parsed if isinstance(parsed, dict) else {}
-    except (json.JSONDecodeError, TypeError, ValueError):
+    except json.JSONDecodeError, TypeError, ValueError:
         return {}
 
 
@@ -250,9 +259,10 @@ class GameService:
         options: list[RewardOption] = []
         pts_min = max(1, int(cfg.get("reward_points_min", 5)))
         pts_max = max(pts_min, int(cfg.get("reward_points_max", 15)))
-        if cfg.get("reward_points_enabled", True) and int(
-            cfg.get("reward_points_weight", 0)
-        ) > 0:
+        if (
+            cfg.get("reward_points_enabled", True)
+            and int(cfg.get("reward_points_weight", 0)) > 0
+        ):
             if tier == "grand":
                 scaled_min = max(1, round(pts_min * 1.5))
                 scaled_max = max(scaled_min, round(pts_max * 1.5))
@@ -276,9 +286,10 @@ class GameService:
             )
 
         # 参与奖仅使用轻量积分或轻量流量包，不发放高价值激活码或长延寿
-        if cfg.get("reward_traffic_enabled", True) and int(
-            cfg.get("reward_traffic_weight", 0)
-        ) > 0:
+        if (
+            cfg.get("reward_traffic_enabled", True)
+            and int(cfg.get("reward_traffic_weight", 0)) > 0
+        ):
             base_ratio = float(cfg.get("reward_traffic_ratio", 0.2))
             if tier == "grand":
                 ratio = min(5.0, round(base_ratio * 1.5, 2))
@@ -299,9 +310,10 @@ class GameService:
             )
 
         if tier != "participation":
-            if cfg.get("reward_extend_enabled", True) and int(
-                cfg.get("reward_extend_weight", 0)
-            ) > 0:
+            if (
+                cfg.get("reward_extend_enabled", True)
+                and int(cfg.get("reward_extend_weight", 0)) > 0
+            ):
                 base_days = max(1, int(cfg.get("reward_extend_days", 1)))
                 days = max(1, round(base_days * 1.5)) if tier == "grand" else base_days
                 options.append(
@@ -314,9 +326,10 @@ class GameService:
                     )
                 )
 
-            if cfg.get("reward_code_signup_enabled", False) and int(
-                cfg.get("reward_code_signup_weight", 0)
-            ) > 0:
+            if (
+                cfg.get("reward_code_signup_enabled", False)
+                and int(cfg.get("reward_code_signup_weight", 0)) > 0
+            ):
                 options.append(
                     RewardOption(
                         category=LuckyRewardCategory.CODE,
@@ -327,9 +340,10 @@ class GameService:
                     )
                 )
 
-            if cfg.get("reward_code_renew_enabled", False) and int(
-                cfg.get("reward_code_renew_weight", 0)
-            ) > 0:
+            if (
+                cfg.get("reward_code_renew_enabled", False)
+                and int(cfg.get("reward_code_renew_weight", 0)) > 0
+            ):
                 options.append(
                     RewardOption(
                         category=LuckyRewardCategory.CODE,
@@ -483,9 +497,7 @@ class GameService:
             if round_obj.topic_id is not None:
                 send_kwargs["reply_to"] = round_obj.topic_id
             try:
-                sent = await client.send_message(
-                    round_obj.chat_id, text, **send_kwargs
-                )
+                sent = await client.send_message(round_obj.chat_id, text, **send_kwargs)
                 msg_id = getattr(sent, "id", None)
                 if isinstance(msg_id, int):
                     round_obj.message_id = msg_id
@@ -675,6 +687,7 @@ class GameService:
                 id=job_id,
                 replace_existing=True,
                 jobstore="memory",
+                misfire_grace_time=None,
             )
         except Exception:  # pylint: disable=broad-exception-caught
             with contextlib.suppress(Exception):
@@ -685,6 +698,7 @@ class GameService:
                     args=args,
                     id=job_id,
                     replace_existing=True,
+                    misfire_grace_time=None,
                 )
 
     def _schedule_timeout_job(self, round_obj: GameRound) -> None:
@@ -811,7 +825,9 @@ class GameService:
             lines.append(TelegramMessage.render_markdown(t"{meta_line}"))
             if stage >= 2:
                 if overview:
-                    lines.append(TelegramMessage.render_markdown(t"📝 简介：{overview}"))
+                    lines.append(
+                        TelegramMessage.render_markdown(t"📝 简介：{overview}")
+                    )
                 if people:
                     people_text = " / ".join(people)
                     lines.append(
@@ -869,9 +885,7 @@ class GameService:
         return "\n".join(lines), (buttons or None)
 
     @staticmethod
-    def _format_user_mentions(
-        user_ids: Sequence[int], names: dict[str, str]
-    ) -> str:
+    def _format_user_mentions(user_ids: Sequence[int], names: dict[str, str]) -> str:
         """将用户 ID 列表格式化为经过 Markdown 安全转义的 Telegram 提及串。"""
         return "、".join(
             TelegramMessage.render_markdown(
@@ -916,9 +930,7 @@ class GameService:
                 lines.extend(recent_logs[-3:])
         else:
             lines.append(
-                TelegramMessage.render_markdown(
-                    t"💣 **【数字炸弹 · {ended_reason}】**"
-                )
+                TelegramMessage.render_markdown(t"💣 **【数字炸弹 · {ended_reason}】**")
             )
             lines.append(f"本局炸弹数字：**`{bomb}`**（共安全报数 {safe_count} 次）")
             exploded_uid = state.get("exploded_user_id")
@@ -1137,8 +1149,11 @@ class GameService:
         elif round_obj.game_type == GameType.QUIZ:
             text, buttons = self._render_quiz_card(round_obj, state, [])
             file_obj = (
-                render_quiz_image(
-                    initial_image_bytes, blur_radius=18.0, filename="quiz_stage1.jpg"
+                await asyncio.to_thread(
+                    render_quiz_image,
+                    initial_image_bytes,
+                    blur_radius=18.0,
+                    filename="quiz_stage1.jpg",
                 )
                 if initial_image_bytes
                 else None
@@ -1190,16 +1205,28 @@ class GameService:
                 return False, "聊天掉落与限时小游戏功能未开启。", None
 
             existing = await self.game_repo.get_active_round(chat_id)
+            if existing is not None and self.clock() >= existing.expires_at:
+                # 超时任务丢失时自动补做结算，避免残留局永久阻塞新开局
+                await self._settle_timeout_locked(existing)
+                existing = None
             if existing is not None:
                 self.drop_state.has_active_round = True
                 title = GAME_TYPE_LABELS.get(existing.game_type, existing.game_type)
-                return False, f"当前已有进行中的游戏局（{title}），请等待结束后再开新局。", None
+                return (
+                    False,
+                    f"当前已有进行中的游戏局（{title}），请等待结束后再开新局。",
+                    None,
+                )
 
             standard_options = self.build_reward_options(cfg, tier="standard")
             if not await self.reward_service.has_any_system_reward_available(
                 standard_options
             ):
-                return False, "当前系统开关与奖池配置下没有任何可用奖励，无法开局。", None
+                return (
+                    False,
+                    "当前系统开关与奖池配置下没有任何可用奖励，无法开局。",
+                    None,
+                )
 
             webapp_ready = is_sudoku_webapp_configured()
             candidates: list[tuple[GameType, int]] = []
@@ -1262,11 +1289,17 @@ class GameService:
             self.drop_state.has_active_round = True
             if initial_image_bytes is not None and chosen_type == GameType.QUIZ:
                 self.drop_state.quiz_images[round_obj.id] = initial_image_bytes
-            await self._send_initial_round_card(
-                round_obj, prepared_state, initial_image_bytes=initial_image_bytes
-            )
-            await self.game_repo.save_round(round_obj)
+            # 先登记超时任务再发卡片，保证发送阶段出错时本局仍会按时收口
             self._schedule_timeout_job(round_obj)
+            try:
+                await self._send_initial_round_card(
+                    round_obj, prepared_state, initial_image_bytes=initial_image_bytes
+                )
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                logger.exception("发送游戏局 {} 开局卡片失败，已取消本局", round_obj.id)
+                await self._abort_unsent_round_locked(round_obj)
+                return False, f"开局卡片发送失败，本局已取消：{exc}", None
+            await self.game_repo.save_round(round_obj)
             if chosen_type == GameType.QUIZ:
                 self._schedule_quiz_stage_jobs(round_obj, duration_seconds)
             bucket = self.drop_state.get_topic_bucket(topic_id)
@@ -1661,9 +1694,7 @@ class GameService:
                 return None
 
             if self.clock() >= round_obj.expires_at:
-                await self._finalize_round_locked(
-                    round_obj, status=GameRoundStatus.EXPIRED, ended_reason="时间到"
-                )
+                await self._settle_timeout_locked(round_obj)
                 return None
 
             cfg = await self._resolve_round_config(round_obj)
@@ -1735,8 +1766,11 @@ class GameService:
             text, buttons = self._render_quiz_card(round_obj, state, [])
             raw_img = self.drop_state.quiz_images.get(round_obj.id)
             file_obj = (
-                render_quiz_image(
-                    raw_img, blur_radius=7.0, filename=f"quiz_stage{target_stage}.jpg"
+                await asyncio.to_thread(
+                    render_quiz_image,
+                    raw_img,
+                    blur_radius=7.0,
+                    filename=f"quiz_stage{target_stage}.jpg",
                 )
                 if raw_img and target_stage == 2
                 else None
@@ -1797,11 +1831,7 @@ class GameService:
 
             now = self.clock()
             if now >= round_obj.expires_at:
-                await self._finalize_round_locked(
-                    round_obj,
-                    status=GameRoundStatus.SETTLED,
-                    ended_reason="时间到",
-                )
+                await self._settle_timeout_locked(round_obj)
                 return False, "手慢了一步，宝箱已截止！"
 
             cfg = await self._resolve_round_config(round_obj)
@@ -1940,12 +1970,8 @@ class GameService:
         round_obj.ended_at = now
         await self.game_repo.save_round(round_obj)
 
-        scheduler = getattr(getattr(self.app, "state", None), "scheduler", None)
-        remove_game_round_jobs(scheduler, round_obj.id)
-        self.drop_state.has_active_round = False
+        raw_quiz_img = self._clear_round_runtime(round_obj.id)
         self.drop_state.last_round_ended_at = now
-        self.drop_state.last_card_edit_at.pop(round_obj.id, None)
-        raw_quiz_img = self.drop_state.quiz_images.pop(round_obj.id, None)
 
         state = _parse_json_dict(round_obj.state_json)
         awards = await self.game_repo.list_awards_for_round(round_obj.id)
@@ -1961,8 +1987,11 @@ class GameService:
                 round_obj, state, awards, ended_reason=ended_reason
             )
             if raw_quiz_img:
-                file_obj = render_quiz_image(
-                    raw_quiz_img, blur_radius=0.0, filename="quiz_reveal.jpg"
+                file_obj = await asyncio.to_thread(
+                    render_quiz_image,
+                    raw_quiz_img,
+                    blur_radius=0.0,
+                    filename="quiz_reveal.jpg",
                 )
         elif round_obj.game_type == GameType.BOMB:
             text, buttons = self._render_bomb_card(
@@ -1983,9 +2012,22 @@ class GameService:
                 force=True,
             )
 
-    async def cancel_active_round(
-        self, cancelled_by_user_id: int
-    ) -> tuple[bool, str]:
+    async def _abort_unsent_round_locked(self, round_obj: GameRound) -> None:
+        """取消主群卡片未能发出的游戏局，仅清理状态与定时任务，不再尝试编辑卡片。"""
+        round_obj.status = GameRoundStatus.CANCELLED.value
+        round_obj.ended_at = self.clock()
+        await self.game_repo.save_round(round_obj)
+        self._clear_round_runtime(round_obj.id)
+
+    def _clear_round_runtime(self, round_id: int) -> bytes | None:
+        """移除游戏局的定时任务与内存标记，返回其缓存的竞猜原图（如有）。"""
+        scheduler = getattr(getattr(self.app, "state", None), "scheduler", None)
+        remove_game_round_jobs(scheduler, round_id)
+        self.drop_state.has_active_round = False
+        self.drop_state.last_card_edit_at.pop(round_id, None)
+        return self.drop_state.quiz_images.pop(round_id, None)
+
+    async def cancel_active_round(self, cancelled_by_user_id: int) -> tuple[bool, str]:
         """管理员强制中止当前进行中的游戏局并清理按钮与定时任务。
 
         Args:
@@ -2021,35 +2063,20 @@ class GameService:
             round_obj = await self.game_repo.get_round_by_id(round_id)
             if round_obj is None or round_obj.status != GameRoundStatus.ACTIVE:
                 return
-            awards = await self.game_repo.list_awards_for_round(round_obj.id)
-            if round_obj.game_type == GameType.CHEST:
-                final_status = (
-                    GameRoundStatus.SETTLED if awards else GameRoundStatus.EXPIRED
-                )
-                reason = "时间到" if awards else "无人领取已结束"
-                await self._finalize_round_locked(
-                    round_obj,
-                    status=final_status,
-                    ended_reason=reason,
-                )
-            elif round_obj.game_type == GameType.QUIZ:
-                await self._finalize_round_locked(
-                    round_obj,
-                    status=GameRoundStatus.EXPIRED,
-                    ended_reason="时间到，无人猜中",
-                )
-            elif round_obj.game_type == GameType.BOMB:
-                await self._settle_bomb_timeout_locked(round_obj)
-            elif round_obj.game_type == GameType.SUDOKU:
-                final_status = (
-                    GameRoundStatus.SETTLED if awards else GameRoundStatus.EXPIRED
-                )
-                reason = "时间到，结榜公布" if awards else "时间到，无人解出"
-                await self._finalize_round_locked(
-                    round_obj,
-                    status=final_status,
-                    ended_reason=reason,
-                )
+            await self._settle_timeout_locked(round_obj)
+
+    async def _settle_timeout_locked(self, round_obj: GameRound) -> None:
+        """在持锁状态下按玩法规则结算已到截止时间的游戏局。"""
+        if round_obj.game_type == GameType.BOMB:
+            await self._settle_bomb_timeout_locked(round_obj)
+            return
+        awards = await self.game_repo.list_awards_for_round(round_obj.id)
+        settled_reason, expired_reason = _TIMEOUT_REASONS[GameType(round_obj.game_type)]
+        await self._finalize_round_locked(
+            round_obj,
+            status=GameRoundStatus.SETTLED if awards else GameRoundStatus.EXPIRED,
+            ended_reason=settled_reason if awards else expired_reason,
+        )
 
     async def _expire_sudoku_if_past_deadline_locked(
         self, round_obj: GameRound, now: datetime
@@ -2057,14 +2084,7 @@ class GameService:
         """在持锁状态下检查数独局是否已过截止时间，若超时则立即结榜并返回 ``True``。"""
         if round_obj.status != GameRoundStatus.ACTIVE or now < round_obj.expires_at:
             return False
-        awards_now = await self.game_repo.list_awards_for_round(round_obj.id)
-        await self._finalize_round_locked(
-            round_obj,
-            status=(
-                GameRoundStatus.SETTLED if awards_now else GameRoundStatus.EXPIRED
-            ),
-            ended_reason="时间到，结榜公布" if awards_now else "时间到，无人解出",
-        )
+        await self._settle_timeout_locked(round_obj)
         return True
 
     async def get_current_sudoku_round_view(
@@ -2111,9 +2131,7 @@ class GameService:
                 not await self._expire_sudoku_if_past_deadline_locked(round_obj, now)
                 and round_obj.status == GameRoundStatus.ACTIVE
             ):
-                first_viewed: dict[str, str] = state.setdefault(
-                    "first_viewed_at", {}
-                )
+                first_viewed: dict[str, str] = state.setdefault("first_viewed_at", {})
                 if str(user_id) not in first_viewed:
                     first_viewed[str(user_id)] = now.isoformat()
                     round_obj.state_json = json.dumps(state, ensure_ascii=False)

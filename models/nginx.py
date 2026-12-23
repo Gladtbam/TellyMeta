@@ -165,7 +165,8 @@ class Nginx(BaseModel):
         validation_alias=AliasChoices("url", "request_uri", "uri"),
     )
     status: int
-    body_bytes_sent: int  # 实际发出响应体字节数
+    # 实际发出响应体字节数；上限 1 PiB 用于拒绝会撑爆 64 位整型列的异常值
+    body_bytes_sent: int = Field(ge=0, le=2**50)
     http_range: str | None = Field(
         default="",
         validation_alias=AliasChoices("http_range", "range"),
@@ -263,7 +264,7 @@ class Nginx(BaseModel):
         if isinstance(self.server_id, int):
             return self.server_id if self.server_id > 0 else None
         text = self.server_id.strip()
-        if text.isdigit():
+        if text.isdecimal():
             val = int(text)
             return val if val > 0 else None
         return None
@@ -280,8 +281,10 @@ class Nginx(BaseModel):
         if not cleaned:
             return None
         if "://" in cleaned:
-            parsed = urlparse(cleaned)
-            return parsed.netloc.lower() or None
+            try:
+                return urlparse(cleaned).netloc.lower() or None
+            except ValueError:
+                return None
         return cleaned.lower()
 
     @property
@@ -305,8 +308,8 @@ class Nginx(BaseModel):
         if not parts:
             return None
 
-        # 兼容 /emby/... 前缀与无前缀路径；音视频流路径至少包含 <resource>/<item_id>/<segment> 三段
-        offset = 1 if parts[0].lower() == "emby" else 0
+        # 兼容 /emby/...、/jellyfin/... 前缀与无前缀路径；音视频流路径至少包含 <resource>/<item_id>/<segment> 三段
+        offset = 1 if parts[0].lower() in {"emby", "jellyfin"} else 0
         if len(parts) - offset < 3:
             return None
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import re
 import unicodedata
@@ -93,6 +94,12 @@ def build_title_mask_hint(title: str) -> str:
         return f"《{compact}》（共 1 字）"
     masked = compact[0] + "◯" * (len(compact) - 1)
     return f"《{masked}》（共 {len(compact)} 字）"
+
+
+def _decode_image(raw_bytes: bytes) -> None:
+    """完整解码图片，数据损坏或被截断时抛出异常。"""
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        img.load()
 
 
 def render_quiz_image(
@@ -378,9 +385,8 @@ async def pick_quiz_media_candidate(
                     candidate_bytes = None
                 if candidate_bytes:
                     try:
-                        # 验证字节流确实可被 Pillow 正常解码
-                        with Image.open(io.BytesIO(candidate_bytes)) as img:
-                            img.verify()
+                        # 完整解码一次：verify() 不读取像素数据，发现不了被截断的图片
+                        await asyncio.to_thread(_decode_image, candidate_bytes)
                         image_bytes = candidate_bytes
                         break
                     except Exception:  # pylint: disable=broad-exception-caught

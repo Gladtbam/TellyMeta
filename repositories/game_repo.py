@@ -36,8 +36,12 @@ class GameRepository:
         return result.scalar_one_or_none()
 
     async def get_round_by_id(self, round_id: int) -> GameRound | None:
-        """按主键查询游戏局记录。"""
-        return await self.session.get(GameRound, round_id)
+        """按主键查询游戏局最新记录。
+
+        强制刷新会话内已缓存的同主键对象：调用方在等待 ``round_lock`` 之前可能已加载过该局，
+        直接复用缓存会把已结榜的局误判为进行中，造成重复发奖。
+        """
+        return await self.session.get(GameRound, round_id, populate_existing=True)
 
     async def list_all_active_rounds(self) -> list[GameRound]:
         """列出全部仍处于 ``active`` 状态的游戏局（供启动恢复扫描收口使用）。"""
@@ -104,9 +108,7 @@ class GameRepository:
         await self.session.refresh(round_obj)
         return round_obj
 
-    async def count_user_awards_since(
-        self, user_id: int, since_utc: datetime
-    ) -> int:
+    async def count_user_awards_since(self, user_id: int, since_utc: datetime) -> int:
         """统计指定 Telegram 用户自 ``since_utc`` 以来的累计获奖次数。"""
         stmt = select(func.count(GameAwardRecord.id)).where(
             GameAwardRecord.user_id == user_id,

@@ -370,10 +370,7 @@ class CommunityRewardService:
         """为目标 Telegram 用户直接增加社区积分（仅在全局积分启用且分值 > 0 时生效）。"""
         if amount <= 0 or not await self.config_repo.is_points_enabled():
             return None
-        user = await self.telegram_repo.get_or_create(user_id)
-        user.score = int(user.score) + int(amount)
-        await self.session.commit()
-        await self.session.refresh(user)
+        await self.telegram_repo.update_score(user_id, int(amount))
         return GrantedReward(
             granted=True,
             category=LuckyRewardCategory.POINTS,
