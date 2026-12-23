@@ -27,7 +27,6 @@ from core.economy_policy import (
 )
 from core.media_utils import get_account_lock
 from core.scheduler_jobs import (
-    clear_traffic_unsuspend_job,
     schedule_account_lifecycle_jobs,
     schedule_traffic_unsuspend_retry,
 )
@@ -52,6 +51,10 @@ from services.media_service import (
 from services.notification_renderer import ExternalServerErrorPayload
 from services.notification_service import NotificationService
 from services.traffic_service import flush_app_traffic
+from services.traffic_suspension import (
+    SuspensionStatus,
+    release_traffic_suspension_locked,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -607,47 +610,30 @@ class CommunityRewardService:
                 retry_scheduled = False
                 upstream_error = False
                 if was_suspended and (bal.total_remaining_bytes or 0) > 0:
-                    target_disabled = compute_external_disabled_state(
-                        is_banned=still_banned,
-                        is_traffic_suspended=False,
+                    release = await release_traffic_suspension_locked(
+                        fresh_mu,
+                        fresh_srv,
+                        media_clients=self.media_clients,
+                        scheduler=scheduler,
+                        log_context=log_context,
                     )
-                    if not target_disabled:
-                        outcome = await sync_external_disabled_state(
-                            self.media_clients.get(sid),
-                            media_id=fresh_mu.media_id,
-                            target_disabled=False,
-                            treat_404_as_synced=True,
-                            log_context=log_context,
-                            user_id=uid,
-                            server_id=sid,
+                    unsuspended = release.restored
+                    if release.status == SuspensionStatus.RETRYABLE_ERROR:
+                        upstream_error = True
+                        retry_scheduled = True
+                        schedule_traffic_unsuspend_retry(
+                            scheduler,
+                            uid,
+                            sid,
+                            run_date=utc_now() + timedelta(minutes=15),
                         )
-                        if outcome.ok:
-                            fresh_mu.is_traffic_suspended = False
-                            clear_traffic_unsuspend_job(scheduler, uid, sid)
-                            unsuspended = True
-                        else:
-                            upstream_error = True
-                            retry_scheduled = True
-                            schedule_traffic_unsuspend_retry(
-                                scheduler,
-                                uid,
-                                sid,
-                                run_date=utc_now() + timedelta(minutes=15),
-                            )
-                            await self._emit_upstream_ops_alert(
-                                server=fresh_srv,
-                                operation=log_context,
-                                error_message=(
-                                    str(outcome.error)
-                                    if outcome.error is not None
-                                    else "流量包解封外部媒体账号失败"
-                                ),
-                                source_key=f"reward_traffic_unsuspend:{sid}",
-                            )
-                    else:
-                        # 账号同时处于过期封禁时仅清除超流标记，严禁外部解封（ADR-0002）
-                        fresh_mu.is_traffic_suspended = False
-                        clear_traffic_unsuspend_job(scheduler, uid, sid)
+                        error = release.external.error if release.external else None
+                        await self._emit_upstream_ops_alert(
+                            server=fresh_srv,
+                            operation=log_context,
+                            error_message=str(error or "流量包解封外部媒体账号失败"),
+                            source_key=f"reward_traffic_unsuspend:{sid}",
+                        )
 
                 try:
                     await self.media_repo.session.commit()

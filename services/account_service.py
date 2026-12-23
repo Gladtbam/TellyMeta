@@ -87,6 +87,11 @@ from services.registration_announcement_service import (
     sync_registration_announcement,
 )
 from services.traffic_service import flush_app_traffic
+from services.traffic_suspension import (
+    SuspensionRelease,
+    SuspensionStatus,
+    release_traffic_suspension_locked,
+)
 from services.user_service import Result
 from services.watch_time_service import evaluate_watch_time_renewal
 
@@ -1462,13 +1467,6 @@ class AccountService:
             return Result(True, msg, extra_data={"auto_renew": target_state})
 
     @staticmethod
-    def _sync_traffic_alert_flags_locked(
-        media_user: MediaUser, bal: TrafficBalance
-    ) -> None:
-        """依据最新有效配额与剩余余额刷新 80%/100% 配额预警去重标记。"""
-        sync_traffic_alert_flags(media_user, bal)
-
-    @staticmethod
     def _should_release_suspension_locked(
         global_traffic_on: bool,
         srv: ServerInstance | None,
@@ -1586,39 +1584,29 @@ class AccountService:
                     await self.telegram_repo.update_score(user_id, total_cost)
                     return Result(False, "媒体账号状态已变更，已退回积分。")
 
-                was_suspended = bool(fresh_mu.is_traffic_suspended)
                 still_banned = bool(fresh_mu.is_banned)
-                target_disabled = compute_external_disabled_state(
-                    is_banned=still_banned,
-                    is_traffic_suspended=False,
+                release = await self._release_suspension_locked(
+                    fresh_mu,
+                    server,
+                    log_context="兑换流量包解除超流停用",
+                    treat_404_as_synced=False,
                 )
-                should_unban_external = was_suspended and not target_disabled
-
-                if should_unban_external:
-                    outcome = await sync_external_disabled_state(
-                        self.media_clients.get(server_id),
-                        media_id=fresh_mu.media_id,
-                        target_disabled=False,
-                        log_context="兑换流量包解除超流停用",
-                        user_id=user_id,
-                        server_id=server_id,
-                    )
-                    if not outcome.ok:
-                        await self.telegram_repo.update_score(user_id, total_cost)
-                        if outcome.missing_client:
-                            return Result(
-                                False,
-                                "兑换失败，服务器客户端未连接，积分已退回，请稍后重试。",
-                            )
+                if release.status == SuspensionStatus.RETRYABLE_ERROR:
+                    await self.telegram_repo.update_score(user_id, total_cost)
+                    if release.external is not None and release.external.missing_client:
                         return Result(
                             False,
-                            "兑换失败，恢复媒体账号状态时出错，积分已退回，请联系管理员。",
+                            "兑换失败，服务器客户端未连接，积分已退回，请稍后重试。",
                         )
+                    return Result(
+                        False,
+                        "兑换失败，恢复媒体账号状态时出错，积分已退回，请联系管理员。",
+                    )
+                should_unban_external = release.restored
 
                 fresh_mu.traffic_pack_bytes = (
                     max(0, int(fresh_mu.traffic_pack_bytes or 0)) + added_bytes
                 )
-                fresh_mu.is_traffic_suspended = False
 
                 bal = calculate_traffic_balances(
                     server.traffic_quota_bytes,
@@ -1626,7 +1614,7 @@ class AccountService:
                     fresh_mu.cycle_traffic_bytes,
                     fresh_mu.traffic_pack_bytes,
                 )
-                self._sync_traffic_alert_flags_locked(fresh_mu, bal)
+                sync_traffic_alert_flags(fresh_mu, bal)
 
                 await self.media_repo.session.commit()
                 await self.media_repo.session.refresh(fresh_mu)
@@ -2352,15 +2340,17 @@ class AccountService:
                 if not should_release:
                     continue
 
-                self._sync_traffic_alert_flags_locked(fresh_mu, bal)
+                sync_traffic_alert_flags(fresh_mu, bal)
                 was_banned = bool(fresh_mu.is_banned)
 
-                status = await self._clear_or_sync_traffic_suspension_locked(
-                    fresh_mu,
-                    fresh_srv,
-                    log_context="释放超流停用外部解封",
-                )
-                if status == "cleared":
+                status = (
+                    await self._release_suspension_locked(
+                        fresh_mu,
+                        fresh_srv,
+                        log_context="释放超流停用外部解封",
+                    )
+                ).status
+                if status == SuspensionStatus.CLEARED:
                     await self.media_repo.session.commit()
                     released_count += 1
                     srv_name = (
@@ -2385,7 +2375,7 @@ class AccountService:
                             source_key=f"traffic_unsuspended:{uid}:{sid}:server_policy_change",
                         )
                     )
-                elif status == "retryable_error":
+                elif status == SuspensionStatus.RETRYABLE_ERROR:
                     failed_count += 1
                     schedule_traffic_unsuspend_retry(
                         self._get_scheduler(),
@@ -2491,24 +2481,26 @@ class AccountService:
             should_release, bal = self._should_release_suspension_locked(
                 global_traffic_on, fresh_srv, fresh_mu
             )
-            self._sync_traffic_alert_flags_locked(fresh_mu, bal)
+            sync_traffic_alert_flags(fresh_mu, bal)
 
             was_suspended = bool(fresh_mu.is_traffic_suspended)
             unsuspended = False
             retry_scheduled = False
             cleared_while_banned = False
             if was_suspended and should_release:
-                status = await self._clear_or_sync_traffic_suspension_locked(
-                    fresh_mu,
-                    fresh_srv,
-                    log_context="管理员当期流量调额解封",
-                )
-                if status == "cleared":
+                status = (
+                    await self._release_suspension_locked(
+                        fresh_mu,
+                        fresh_srv,
+                        log_context="管理员当期流量调额解封",
+                    )
+                ).status
+                if status == SuspensionStatus.CLEARED:
                     if fresh_mu.is_banned:
                         cleared_while_banned = True
                     else:
                         unsuspended = True
-                elif status == "retryable_error":
+                elif status == SuspensionStatus.RETRYABLE_ERROR:
                     retry_scheduled = True
                     schedule_traffic_unsuspend_retry(
                         scheduler,
@@ -2618,62 +2610,23 @@ class AccountService:
         """在执行账期重置、切换流量开关或管理员调额前尽力将内存中的在途流量增量刷盘。"""
         await flush_app_traffic(self.app)
 
-    async def _clear_or_sync_traffic_suspension_locked(
+    async def _release_suspension_locked(
         self,
         fresh_mu: MediaUser,
         fresh_srv: ServerInstance | None,
         *,
         log_context: str,
-    ) -> Literal["cleared", "not_suspended", "server_disabled", "retryable_error"]:
-        """在单账号串行锁内统一判定并清除超流停用标记，遵循 ADR-0002 双状态隔离原则。
-
-        若账号同时处于过期封禁（``is_banned=True``），仅清除 ``is_traffic_suspended`` 而不唤醒
-        外部账户；若账号未封禁，则仅在所属服务器启用且外部媒体服务器成功恢复后才清除标记。
-
-        Args:
-            fresh_mu: 锁内强制刷新的媒体账号对象。
-            fresh_srv: 锁内强制刷新的服务器实例对象。
-            log_context: 同步外部状态时的中文日志上下文说明。
-
-        Returns:
-            ``"cleared"``、``"not_suspended"``、``"server_disabled"`` 或 ``"retryable_error"``。
-        """
-        uid = int(fresh_mu.id)
-        sid = int(fresh_mu.server_id)
-        scheduler = self._get_scheduler()
-
-        if not fresh_mu.is_traffic_suspended:
-            clear_traffic_unsuspend_job(scheduler, uid, sid)
-            return "not_suspended"
-
-        keep_disabled = compute_external_disabled_state(
-            is_banned=bool(fresh_mu.is_banned),
-            is_traffic_suspended=False,
-        )
-        if keep_disabled:
-            # 仍处于过期封禁时仅安全清除超流标记，绝不在外部媒体服解封（遵循 ADR-0002）
-            fresh_mu.is_traffic_suspended = False
-            clear_traffic_unsuspend_job(scheduler, uid, sid)
-            return "cleared"
-
-        if fresh_srv is None or not fresh_srv.is_enabled:
-            # 已停用或已下线服务器不再保留运行期客户端，跳过外部通信以避免产生无效告警
-            return "server_disabled"
-
-        outcome = await sync_external_disabled_state(
-            self.media_clients.get(sid),
-            media_id=fresh_mu.media_id,
-            target_disabled=False,
-            treat_404_as_synced=True,
+        treat_404_as_synced: bool = True,
+    ) -> SuspensionRelease:
+        """在账号锁内解除超流停用，规则见 :func:`release_traffic_suspension_locked`。"""
+        return await release_traffic_suspension_locked(
+            fresh_mu,
+            fresh_srv,
+            media_clients=self.media_clients,
+            scheduler=self._get_scheduler(),
             log_context=log_context,
-            user_id=uid,
-            server_id=sid,
+            treat_404_as_synced=treat_404_as_synced,
         )
-        if outcome.ok:
-            fresh_mu.is_traffic_suspended = False
-            clear_traffic_unsuspend_job(scheduler, uid, sid)
-            return "cleared"
-        return "retryable_error"
 
     async def _reset_single_account_traffic_locked(
         self,
@@ -2742,11 +2695,13 @@ class AccountService:
         fresh_mu.cycle_started_at = new_started_at
         fresh_mu.next_reset_at = new_next_reset_at
 
-        unsuspend_status = await self._clear_or_sync_traffic_suspension_locked(
-            fresh_mu,
-            fresh_srv,
-            log_context="账期重置解除超流停用",
-        )
+        unsuspend_status = (
+            await self._release_suspension_locked(
+                fresh_mu,
+                fresh_srv,
+                log_context="账期重置解除超流停用",
+            )
+        ).status
 
         await self.media_repo.session.commit()
         await self.media_repo.session.refresh(fresh_mu)
@@ -2758,7 +2713,7 @@ class AccountService:
             sid = int(fresh_mu.server_id)
             economy = EffectiveEconomyContext.from_cache(fresh_srv)
             # 当超流停用在本期重置时清除（即便账号仍处于过期封禁状态）也需明确告知已解除超流停用
-            if was_suspended and unsuspend_status == "cleared":
+            if was_suspended and unsuspend_status == SuspensionStatus.CLEARED:
                 pending_notifications.append(
                     _PendingAccountNotification(
                         payload=TrafficUnsuspendedPayload(
@@ -2796,7 +2751,7 @@ class AccountService:
                     )
                 )
 
-        if unsuspend_status == "retryable_error" and srv_enabled:
+        if unsuspend_status == SuspensionStatus.RETRYABLE_ERROR and srv_enabled:
             return "reset_retry_unsuspend"
         return "reset"
 
@@ -2823,14 +2778,16 @@ class AccountService:
         if not should_release:
             return False
 
-        self._sync_traffic_alert_flags_locked(fresh_mu, bal)
+        sync_traffic_alert_flags(fresh_mu, bal)
 
-        status = await self._clear_or_sync_traffic_suspension_locked(
-            fresh_mu,
-            fresh_srv,
-            log_context="兜底巡检解除残余超流停用",
-        )
-        if status != "cleared":
+        status = (
+            await self._release_suspension_locked(
+                fresh_mu,
+                fresh_srv,
+                log_context="兜底巡检解除残余超流停用",
+            )
+        ).status
+        if status != SuspensionStatus.CLEARED:
             return False
 
         await self.media_repo.session.commit()
@@ -3127,13 +3084,20 @@ class AccountService:
             now = self._now()
             was_suspended = bool(fresh_mu.is_traffic_suspended)
             was_banned = bool(fresh_mu.is_banned)
-            # 仅当当前周期尚未再度超流耗尽或账期已推入新周期后允许释放
-            status = await self._clear_or_sync_traffic_suspension_locked(
-                fresh_mu,
-                fresh_srv,
-                log_context="账期重置后延迟重试解除超流停用",
+            # 重试登记后账号可能已再度耗尽当期流量，仅在仍满足释放条件时解除
+            should_release, _ = self._should_release_suspension_locked(
+                ConfigRepository.is_traffic_enabled_from_cache(), fresh_srv, fresh_mu
             )
-            if status == "cleared":
+            if was_suspended and not should_release:
+                return "skipped"
+            status = (
+                await self._release_suspension_locked(
+                    fresh_mu,
+                    fresh_srv,
+                    log_context="账期重置后延迟重试解除超流停用",
+                )
+            ).status
+            if status == SuspensionStatus.CLEARED:
                 await self.media_repo.session.commit()
                 await self.media_repo.session.refresh(fresh_mu)
                 schedule_account_lifecycle_jobs(scheduler, fresh_mu, now=now)
@@ -3147,7 +3111,7 @@ class AccountService:
                         economy=EffectiveEconomyContext.from_cache(fresh_srv),
                     )
                 result_status = "released"
-            elif status == "retryable_error":
+            elif status == SuspensionStatus.RETRYABLE_ERROR:
                 return "retryable_error"
             else:
                 return "skipped"
