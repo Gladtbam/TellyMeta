@@ -36,7 +36,8 @@ from repositories.binding_repo import BindingRepository
 from repositories.config_repo import ConfigRepository
 from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
-from services.account_service import AccountService, format_traffic_release_summary
+from services.account_service import AccountService
+from services.accounts.traffic import format_traffic_release_summary
 from services.media_service import MediaService
 from services.notification_service import resolve_tg_display_names
 from services.server_clients import (

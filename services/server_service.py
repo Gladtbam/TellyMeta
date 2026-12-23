@@ -26,7 +26,8 @@ from models.schemas import (
 )
 from repositories.notification_repo import NotificationRouteRepository
 from repositories.server_repo import ServerRepository
-from services.account_service import AccountService, format_traffic_release_summary
+from services.account_service import AccountService
+from services.accounts.traffic import format_traffic_release_summary
 from services.registration_announcement_service import (
     CloseReason,
     close_pinned_announcement_before_delete,

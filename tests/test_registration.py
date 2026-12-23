@@ -8,9 +8,9 @@ import httpx2
 import pytest
 from sqlalchemy import select
 
-import services.account_service as account_module
 from core.database import async_session
 from models.orm import ServerInstance, UsedVerification
+from services.accounts import external_verification
 from tests.support import MEDIA_KINDS, NORMAL_LIBRARY, NSFW_LIBRARY, AppEnv
 
 QUERY_PREFIX = "https://example.com/verify?code="
@@ -54,9 +54,11 @@ def site(monkeypatch: pytest.MonkeyPatch) -> VerifySite:
         def __init__(self, **kwargs: object) -> None:
             super().__init__(transport=httpx2.MockTransport(fake.handle), **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(account_module, "AsyncClient", Client)
+    monkeypatch.setattr(external_verification, "AsyncClient", Client)
     monkeypatch.setattr(
-        account_module.AccountService, "_is_safe_url", staticmethod(lambda _url: True)
+        external_verification.ExternalVerification,
+        "_is_safe_url",
+        staticmethod(lambda _url: True),
     )
     return fake
 
