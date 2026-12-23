@@ -9,16 +9,25 @@
         --source /var/lib/tellymeta/tellymeta.db \\
         --target postgresql+asyncpg://user:pass@127.0.0.1:5432/tellymeta
 
+    # 将每日备份恢复到 PostgreSQL，覆盖现有数据
+    uv run python -m scripts.migrate_db \\
+        --source /var/lib/tellymeta/backups/tellymeta_20261223.db --truncate
+
     # 清空目标库已有数据后重新迁移
     uv run python -m scripts.migrate_db --truncate
 """
 
 import argparse
 import asyncio
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import BigInteger, Integer, literal_column, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -31,6 +40,7 @@ from core.database import (
     is_sqlite_url,
     normalize_async_database_url,
 )
+from core.table_copy import copy_all_tables
 from models.orm import Base
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -55,12 +65,39 @@ def mask_database_url(url: str) -> str:
         return url
 
 
-def run_target_alembic_migrations(target_url: str) -> None:
-    """在目标数据库上执行 Alembic 迁移至最新版本"""
-    alembic_cfg = Config(str(ROOT_DIR / "alembic.ini"))
-    alembic_cfg.set_main_option("script_location", str(ROOT_DIR / "alembic"))
-    alembic_cfg.attributes["sqlalchemy.url"] = target_url
-    command.upgrade(alembic_cfg, "head")
+def _alembic_config(url: str) -> Config:
+    config = Config(str(ROOT_DIR / "alembic.ini"))
+    config.set_main_option("script_location", str(ROOT_DIR / "alembic"))
+    config.attributes["sqlalchemy.url"] = url
+    return config
+
+
+def upgrade_schema(url: str) -> None:
+    """将数据库的表结构升级到当前程序的版本"""
+    command.upgrade(_alembic_config(url), "head")
+
+
+@contextmanager
+def current_schema(source_url: str) -> Iterator[str]:
+    """源库是旧版本的 SQLite（如升级前的备份）时，改用升级后的临时副本，不改动原文件"""
+    database = make_url(source_url).database
+    if not is_sqlite_url(source_url) or not database or not Path(database).is_file():
+        yield source_url
+        return
+    head = ScriptDirectory.from_config(_alembic_config(source_url)).get_current_head()
+    with closing(sqlite3.connect(database)) as source:
+        row = source.execute("SELECT version_num FROM alembic_version").fetchone()
+        if row and row[0] == head:
+            yield source_url
+            return
+        print("源数据库是旧版本，正在升级临时副本（不改动原文件）...")
+        with TemporaryDirectory(prefix="tellymeta-") as directory:
+            copy = Path(directory) / "source.db"
+            with closing(sqlite3.connect(copy)) as target:
+                source.backup(target)
+            copy_url = f"sqlite+aiosqlite:///{copy}"
+            upgrade_schema(copy_url)
+            yield copy_url
 
 
 _ALEMBIC_SEEDED_TABLES = frozenset({"notification_routes"})
@@ -145,53 +182,7 @@ async def migrate_database(
                     for table in reversed(tables):
                         await dst_conn.execute(table.delete())
 
-                for table in tables:
-                    if counts[table.name] == 0:
-                        continue
-                    result = await src_conn.execute(select(table))
-                    rows = [dict(r) for r in result.mappings().all()]
-
-                    # 识别自引用可空外键（如 server_instances.qb_server_id），先置空插入再回填，避免同表行序导致的外键冲突
-                    self_fk_cols = [
-                        fk.parent.name
-                        for fk in table.foreign_keys
-                        if fk.column.table.name == table.name and fk.parent.nullable
-                    ]
-                    pk_cols = [col.name for col in table.primary_key.columns]
-                    deferred_updates: list[dict[str, Any]] = []
-                    if self_fk_cols and pk_cols:
-                        insert_rows: list[dict[str, Any]] = []
-                        for row in rows:
-                            if any(row.get(col) is not None for col in self_fk_cols):
-                                deferred_updates.append(
-                                    {
-                                        **{pk: row[pk] for pk in pk_cols},
-                                        **{col: row[col] for col in self_fk_cols},
-                                    }
-                                )
-                                row_copy = dict(row)
-                                for col in self_fk_cols:
-                                    row_copy[col] = None
-                                insert_rows.append(row_copy)
-                            else:
-                                insert_rows.append(row)
-                    else:
-                        insert_rows = rows
-
-                    # asyncpg 单条语句最多支持 32767 个绑定参数，按列数动态计算安全批大小
-                    col_count = max(1, len(table.columns))
-                    batch_size = max(1, min(500, 30000 // col_count))
-                    for idx in range(0, len(insert_rows), batch_size):
-                        await dst_conn.execute(
-                            table.insert(), insert_rows[idx : idx + batch_size]
-                        )
-
-                    for upd in deferred_updates:
-                        stmt = table.update()
-                        for pk in pk_cols:
-                            stmt = stmt.where(table.c[pk] == upd[pk])
-                        stmt = stmt.values(**{col: upd[col] for col in self_fk_cols})
-                        await dst_conn.execute(stmt)
+                counts = await copy_all_tables(src_conn, dst_conn)
 
                 if not is_sqlite_url(target_url):
                     await _reset_postgres_sequences(dst_conn)
@@ -243,16 +234,17 @@ def main() -> None:
 
     if not args.dry_run and not args.skip_alembic:
         print("正在目标数据库执行 Alembic 表结构迁移...")
-        run_target_alembic_migrations(target_url)
+        upgrade_schema(target_url)
 
-    counts = asyncio.run(
-        migrate_database(
-            source_url,
-            target_url,
-            truncate=args.truncate,
-            dry_run=args.dry_run,
+    with current_schema(source_url) as readable_url:
+        counts = asyncio.run(
+            migrate_database(
+                readable_url,
+                target_url,
+                truncate=args.truncate,
+                dry_run=args.dry_run,
+            )
         )
-    )
 
     mode_label = "预演统计" if args.dry_run else "迁移完成"
     print(f"=== {mode_label} ===")

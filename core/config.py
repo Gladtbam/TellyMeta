@@ -146,6 +146,7 @@ class Settings(BaseSettings):
     database_url: str = ""
     encryption_key: str = ""
     data_dir: str = ""
+    backup_copy_dir: str = ""  # 每次备份额外复制到的目录，应位于另一块磁盘
     log_dir: str = ""
 
 

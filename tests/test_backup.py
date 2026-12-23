@@ -1,0 +1,216 @@
+"""数据库备份：内容完整、可恢复，失败时保留已有备份。"""
+
+import os
+import shutil
+import sqlite3
+import time
+from collections.abc import Callable
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from core import backup, scheduler_jobs
+from tests.deployment import (
+    BEFORE_ENCRYPTION,
+    EXPECTED_READ,
+    OLD_KEY,
+    PLAINTEXT_SECRETS,
+    Deployment,
+    leaked_secrets,
+)
+
+
+def backups(directory: Path) -> list[Path]:
+    """业务库备份文件，不含定时任务库。"""
+    return [
+        p
+        for p in sorted(directory.glob("tellymeta_*.db"))
+        if not p.stem.endswith("-jobs")
+    ]
+
+
+def restore_as_sqlite(source: Path, directory: Path) -> Deployment:
+    """把备份直接当作 SQLite 数据库使用。"""
+    directory.mkdir()
+    shutil.copyfile(source, directory / "tellymeta.db")
+    return Deployment(directory)
+
+
+def test_backup_and_restore(
+    deployment: Deployment, new_deployment: Callable[[], Deployment], tmp_path: Path
+):
+    deployment.alembic("upgrade", BEFORE_ENCRYPTION)
+    deployment.seed()
+    deployment.alembic("upgrade", "head")
+    # 剧集服务器引用编号更大的下载器，恢复时被引用的行后写入
+    deployment.query("UPDATE server_instances SET qb_server_id = 3 WHERE id = 2")
+    deployment.key = OLD_KEY
+    deployment.protect()
+
+    output = deployment.run("scripts.backup_db").stdout
+    [file] = backups(deployment.directory / "backups")
+    assert str(file) in output
+    assert leaked_secrets(deployment.directory, "backups/*") == []
+
+    opened = restore_as_sqlite(file, tmp_path / "opened")
+    opened.key = OLD_KEY
+    assert "No new upgrade operations" in opened.alembic("check")
+    assert opened.read() == EXPECTED_READ
+
+    restored = new_deployment()
+    restored.key = OLD_KEY
+    target = restored.database_url or str(restored.directory / "tellymeta.db")
+    args = ("scripts.migrate_db", "--source", str(file), "--target", target)
+    for extra in ((), ("--truncate",)):
+        restored.run(*args, *extra)
+        assert restored.read() == EXPECTED_READ
+        assert restored.user_counts() == (1, 1)
+        linked = "SELECT id, qb_server_id FROM server_instances WHERE id = 2"
+        assert restored.query(linked) == [(2, 3)]
+    routes = "SELECT category, target_type FROM notification_routes ORDER BY 1, 2"
+    assert restored.query(routes) == deployment.query(routes)
+    created = restored.query(
+        "INSERT INTO server_instances (name, server_type, url, api_key, webhook_token,"
+        " webhook_token_hash,"
+        " registration_mode, registration_count_limit, registration_time_limit)"
+        " VALUES ('new', 'emby', 'http://x', '', 'x', 'h', 'default', 0, '0') RETURNING id"
+    )
+    assert created[0][0] > 3, "恢复后新增记录不能与已有编号冲突"
+
+
+def test_restore_backup_from_older_version(sqlite: Deployment, tmp_path: Path):
+    sqlite.alembic("upgrade", BEFORE_ENCRYPTION)
+    sqlite.seed()
+    source = sqlite.directory / "tellymeta.db"
+    before = source.read_bytes()
+    target = Deployment(tmp_path / "target")
+    target.directory.mkdir()
+    sqlite.run(
+        "scripts.migrate_db",
+        *("--source", str(source)),
+        *("--target", str(target.directory / "tellymeta.db")),
+    )
+    assert target.read() == EXPECTED_READ
+    assert source.read_bytes() == before, "不能改动备份文件"
+
+
+def test_extra_copy(deployment: Deployment, tmp_path: Path):
+    deployment.alembic("upgrade", "head")
+    copies = tmp_path / "other-disk"
+    deployment.copy_dir = str(copies)
+
+    failed = deployment.run("scripts.backup_db", check=False)
+    assert failed.returncode == 1
+    assert "可能是磁盘未挂载" in failed.stderr
+    assert not copies.exists(), "目录不存在时不能自动创建"
+    [local] = backups(deployment.directory / "backups")
+    assert str(local) in failed.stderr, "本地备份仍然保留"
+
+    copies.mkdir()
+    deployment.run("scripts.backup_db")
+    [copy] = backups(copies)
+    assert copy.read_bytes() == (local.parent / copy.name).read_bytes()
+    assert not list(copies.glob("*.partial"))
+
+
+def test_expired_backups_are_removed(sqlite: Deployment, tmp_path: Path):
+    sqlite.alembic("upgrade", "head")
+    copies = tmp_path / "other-disk"
+    sqlite.copy_dir = str(copies)
+    local = sqlite.directory / "backups"
+    expired = [
+        "tellymeta_20200101.db",
+        "tellymeta_20200101-jobs.db",
+        "tellymeta_20200101_101500.db",
+        "tellymeta_20200101.db.partial",
+    ]
+    unrelated = ["photos.db", "tellymeta_old.db", "tellymeta.db"]
+    month_ago = time.time() - 30 * 86400
+    for directory in (local, copies):
+        directory.mkdir()
+        for name in expired + unrelated:
+            (directory / name).touch()
+            os.utime(directory / name, (month_ago, month_ago))
+
+    sqlite.run("scripts.backup_db")
+    assert (local / expired[0]).exists(), "手动备份不清理旧备份"
+    sqlite.run("tests.deployment", "backup")
+    for directory in (local, copies):
+        names = {path.name for path in directory.iterdir()}
+        assert not names & set(expired)
+        assert names >= set(unrelated), "只能清理本程序生成的备份"
+
+
+def test_backup_includes_scheduled_jobs(sqlite: Deployment, tmp_path: Path):
+    sqlite.alembic("upgrade", "head")
+    sqlite.copy_dir = str(tmp_path)
+    with closing(sqlite3.connect(sqlite.directory / "tellymeta-jobs.db")) as jobs:
+        jobs.execute("CREATE TABLE apscheduler_jobs AS SELECT 'renew' AS id")
+        jobs.commit()
+    sqlite.run("scripts.backup_db")
+    for directory in (sqlite.directory / "backups", tmp_path):
+        [file] = directory.glob("tellymeta_*-jobs.db")
+        with closing(sqlite3.connect(file)) as copy:
+            assert copy.execute("SELECT id FROM apscheduler_jobs").fetchall() == [
+                ("renew",)
+            ]
+
+
+def test_damaged_database_keeps_previous_backup(sqlite: Deployment):
+    sqlite.alembic("upgrade", BEFORE_ENCRYPTION)
+    sqlite.seed()
+    sqlite.alembic("upgrade", "head")
+    sqlite.run("tests.deployment", "backup")
+    [file] = backups(sqlite.directory / "backups")
+    good = file.read_bytes()
+
+    database = sqlite.directory / "tellymeta.db"
+    with sqlite3.connect(database) as connection:
+        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        (page,) = connection.execute(
+            "SELECT rootpage FROM sqlite_master WHERE name = 'telegram_users'"
+        ).fetchone()
+        (size,) = connection.execute("PRAGMA page_size").fetchone()
+    connection.close()
+    with database.open("r+b") as stream:
+        stream.seek((page - 1) * size)
+        stream.write(b"\xff" * size)
+
+    failed = sqlite.run("tests.deployment", "backup", check=False)
+    assert failed.returncode == 1
+    assert "已损坏" in failed.stderr
+    assert file.read_bytes() == good
+
+
+def test_missing_database_is_reported(sqlite: Deployment):
+    failed = sqlite.run("scripts.backup_db", check=False)
+    assert failed.returncode == 1
+    assert "备份失败" in failed.stderr
+    assert not backups(sqlite.directory / "backups")
+
+
+async def test_failure_sends_alert(monkeypatch: pytest.MonkeyPatch):
+    alerts = []
+
+    async def fail() -> None:
+        raise backup.BackupError("disk full")
+
+    async def capture(_app: object, payload: object, **_: object) -> bool:
+        alerts.append(payload)
+        return True
+
+    monkeypatch.setattr(scheduler_jobs, "backup_database", fail)
+    monkeypatch.setattr(scheduler_jobs, "emit_notification_safely", capture)
+    await scheduler_jobs.auto_backup_db()
+    [alert] = alerts
+    assert alert.error_message == "disk full"
+
+
+def test_plaintext_fixture_is_detectable(sqlite: Deployment):
+    """确认上面的泄露检查确实能发现未加密的备份。"""
+    sqlite.alembic("upgrade", BEFORE_ENCRYPTION)
+    sqlite.seed()
+    sqlite.alembic("upgrade", "head")
+    sqlite.run("scripts.backup_db")
+    assert leaked_secrets(sqlite.directory, "backups/*") == PLAINTEXT_SECRETS

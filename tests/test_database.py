@@ -1,72 +1,21 @@
-"""数据库迁移、密钥加密与备份。
+"""数据库迁移与密钥加密。"""
 
-SQLite 始终测试；设置 ``TEST_POSTGRES_URL``（``postgresql+psycopg://`` 开头，
-账号需要有建库权限）后同时测试 PostgreSQL。
-"""
-
-import os
 import sqlite3
-import uuid
-from collections.abc import Iterator
 from pathlib import Path
-
-import pytest
-from cryptography.fernet import Fernet
-from sqlalchemy import create_engine, make_url, text
 
 from tests.deployment import (
     BEFORE_ENCRYPTION,
     EXPECTED_READ,
     LOOKALIKE,
+    NEW_KEY,
+    OLD_KEY,
     PLAINTEXT_SECRETS,
     SERVERS,
     Deployment,
+    leaked_secrets,
 )
 
-POSTGRES_URL = os.environ.get("TEST_POSTGRES_URL", "")
-OLD_KEY, NEW_KEY = (Fernet.generate_key().decode() for _ in range(2))
 SECRET_COUNT = len(PLAINTEXT_SECRETS)
-
-
-@pytest.fixture
-def sqlite(tmp_path: Path) -> Deployment:
-    return Deployment(tmp_path)
-
-
-@pytest.fixture(
-    params=[
-        "sqlite",
-        pytest.param(
-            "postgresql",
-            marks=pytest.mark.skipif(
-                not POSTGRES_URL, reason="未设置 TEST_POSTGRES_URL"
-            ),
-        ),
-    ]
-)
-def deployment(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Deployment]:
-    if request.param == "sqlite":
-        yield Deployment(tmp_path)
-        return
-    name = f"tellymeta_test_{uuid.uuid4().hex[:12]}"
-    server = create_engine(POSTGRES_URL, isolation_level="AUTOCOMMIT")
-    with server.connect() as connection:
-        connection.execute(text(f'CREATE DATABASE "{name}"'))
-    url = make_url(POSTGRES_URL).set(database=name)
-    try:
-        yield Deployment(tmp_path, url.render_as_string(hide_password=False))
-    finally:
-        with server.connect() as connection:
-            connection.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
-        server.dispose()
-
-
-def leaked_secrets(directory: Path, pattern: str) -> list[str]:
-    """返回数据库文件中能直接搜到的明文密钥。"""
-    files = [path for path in directory.glob(pattern) if path.is_file()]
-    assert files
-    content = b"".join(path.read_bytes() for path in files)
-    return [secret for secret in PLAINTEXT_SECRETS if secret.encode() in content]
 
 
 def test_migrations_match_models(deployment: Deployment):
@@ -139,7 +88,7 @@ def test_encrypted_files_and_backups_contain_no_plaintext(sqlite: Deployment):
     jobs = sqlite3.connect(sqlite.directory / "tellymeta-jobs.db")
     jobs.execute("CREATE TABLE apscheduler_jobs (id TEXT)")
     jobs.close()
-    assert sqlite.run("tests.deployment", "backup").stdout.split()[-1] == "ok"
+    sqlite.run("tests.deployment", "backup")
 
     assert leaked_secrets(sqlite.directory, "tellymeta.db*") == []
     assert leaked_secrets(sqlite.directory, "backups/*") == []

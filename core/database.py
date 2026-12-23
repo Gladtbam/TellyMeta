@@ -1,19 +1,13 @@
-import sqlite3
 from collections.abc import AsyncGenerator
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Literal
 
 from fastapi import HTTPException
 from fastapi.exceptions import RequestValidationError
 from loguru import logger
 from sqlalchemy import MetaData, event
-from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
 from core.config import get_data_dir, get_settings
-from core.time_utils import local_now, utc_now
 
 DATA_DIR = get_data_dir()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -128,99 +122,3 @@ async def get_db() -> AsyncGenerator[AsyncSession]:
             raise
         finally:
             await session.close()  # 关闭会话
-
-
-@dataclass(frozen=True, slots=True)
-class DatabaseBackupResult:
-    """SQLite 数据库备份执行结果，用于区分跳过、成功与真实失败。"""
-
-    status: Literal["ok", "skipped", "failed"]
-    backup_path: str = ""
-    error_message: str = ""
-
-    @property
-    def ok(self) -> bool:
-        """非失败（包括非 SQLite 跳过与备份成功）返回 True。"""
-        return self.status != "failed"
-
-
-def _sqlite_database_path(database_url: str) -> Path:
-    """返回 SQLite 连接串对应的数据库文件绝对路径。
-
-    Raises:
-        ValueError: 使用内存库，没有可备份的文件。
-    """
-    database = make_url(database_url).database
-    if not database or database.startswith((":memory:", "file:")):
-        raise ValueError("SQLite 内存库无法备份")
-    return Path(database).resolve()
-
-
-def sqlite_job_store_path(app_db: Path) -> Path:
-    """返回 SQLite 业务库对应的独立定时任务库文件路径。"""
-    return app_db.with_name(f"{app_db.stem}-jobs{app_db.suffix or '.db'}")
-
-
-async def _backup_sqlite_file(source: Path, target: Path) -> None:
-    """在线备份单个 SQLite 文件。"""
-    import aiosqlite
-
-    async with (
-        # 只读打开：路径有误时直接报错，而不是新建空库并把空备份当作成功
-        aiosqlite.connect(f"{source.as_uri()}?mode=ro", uri=True) as src_db,
-        aiosqlite.connect(target) as dst_db,
-    ):
-        await src_db.backup(dst_db)
-
-
-async def backup_database() -> DatabaseBackupResult:
-    """备份业务库与定时任务库（仅 SQLite 模式执行本地文件备份）。
-
-    Returns:
-        ``DatabaseBackupResult`` 对象，显式区分非 SQLite 跳过、成功与真实失败。
-    """
-    if not IS_SQLITE:
-        logger.debug("当前使用非 SQLite 数据库，跳过本地文件备份")
-        return DatabaseBackupResult(status="skipped")
-
-    backup_dir = DATA_DIR / "backups"
-    backup_file = backup_dir / f"tellymeta_{local_now().strftime('%Y%m%d')}.db"
-
-    try:
-        db_path = _sqlite_database_path(DATABASE_URL)
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        await _backup_sqlite_file(db_path, backup_file)
-        jobs_db = sqlite_job_store_path(db_path)
-        if jobs_db.exists():
-            await _backup_sqlite_file(jobs_db, sqlite_job_store_path(backup_file))
-        logger.info("数据库备份成功: {}", backup_file.name)
-    except (sqlite3.Error, OSError, ValueError) as e:
-        logger.exception("备份数据库时出错: {}", e)
-        return DatabaseBackupResult(
-            status="failed",
-            backup_path=str(backup_file),
-            error_message=str(e) or type(e).__name__,
-        )
-
-    from repositories.config_repo import ConfigRepository
-
-    retention_days = ConfigRepository.get_ops_config_from_cache()[
-        "db_backup_retention_days"
-    ]
-    if retention_days <= 0:
-        return DatabaseBackupResult(status="ok", backup_path=str(backup_file))
-
-    for file in backup_dir.iterdir():
-        try:
-            if (
-                file.is_file()
-                and file.name.endswith(".db")
-                and file.stat().st_mtime
-                < utc_now().timestamp() - 86400 * retention_days
-            ):
-                file.unlink()
-                logger.info("删除过期备份文件: {}", file.name)
-        except (FileNotFoundError, PermissionError, OSError) as e:
-            logger.exception("删除过期备份文件时出错: {}", e)
-
-    return DatabaseBackupResult(status="ok", backup_path=str(backup_file))

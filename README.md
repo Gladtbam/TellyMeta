@@ -113,7 +113,7 @@ docker compose up -d
 3. 执行 `docker compose up -d`。更新之后产生的数据不会保留。
 
 > [!NOTE]
-> 使用 PostgreSQL 时，数据库不在 `data` 目录中，更新前请另外用 `pg_dump` 备份，回退时一并恢复。
+> 使用 PostgreSQL 时，数据库不在 `data` 目录中。更新前请先执行 `docker compose exec tellymeta python -m scripts.backup_db` 备份数据库，回退到旧版本后再按「备份与恢复」导回。
 
 ---
 
@@ -142,7 +142,7 @@ cd TellyMeta
 # 仅使用 SQLite
 uv sync --extra sqlite
 
-# 仅使用 PostgreSQL
+# 仅使用 PostgreSQL（附带 aiosqlite，用于生成备份文件）
 uv sync --extra postgres
 
 # 同时安装 SQLite 与 PostgreSQL 驱动（如需执行数据库迁移）
@@ -272,6 +272,29 @@ sudo systemctl enable --now tellymeta
   uv run python -m scripts.migrate_db
   ```
 
+### 备份与恢复
+
+程序每天自动备份数据库（默认 04:00，保留 7 天，可在小程序的运维设置中修改），保存在数据目录的 `backups` 中。SQLite 与 PostgreSQL 的备份都是可独立使用的 SQLite 文件，不需要 `pg_dump`。备份失败时会发送运维告警。
+
+* **保存到另一块磁盘（建议）**：备份默认与数据库在同一块磁盘上，磁盘损坏时会一起丢失。设置 `backup_copy_dir` 后，每次备份会再复制一份到该目录。Docker 部署还需要在 `docker-compose.yaml` 中挂载：
+  ```yaml
+  volumes:
+    - /mnt/nas/tellymeta:/backup   # 并在 .env 中设置 backup_copy_dir=/backup
+  ```
+  目录需要事先建好；程序不会自动创建，以免磁盘未挂载时误写到原来的磁盘。启动日志会提示目录不存在或仍在同一块磁盘上。
+* **立即备份**：文件名带时间，不会覆盖每日备份，也不会顺带清理旧备份。
+  ```bash
+  uv run python -m scripts.backup_db
+  ```
+* **恢复 SQLite**：停止服务，删除数据目录中的 `tellymeta.db`、`tellymeta.db-wal` 与 `tellymeta.db-shm`，把备份复制为 `tellymeta.db` 后启动；有同名的 `-jobs.db` 备份时，同样复制为 `tellymeta-jobs.db`。
+* **恢复 PostgreSQL**：停止服务，执行以下命令，数据库中的现有数据会被备份内容**覆盖**。较旧版本的备份会自动升级，备份文件本身不会改动。尚未触发的一次性定时任务（如入群验证超时）不在备份中。
+  ```bash
+  uv run python -m scripts.migrate_db --source <备份文件> --truncate
+  ```
+
+> [!IMPORTANT]
+> 备份只包含数据库。请另外保存 `.env` 与 `encryption_key`，缺少主密钥时备份中的 API Key 无法解密。
+
 ### 密钥加密
 
 设置 `encryption_key` 后，数据库中的媒体服务器 / Sonarr / Radarr API Key、qBittorrent 密码、AI / TMDB / TVDB API Key 与 Webhook Token 会使用 [Fernet](https://cryptography.io/en/latest/fernet/) 加密保存；未设置时仍以明文保存，并在启动时提示。
@@ -325,6 +348,8 @@ proxy=socks5://user:password@host:port
 # 自定义数据目录与日志目录（留空则使用系统标准路径）
 # data_dir=/var/lib/tellymeta
 # log_dir=/var/log/tellymeta
+# 每次备份额外复制到的目录，应位于另一块磁盘，详见「备份与恢复」
+# backup_copy_dir=/backup
 # 数据库连接串（留空则默认使用 data_dir 下的 SQLite）
 # PostgreSQL 示例: postgresql+asyncpg://user:password@localhost:5432/tellymeta
 # database_url=

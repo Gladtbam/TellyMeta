@@ -30,6 +30,7 @@ sqlite = [
 postgres = [
     "asyncpg>=0.32.0",
     "psycopg[binary]>=3.3.9",
+    "aiosqlite>=0.22.1",  # 备份保存为 SQLite 文件
 ]
 
 [dependency-groups]

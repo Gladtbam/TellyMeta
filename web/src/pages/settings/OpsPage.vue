@@ -72,7 +72,7 @@ const state = useSystemForm(
     <AppSection title="备份">
       <NumberField
         v-model="state.form.db_backup_retention_days"
-        label="保留 SQLite 备份"
+        label="保留备份"
         note="0 表示不自动清理旧备份"
         unit="天"
         :min="0"

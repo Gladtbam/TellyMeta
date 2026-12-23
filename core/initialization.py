@@ -11,10 +11,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from alembic import command
+from core.backup import BACKUP_DIR
 from core.config import get_settings
 from core.crypto import SecretKeyError, is_encryption_enabled
 from core.database import (
-    DATA_DIR,
     DATABASE_URL,
     IS_SQLITE,
     async_engine,
@@ -161,7 +161,7 @@ async def protect_stored_secrets() -> None:
         logger.warning(
             "已加密 {} 项明文密钥。{} 中更早的备份仍包含明文，确认运行正常后请自行删除",
             encrypted,
-            DATA_DIR / "backups",
+            BACKUP_DIR,
         )
     if IS_SQLITE and (encrypted or rotated):
         await _purge_sqlite_free_pages()

@@ -10,8 +10,9 @@ from apscheduler.triggers.date import DateTrigger
 from loguru import logger
 from telethon.errors import FloodWaitError, RPCError
 
+from core.backup import BACKUP_DIR, backup_database
 from core.config import get_settings
-from core.database import async_session, backup_database
+from core.database import async_session
 from core.telegram_manager import TelethonClientWarper
 from core.time_utils import ensure_utc, to_utc, utc_now
 from repositories.config_repo import ConfigRepository
@@ -1067,28 +1068,16 @@ async def cleanup_notification_records() -> None:
 
 @scheduled_job("cron", hour=4, minute=0, id="auto_backup_db", replace_existing=True)
 async def auto_backup_db() -> None:
-    """自动备份数据库，并在 SQLite 备份真实失败时发射运维告警"""
+    """自动备份数据库，失败时发送运维告警。"""
     try:
-        result = await backup_database()
+        await backup_database()
     except Exception as exc:  # pylint: disable=broad-exception-caught
-        logger.exception("自动备份数据库发生未预期异常: {}", exc)
+        logger.exception("自动备份数据库失败: {}", exc)
         await emit_notification_safely(
             None,
             DbBackupFailedPayload(
-                backup_path="",
+                backup_path=str(BACKUP_DIR),
                 error_message=str(exc) or type(exc).__name__,
-            ),
-            source_key="db_backup_failed",
-        )
-        return
-
-    if result is not None and getattr(result, "status", None) == "failed":
-        await emit_notification_safely(
-            None,
-            DbBackupFailedPayload(
-                backup_path=str(getattr(result, "backup_path", "")),
-                error_message=str(getattr(result, "error_message", ""))
-                or "数据库备份失败",
             ),
             source_key="db_backup_failed",
         )

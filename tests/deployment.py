@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from cryptography.fernet import Fernet
 from sqlalchemy import NullPool, create_engine, text
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -27,6 +28,8 @@ PLAINTEXT_SECRETS = [AI_KEY, TMDB_KEY, *(s for row in SERVERS for s in row[2:])]
 # 形似密文的普通配置，不能被当成密钥处理
 LOOKALIKE = "enc:v1:not-a-secret"
 
+OLD_KEY, NEW_KEY = (Fernet.generate_key().decode() for _ in range(2))
+
 # 加密功能加入之前的数据库版本
 BEFORE_ENCRYPTION = "c6d7e8f9a0b1"
 
@@ -38,6 +41,7 @@ class Deployment:
         self.directory = directory
         self.database_url = database_url
         self.key = ""
+        self.copy_dir = ""
         sync_url = database_url or f"sqlite:///{directory / 'tellymeta.db'}"
         self._engine = create_engine(sync_url, poolclass=NullPool)
 
@@ -51,6 +55,7 @@ class Deployment:
             "LOG_LEVEL": "INFO",
             "DATABASE_URL": self.database_url,
             "ENCRYPTION_KEY": self.key,
+            "BACKUP_COPY_DIR": self.copy_dir,
         }
         result = subprocess.run(
             [sys.executable, "-m", module, *args],
@@ -128,6 +133,14 @@ class Deployment:
         return users, accounts
 
 
+def leaked_secrets(directory: Path, pattern: str) -> list[str]:
+    """返回数据库文件中能直接搜到的明文密钥。"""
+    files = [path for path in directory.glob(pattern) if path.is_file()]
+    assert files
+    content = b"".join(path.read_bytes() for path in files)
+    return [secret for secret in PLAINTEXT_SECRETS if secret.encode() in content]
+
+
 async def _read() -> dict[str, Any]:
     from core.database import async_session
     from repositories.config_repo import ConfigRepository
@@ -168,9 +181,9 @@ def main() -> None:
 
             asyncio.run(protect_stored_secrets())
         case "backup":
-            from core.database import backup_database
+            from core.backup import backup_database
 
-            print(asyncio.run(backup_database()).status)
+            print(asyncio.run(backup_database()))
         case "read":
             print(json.dumps(asyncio.run(_read())))
         case command:

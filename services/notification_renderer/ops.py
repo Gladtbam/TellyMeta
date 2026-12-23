@@ -378,7 +378,7 @@ class NsfwRevokeRetryAlertPayload:
 
 @dataclass(frozen=True, slots=True)
 class DbBackupFailedPayload:
-    """SQLite 数据库自动备份失败告警载荷（DB_BACKUP_FAILED）。"""
+    """数据库自动备份失败告警载荷（DB_BACKUP_FAILED）。"""
 
     event: ClassVar[NotificationEvent] = NotificationEvent.DB_BACKUP_FAILED
 

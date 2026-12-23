@@ -64,6 +64,7 @@ address=$(docker port "$name" 5080/tcp | head -n 1)
 page=$(curl -fsS "http://$address/webapp/") || fail "小程序页面无法打开"
 [[ "$page" == *'<div id="app"'* ]] || fail "小程序页面内容不正确"
 docker exec "$name" mkvmerge --version || fail "缺少 mkvmerge"
+docker exec "$name" python -m scripts.backup_db || fail "无法备份数据库"
 
 docker stop --time 30 "$name" >/dev/null
 code=$(docker inspect --format '{{.State.ExitCode}}' "$name")

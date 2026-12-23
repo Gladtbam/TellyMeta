@@ -12,6 +12,8 @@ services:
     volumes:
       - ./data:/var/lib/tellymeta
       - ./logs:/var/log/tellymeta
+      # 建议：把数据库备份另存到其他磁盘，并在 .env 中设置 backup_copy_dir=/backup
+      # - /mnt/nas/tellymeta:/backup
     
     # 环境变量配置
     # 建议使用 .env 文件，也可以直接在这里定义

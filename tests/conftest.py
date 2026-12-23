@@ -1,9 +1,14 @@
-"""测试环境：在导入应用之前隔离全部配置，并提供公用夹具。"""
+"""测试环境：在导入应用之前隔离全部配置，并提供公用夹具。
+
+SQLite 始终测试；设置 ``TEST_POSTGRES_URL``（``postgresql+psycopg://`` 开头，
+账号需要有建库权限）后同时测试 PostgreSQL。
+"""
 
 import os
 import sys
 import tempfile
-from collections.abc import AsyncIterator, Iterator
+import uuid
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -38,12 +43,14 @@ def _isolate_settings() -> None:
 _isolate_settings()
 
 import httpx2  # noqa: E402
+from sqlalchemy import create_engine, make_url, text  # noqa: E402
 
 import main  # noqa: E402
 from core.database import async_engine, async_session  # noqa: E402
 from repositories.config_repo import ConfigRepository  # noqa: E402
 from services import notification_service  # noqa: E402
 from services.notification_renderer import NotificationRenderer  # noqa: E402
+from tests.deployment import Deployment  # noqa: E402
 from tests.support import AppEnv, SentNotification, open_app_env  # noqa: E402
 
 
@@ -90,3 +97,58 @@ async def api(live_env: AppEnv) -> AsyncIterator[httpx2.AsyncClient]:
     transport = httpx2.ASGITransport(app=main.app)
     async with httpx2.AsyncClient(transport=transport, base_url="http://test") as c:
         yield c
+
+
+POSTGRES_URL = os.environ.get("TEST_POSTGRES_URL", "")
+
+
+@pytest.fixture
+def sqlite(tmp_path: Path) -> Deployment:
+    return Deployment(tmp_path)
+
+
+@pytest.fixture(
+    params=[
+        "sqlite",
+        pytest.param(
+            "postgresql",
+            marks=pytest.mark.skipif(
+                not POSTGRES_URL, reason="未设置 TEST_POSTGRES_URL"
+            ),
+        ),
+    ]
+)
+def new_deployment(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> Iterator[Callable[[], Deployment]]:
+    """依次以每种数据库运行用例，返回创建空白部署的函数。"""
+    databases: list[str] = []
+
+    def create() -> Deployment:
+        name = f"tellymeta_test_{uuid.uuid4().hex[:12]}"
+        directory = tmp_path / name
+        directory.mkdir()
+        if request.param == "sqlite":
+            return Deployment(directory)
+        with server.connect() as connection:
+            connection.execute(text(f'CREATE DATABASE "{name}"'))
+        databases.append(name)
+        url = make_url(POSTGRES_URL).set(database=name)
+        return Deployment(directory, url.render_as_string(hide_password=False))
+
+    if request.param == "sqlite":
+        yield create
+        return
+    server = create_engine(POSTGRES_URL, isolation_level="AUTOCOMMIT")
+    try:
+        yield create
+    finally:
+        with server.connect() as connection:
+            for name in databases:
+                connection.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
+        server.dispose()
+
+
+@pytest.fixture
+def deployment(new_deployment: Callable[[], Deployment]) -> Deployment:
+    return new_deployment()

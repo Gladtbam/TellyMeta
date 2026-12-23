@@ -10,7 +10,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from loguru import logger
 from sqlalchemy.engine import make_url
 
-from core.database import get_sync_database_url, sqlite_job_store_path
+from core.database import get_sync_database_url
 from core.time_utils import get_configured_timezone
 
 _JOBS_TABLE = "apscheduler_jobs"
@@ -29,6 +29,11 @@ class ResilientAsyncIOScheduler(AsyncIOScheduler):
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.exception("处理定时任务时 JobStore 异常，稍后重试: {}", exc)
             return self.jobstore_retry_interval
+
+
+def sqlite_job_store_path(app_db: Path) -> Path:
+    """返回 SQLite 业务库对应的独立定时任务库文件路径。"""
+    return app_db.with_name(f"{app_db.stem}-jobs{app_db.suffix or '.db'}")
 
 
 def _sqlite_file(sync_url: str) -> Path | None:

@@ -7,6 +7,7 @@ import httpx2
 from fastapi import FastAPI
 from loguru import logger
 
+from core.backup import check_copy_dir
 from core.database import (
     DATABASE_URL,
     IS_SQLITE,
@@ -50,6 +51,7 @@ def _init_app_state(app: FastAPI) -> None:
     """初始化运行期共享状态，并在 mkvtoolnix 可用时启动 MKV 清理协程。"""
     # 启动时检测 mkvtoolnix 可用性并记录状态，供管理面板开关控制使用
     app.state.mkvtoolnix_available = check_mkvtoolnix()
+    check_copy_dir()
     app.state.task_queue = None
     app.state.mkv_worker = None
     if app.state.mkvtoolnix_available:

@@ -933,6 +933,7 @@ dependencies = [
 
 [package.optional-dependencies]
 postgres = [
+    { name = "aiosqlite" },
     { name = "asyncpg" },
     { name = "psycopg", extra = ["binary"] },
 ]
@@ -951,6 +952,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiofiles", specifier = ">=25.1.0" },
+    { name = "aiosqlite", marker = "extra == 'postgres'", specifier = ">=0.22.1" },
     { name = "aiosqlite", marker = "extra == 'sqlite'", specifier = ">=0.22.1" },
     { name = "alembic", specifier = ">=1.20.1" },
     { name = "apscheduler", specifier = ">=3.11.3" },
