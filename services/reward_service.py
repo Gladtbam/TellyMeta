@@ -49,7 +49,7 @@ from services.media_service import (
     sync_external_disabled_state,
 )
 from services.notification_renderer import ExternalServerErrorPayload
-from services.notification_service import NotificationService
+from services.notification_service import emit_notification_safely
 from services.traffic_service import flush_app_traffic
 from services.traffic_suspension import (
     SuspensionStatus,
@@ -172,26 +172,18 @@ class CommunityRewardService:
         source_key: str,
     ) -> None:
         """当上游媒体服延寿或解封失败时发出带冷却去重的运维告警，不抛出次生异常。"""
-        try:
-            payload = ExternalServerErrorPayload(
+        await emit_notification_safely(
+            self.app,
+            ExternalServerErrorPayload(
                 server_name=str(server.name),
                 server_type=str(server.server_type or "media"),
                 operation=operation,
                 error_message=error_message,
-            )
-            await NotificationService(self.app).emit(
-                payload,
-                server_id=server.id,
-                source_key=source_key,
-                session=self.session,
-            )
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            logger.warning(
-                "发送发奖上游运维告警失败: server_id={}, op={}, err={}",
-                server.id,
-                operation,
-                exc,
-            )
+            ),
+            server_id=server.id,
+            source_key=source_key,
+            session=self.session,
+        )
 
     async def has_any_system_reward_available(
         self, options: Sequence[RewardOption]

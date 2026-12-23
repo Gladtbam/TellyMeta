@@ -1,5 +1,3 @@
-import contextlib
-import inspect
 from datetime import datetime
 from typing import Any, Literal
 
@@ -8,7 +6,7 @@ from httpx2 import HTTPError
 from loguru import logger
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from telethon import Button, errors
+from telethon import Button
 
 from clients.radarr_client import RadarrClient
 from clients.sonarr_client import SonarrClient
@@ -43,79 +41,43 @@ from services.notification_renderer import (
     RequestSubmitPayload,
     render_request_topic_card_status,
 )
-from services.notification_service import NotificationService, resolve_tg_display_name
+from services.notification_service import (
+    NotificationService,
+    emit_notification_safely,
+    resolve_tg_display_name,
+    resolve_tg_username,
+)
 from services.user_service import Result
 
 settings = get_settings()
 
 
 async def resolve_request_applicant_name(
-    app_or_client: Any,
-    session: AsyncSession | None,
+    app: Any,
+    session: AsyncSession,
     user_id: int,
-    media_server_id: int | None = None,
+    media_server_id: int,
 ) -> str:
-    """解析求片申请人展示名：优先 Telegram username，其次该服媒体用户名，再回退昵称与用户 ID。
-
-    Args:
-        app_or_client: FastAPI 应用实例或 Telethon 客户端包装器。
-        session: 可选异步数据库会话（用于回查本地媒体账号用户名）。
-        user_id: 申请人 Telegram 用户 ID。
-        media_server_id: 目标媒体服务器 ID（可选）。
-
-    Returns:
-        非空申请人展示名称字符串。
-    """
-    if "get_user_name" in getattr(app_or_client, "__dict__", {}) or callable(
-        getattr(type(app_or_client), "get_user_name", None)
-    ):
-        client = app_or_client
-    else:
-        state = getattr(app_or_client, "state", None)
-        client = (
-            getattr(state, "telethon_client", None)
-            if state is not None
-            else app_or_client
-        )
-    getter = getattr(client, "get_user_name", None) if client is not None else None
-    if callable(getter):
-        try:
-            res = getter(user_id, need_username=True)
-            if inspect.isawaitable(res):
-                res = await res
-            if isinstance(res, str) and res.strip():
-                return res.strip()
-        except TypeError:
-            # 兼容仅接受单位置参数的测试桩，后续回退至默认展示名解析
-            pass
-        except Exception:  # pylint: disable=broad-exception-caught
-            pass
-    if session is not None and media_server_id is not None:
-        with contextlib.suppress(Exception):
-            media_user = await MediaRepository(session).get_by_id(
-                user_id, media_server_id
-            )
-            media_name = getattr(media_user, "media_name", None)
-            if isinstance(media_name, str) and media_name.strip():
-                return media_name.strip()
-    fallback_name = await resolve_tg_display_name(app_or_client, user_id)
-    if fallback_name:
-        return fallback_name
-    return str(user_id)
+    """解析求片申请人展示名：Telegram 用户名 -> 媒体账号用户名 -> Telegram 昵称 -> 用户 ID。"""
+    if username := await resolve_tg_username(app, user_id):
+        return username
+    media_user = await MediaRepository(session).get_by_id(user_id, media_server_id)
+    if media_user is not None and media_user.media_name:
+        return media_user.media_name
+    return await resolve_tg_display_name(app, user_id) or str(user_id)
 
 
 async def sync_request_topic_card_status(
-    notification_service: Any,
+    notification_service: NotificationService,
     req: MediaRequest,
     *,
+    session: AsyncSession,
     stage: Literal[
         "approved", "rejected", "failed", "expired", "canceled", "completed"
     ],
     server_name: str,
     media_title: str,
     economy: EffectiveEconomyContext,
-    session: AsyncSession | None = None,
-    user_name: str | None = None,
     approver_name: str | None = None,
     detail_text: str | None = None,
 ) -> None:
@@ -124,28 +86,16 @@ async def sync_request_topic_card_status(
     Args:
         notification_service: 统一通知服务实例。
         req: 求片 ORM 记录。
+        session: 异步数据库会话。
         stage: 终结或入库阶段标识。
         server_name: 目标媒体服务器名称。
         media_title: 展示用的媒体标题。
         economy: ADR-0004 有效经济开关快照。
-        session: 可选异步数据库会话。
-        user_name: 可选申请人展示名（未传时自动按 username -> 媒体用户名解析）。
         approver_name: 可选审核管理员展示名。
         detail_text: 可选失败/拒绝/超时详情说明。
     """
     if not req.topic_message_id:
         return
-    edit_fn = getattr(notification_service, "edit_route_message", None)
-    if not callable(edit_fn):
-        return
-    resolved_user_name = (user_name or "").strip()
-    if not resolved_user_name:
-        resolved_user_name = await resolve_request_applicant_name(
-            getattr(notification_service, "app", None),
-            session,
-            req.user_id,
-            req.media_server_id,
-        )
     card_html = render_request_topic_card_status(
         stage=stage,
         request_id=req.id,
@@ -158,21 +108,18 @@ async def sync_request_topic_card_status(
         reserved_cost=req.reserved_cost,
         approver_name=approver_name,
         detail_text=detail_text,
-        user_name=resolved_user_name,
+        user_name=await resolve_request_applicant_name(
+            notification_service.app, session, req.user_id, req.media_server_id
+        ),
         economy=economy,
     )
-    with contextlib.suppress(errors.RPCError, ValueError, TypeError, OSError):
-        res = edit_fn(
-            category=NotificationRouteCategory.MEDIA_REQUEST,
-            server_id=req.arr_id,
-            message_id=req.topic_message_id,
-            new_content=card_html,
-            clear_buttons=True,
-            parse_mode="html",
-            session=session,
-        )
-        if inspect.isawaitable(res):
-            await res
+    await notification_service.edit_route_message(
+        category=NotificationRouteCategory.MEDIA_REQUEST,
+        server_id=req.arr_id,
+        message_id=req.topic_message_id,
+        new_content=card_html,
+        session=session,
+    )
 
 
 class RequestService:
@@ -183,6 +130,7 @@ class RequestService:
         self.request_repo = RequestRepository(session)
         self.server_repo = ServerRepository(session)
         self.telegram_repo = TelegramRepository(session)
+        self.app = app
         self.notification_service = NotificationService(app)
         self._sonarr_clients: dict[int, SonarrClient] = app.state.sonarr_clients
         self._radarr_clients: dict[int, RadarrClient] = app.state.radarr_clients
@@ -391,10 +339,7 @@ class RequestService:
         title, overview, poster = await self._get_media_content(selected_media, client)
         media_server_name = getattr(media_server, "name", "未知")
         user_name = await resolve_request_applicant_name(
-            self.client,
-            self.request_repo.session,
-            user_id,
-            media_server_id,
+            self.app, self.request_repo.session, user_id, media_server_id
         )
         economy = EffectiveEconomyContext.from_cache(media_server)
 
@@ -550,8 +495,12 @@ class RequestService:
 
             # 响应超时或解析失败时媒体可能已经加入，确认后再决定是否退款
             if not already_present:
-                current = await self._lookup_arr_item(client, prefix, media_id)
-                if current is not None and current.id:
+                current = (
+                    await client.get_series_by_tvdb(media_id)
+                    if isinstance(client, SonarrClient)
+                    else await client.get_movie_by_tmdb(media_id)
+                )
+                if current is not None:
                     return True, current.title or str(media_id), ""
             return False, error, error
         except (HTTPError, ValueError, KeyError, TypeError) as e:
@@ -595,18 +544,6 @@ class RequestService:
         server_name = server.name if server else f"#{media_server_id}"
         return server_name, EffectiveEconomyContext.from_cache(server)
 
-    async def _safe_get_user_name(
-        self, user_id: int, media_server_id: int | None = None
-    ) -> str | None:
-        """非致命解析申请人 username（优先 Telegram username，其次媒体用户名），供编辑原审核卡片时显示。"""
-        name = await resolve_request_applicant_name(
-            self.client,
-            self.request_repo.session,
-            user_id,
-            media_server_id,
-        )
-        return name or None
-
     async def _sync_topic_card_status(
         self,
         req: MediaRequest,
@@ -620,18 +557,14 @@ class RequestService:
         detail_text: str | None = None,
     ) -> None:
         """若请求记录存在 topic_message_id，非致命更新群内原审核卡片文本并移除过期内联按钮。"""
-        if not req.topic_message_id:
-            return
-        user_name = await self._safe_get_user_name(req.user_id, req.media_server_id)
         await sync_request_topic_card_status(
             self.notification_service,
             req,
+            session=self.request_repo.session,
             stage=stage,
             server_name=server_name,
             media_title=req.title or str(req.media_id),
             economy=economy,
-            session=self.request_repo.session,
-            user_name=user_name,
             approver_name=approver_name,
             detail_text=detail_text,
         )
@@ -646,21 +579,13 @@ class RequestService:
         server_id: int,
     ) -> None:
         """通过统一异步管线发射求片状态变更私聊通知（失败自动兜底收件箱，不阻断主流程）。"""
-        try:
-            await self.notification_service.emit(
-                payload,
-                user_id=user_id,
-                server_id=server_id,
-                session=self.request_repo.session,
-            )
-        except (errors.RPCError, ValueError, TypeError, OSError) as exc:
-            logger.warning(
-                "求片结果通知入队异常（不影响已完成状态与积分）: request_id={}, user_id={}, stage={}, err={}",
-                request_id,
-                user_id,
-                stage,
-                exc,
-            )
+        await emit_notification_safely(
+            self.app,
+            payload,
+            user_id=user_id,
+            server_id=server_id,
+            session=self.request_repo.session,
+        )
 
     async def _announce_outcome(
         self,

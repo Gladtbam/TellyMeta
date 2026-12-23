@@ -29,7 +29,7 @@ from models.sonarr_webhook import (
 from models.tmdb import TmdbEpisode
 from models.tvdb import TvdbData, TvdbEpisodesData, TvdbPayload
 from services.notification_renderer import NfoProcessFailedPayload
-from services.notification_service import NotificationService, resolve_active_app
+from services.notification_service import emit_notification_safely
 
 
 async def _emit_nfo_failure(
@@ -43,23 +43,18 @@ async def _emit_nfo_failure(
     """记录 NFO 生成异常，并在主应用已初始化时通过统一通知管线发射告警。"""
     error_message = str(error) or type(error).__name__
     logger.error("处理 {} NFO 失败: {} - {}", nfo_kind, target_path, error_message)
-    app = resolve_active_app()
-    if app is None:
-        return
-    try:
-        source_scope = f"{server_id}:" if server_id is not None else ""
-        await NotificationService(app).emit(
-            NfoProcessFailedPayload(
-                target_path=target_path,
-                nfo_kind=nfo_kind,
-                error_message=error_message,
-                server_name=server_name,
-            ),
-            server_id=server_id,
-            source_key=f"nfo:{source_scope}{target_path}",
-        )
-    except Exception as exc:  # pylint: disable=broad-exception-caught
-        logger.warning("发射 NFO 告警通知失败: {}", exc)
+    source_scope = f"{server_id}:" if server_id is not None else ""
+    await emit_notification_safely(
+        None,
+        NfoProcessFailedPayload(
+            target_path=target_path,
+            nfo_kind=nfo_kind,
+            error_message=error_message,
+            server_name=server_name,
+        ),
+        server_id=server_id,
+        source_key=f"nfo:{source_scope}{target_path}",
+    )
 
 
 VIDEO_EXTENSIONS = {

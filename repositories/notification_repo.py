@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.time_utils import to_utc, utc_now
 from models.events import (
     DEFAULT_GLOBAL_ROUTE_TARGETS,
-    SERVER_OWNED_ROUTE_CATEGORIES,
     USER_PREFERENCE_KEYS,
     NotificationRouteCategory,
     NotificationRouteScope,
@@ -137,40 +136,6 @@ class NotificationRouteRepository:
             stmt = stmt.execution_options(populate_existing=True)
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
-
-    async def resolve_effective_route(
-        self,
-        category: NotificationRouteCategory | str,
-        server_id: int | None = None,
-    ) -> NotificationRoute | None:
-        """按作用域解析生效路由（单服独立类别仅查单服规则不回退全局，其余支持单服覆盖回退全局）
-
-        Args:
-            category: 通知事件所属路由类别。
-            server_id: 关联服务器实例 ID（为空时仅查询全局默认路由）。
-
-        Returns:
-            命中且生效的 ``NotificationRoute``，都不存在时返回 ``None``。
-        """
-        normalized_cat = NotificationRouteCategory(category)
-        if server_id is not None:
-            server_route = await self.get_route(
-                scope_type=NotificationRouteScope.SERVER,
-                category=normalized_cat,
-                server_id=server_id,
-                fresh=True,
-            )
-            if server_route is not None:
-                return server_route
-            # 单服独立类别（媒体入库、求片、服务器运维告警）严禁回退至全局默认路由
-            if normalized_cat in SERVER_OWNED_ROUTE_CATEGORIES:
-                return None
-        return await self.get_route(
-            scope_type=NotificationRouteScope.GLOBAL,
-            category=normalized_cat,
-            server_id=None,
-            fresh=True,
-        )
 
     async def upsert_route(
         self,
@@ -404,18 +369,6 @@ class NotificationInboxRepository:
         row = (await self.session.execute(stmt)).one()
         return int(row[0] or 0), bool(row[1])
 
-    async def count_unread(self, user_id: int, *, since: datetime | None = None) -> int:
-        """统计用户当前未读收件箱通知数量"""
-        unread_count, _ = await self.get_unread_summary(user_id, since=since)
-        return unread_count
-
-    async def has_unread_mandatory(
-        self, user_id: int, *, since: datetime | None = None
-    ) -> bool:
-        """检查用户当前是否存在未读的必达通知"""
-        _, has_mandatory = await self.get_unread_summary(user_id, since=since)
-        return has_mandatory
-
     async def mark_read(
         self,
         user_id: int,
@@ -560,37 +513,24 @@ class OpsAlertRepository:
         return int(result.scalar_one() or 0)
 
     async def get_latest_by_source(
-        self, event_type: str, source_key: str
+        self, event_type: str, source_key: str, *, delivered_only: bool = False
     ) -> OpsAlertLog | None:
-        """获取指定事件类型与告警源的最新一条记录"""
+        """获取指定事件类型与告警源的最新一条记录，可限定为至少送达一个目标的记录"""
+        conditions = [
+            OpsAlertLog.event_type == str(event_type),
+            OpsAlertLog.source_key == source_key,
+        ]
+        if delivered_only:
+            conditions.append(OpsAlertLog.delivery_status.in_(("sent", "partial")))
         stmt = (
             select(OpsAlertLog)
-            .where(
-                OpsAlertLog.event_type == str(event_type),
-                OpsAlertLog.source_key == source_key,
-            )
+            .where(*conditions)
             .order_by(OpsAlertLog.created_at.desc(), OpsAlertLog.id.desc())
             .limit(1)
             .execution_options(populate_existing=True)
         )
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
-
-    async def is_in_cooldown(
-        self, event_type: str, source_key: str, cooldown_since: datetime
-    ) -> bool:
-        """判断指定事件源在给定冷却起始时间之后是否已发生过告警"""
-        stmt = (
-            select(OpsAlertLog.id)
-            .where(
-                OpsAlertLog.event_type == str(event_type),
-                OpsAlertLog.source_key == source_key,
-                OpsAlertLog.created_at >= to_utc(cooldown_since),
-            )
-            .limit(1)
-        )
-        result = await self.session.execute(stmt)
-        return result.scalar_one_or_none() is not None
 
     async def delete_expired_records(self, cutoff: datetime) -> int:
         """清理早于指定截止时间的历史运维告警日志（保留 30 天内记录）"""

@@ -16,7 +16,7 @@ from models.tmdb import TmdbEpisode
 from repositories.server_repo import is_server_feature_enabled
 from services.media_service import MediaService
 from services.notification_renderer import TranslatorErrorPayload
-from services.notification_service import NotificationService, resolve_active_app
+from services.notification_service import emit_notification_safely, resolve_active_app
 
 TRANSLATE_JOB_PREFIX = "translate_media_item_"
 _AI_SUFFIX = "（AI翻译）"
@@ -55,22 +55,18 @@ async def _emit_translator_error(
     error_message: str,
 ) -> None:
     """通过统一通知管线发射 AI 翻译或媒体写回运维告警（异常时安全降级）。"""
-    if app is None or getattr(app, "state", None) is None:
-        return
-    try:
-        await NotificationService(app).emit(
-            TranslatorErrorPayload(
-                server_name=server_name,
-                item_id=item_id,
-                item_name=item_name,
-                stage=stage,
-                error_message=error_message,
-            ),
-            server_id=server_id,
-            source_key=f"translator:{server_id}:{stage}",
-        )
-    except Exception as exc:  # pylint: disable=broad-exception-caught
-        logger.warning("发射翻译告警通知失败: {}", exc)
+    await emit_notification_safely(
+        app,
+        TranslatorErrorPayload(
+            server_name=server_name,
+            item_id=item_id,
+            item_name=item_name,
+            stage=stage,
+            error_message=error_message,
+        ),
+        server_id=server_id,
+        source_key=f"translator:{server_id}:{stage}",
+    )
 
 
 async def _get_tmdb_episode_info(

@@ -8,7 +8,7 @@ from loguru import logger
 from repositories.config_repo import ConfigRepository
 from repositories.server_repo import is_server_feature_enabled
 from services.notification_renderer import MkvProcessFailedPayload
-from services.notification_service import NotificationService
+from services.notification_service import emit_notification_safely
 from workers.mkv_utils import mkv_merge
 
 
@@ -39,23 +39,18 @@ async def _notify_admin_mkv_failure(
     """
     if app_state is None:
         return
-    app_wrapper = (
-        app_state if hasattr(app_state, "state") else SimpleNamespace(state=app_state)
+    # 绑定 server_id 确保遵循该服务器的 ops_alert 覆盖路由，并以服务器前缀隔离冷却键
+    source_scope = str(server_id) if server_id is not None else "global"
+    await emit_notification_safely(
+        app_state if hasattr(app_state, "state") else SimpleNamespace(state=app_state),
+        MkvProcessFailedPayload(
+            file_path=str(episode_path),
+            error_message=error_message,
+            server_name=server_name,
+        ),
+        server_id=server_id,
+        source_key=f"mkv:{source_scope}:{episode_path}",
     )
-    try:
-        # 绑定 server_id 确保遵循该服务器的 ops_alert 覆盖路由，并以服务器前缀隔离冷却键
-        source_scope = str(server_id) if server_id is not None else "global"
-        await NotificationService(app_wrapper).emit(
-            MkvProcessFailedPayload(
-                file_path=str(episode_path),
-                error_message=error_message,
-                server_name=server_name,
-            ),
-            server_id=server_id,
-            source_key=f"mkv:{source_scope}:{episode_path}",
-        )
-    except Exception as exc:  # pylint: disable=broad-exception-caught
-        logger.warning("发射 MKV 失败告警通知时出错: {}", exc)
 
 
 async def _process_mkv_task(task: MkvTask, app_state: Any) -> None:

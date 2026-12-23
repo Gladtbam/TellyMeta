@@ -82,7 +82,10 @@ from services.notification_renderer import (
     TrafficUnsuspendedPayload,
     UserPolicySyncSummaryPayload,
 )
-from services.notification_service import NotificationService, resolve_tg_display_name
+from services.notification_service import (
+    emit_notification_safely,
+    resolve_tg_display_name,
+)
 from services.registration_announcement_service import (
     parse_registration_deadline,
     sync_registration_announcement,
@@ -228,17 +231,15 @@ class AccountService:
 
         调用时业务事务均已提交，因此发射失败只记录日志，避免上层误判为业务失败而回滚或重试。
         """
-        try:
-            await NotificationService(self.app).emit(
-                payload,
-                user_id=user_id,
-                server_id=server_id,
-                source_key=source_key,
-                skip_inbox_fallback=skip_inbox_fallback,
-                session=self.media_repo.session,
-            )
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            logger.exception("发射账号通知失败: source_key={}, err={}", source_key, exc)
+        await emit_notification_safely(
+            self.app,
+            payload,
+            user_id=user_id,
+            server_id=server_id,
+            source_key=source_key,
+            skip_inbox_fallback=skip_inbox_fallback,
+            session=self.media_repo.session,
+        )
 
     async def _flush_pending_notifications(
         self, pending_notifications: list[_PendingAccountNotification]
@@ -2183,26 +2184,21 @@ class AccountService:
         overall_ok = not (synced_count == 0 and failed_count > 0)
 
         if synced_count + failed_count > 0:
-            try:
-                # 先释放循环读快照再入队，并在只读查询后及时收口，避免内存 SQLite 连接池事务冲突
-                await self.media_repo.end_clean_read_tx()
-                await NotificationService(self.app).emit(
-                    UserPolicySyncSummaryPayload(
-                        server_name=server_name,
-                        total_count=total_count,
-                        updated_count=synced_count,
-                        skipped_count=skipped_count,
-                        failed_count=failed_count,
-                        error_summary="; ".join(error_items[:5]),
-                    ),
-                    server_id=server_id,
-                    source_key=f"policy_sync:{server_id}",
-                    session=self.media_repo.session,
-                )
-            except Exception as exc:  # pylint: disable=broad-exception-caught
-                logger.warning("发射默认 UserPolicy 同步摘要通知失败: {}", exc)
-            finally:
-                await self.media_repo.end_clean_read_tx()
+            # 先释放循环读快照再入队，并在只读查询后及时收口，避免内存 SQLite 连接竞争
+            await self.media_repo.end_clean_read_tx()
+            await self._emit_notification(
+                UserPolicySyncSummaryPayload(
+                    server_name=server_name,
+                    total_count=total_count,
+                    updated_count=synced_count,
+                    skipped_count=skipped_count,
+                    failed_count=failed_count,
+                    error_summary="; ".join(error_items[:5]),
+                ),
+                server_id=server_id,
+                source_key=f"policy_sync:{server_id}",
+            )
+            await self.media_repo.end_clean_read_tx()
 
         return Result(
             overall_ok,
@@ -3540,11 +3536,10 @@ class AccountService:
             )
 
         if payload is not None:
-            await NotificationService(self.app).emit(
+            await self._emit_notification(
                 payload,
                 user_id=user_id,
                 server_id=server_id,
                 source_key=f"grace_delete_reminder:{user_id}:{server_id}",
-                session=self.media_repo.session,
             )
         return "reminded"

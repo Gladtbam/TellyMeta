@@ -24,7 +24,7 @@ from repositories.media_repo import MediaRepository
 from repositories.server_repo import ServerRepository
 from repositories.verification_repo import VerificationRepository
 from services.notification_renderer import VerificationRejectAuditPayload
-from services.notification_service import NotificationService
+from services.notification_service import emit_notification_safely
 from services.score_service import resolve_telegram_display_name
 from services.user_service import Result, UserService
 
@@ -307,20 +307,18 @@ async def kick_unverified_user(user_id: int, is_ban: bool = False) -> None:
             cleaned_summary = _format_cleaned_accounts_summary(
                 cleaned_servers, del_success, del_detail
             )
-            try:
-                await NotificationService(app).emit(
-                    VerificationRejectAuditPayload(
-                        user_id=user_id,
-                        user_name=display_name,
-                        action="banned" if is_ban else "kicked",
-                        reason=reject_reason,
-                        cleaned_accounts_summary=cleaned_summary,
-                    ),
-                    source_key=f"verify_reject:{user_id}",
-                    session=session,
-                )
-            except Exception as exc:  # pylint: disable=broad-exception-caught
-                logger.warning("发射入群验证拒审/超时审计通知失败: {}", exc)
+            await emit_notification_safely(
+                app,
+                VerificationRejectAuditPayload(
+                    user_id=user_id,
+                    user_name=display_name,
+                    action="banned" if is_ban else "kicked",
+                    reason=reject_reason,
+                    cleaned_accounts_summary=cleaned_summary,
+                ),
+                source_key=f"verify_reject:{user_id}",
+                session=session,
+            )
         except SQLAlchemyError as e:
             await session.rollback()
             logger.error("移出未验证用户 {} 失败: {}", user_id, e)

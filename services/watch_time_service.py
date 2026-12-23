@@ -784,14 +784,11 @@ class WatchTimeService:
         """在事务提交并离开账号锁后发射时长保活首次达标祝贺通知。"""
         if app is None or not pending:
             return
-        from services.notification_service import NotificationService
+        from services.notification_service import emit_notification_safely
 
-        notifier = NotificationService(app)
         for user_id, payload in pending:
-            await notifier.emit(
-                user_id=user_id,
-                payload=payload,
-                session=self.session,
+            await emit_notification_safely(
+                app, payload, user_id=user_id, session=self.session
             )
 
     def _now(self) -> datetime:

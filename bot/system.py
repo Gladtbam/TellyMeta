@@ -26,7 +26,7 @@ from services.game_service import (
     get_or_create_chat_drop_state,
 )
 from services.notification_renderer import MemberLeftCleanupAuditPayload
-from services.notification_service import NotificationService
+from services.notification_service import emit_notification_safely
 from services.score_service import (
     MessageTrackingState,
     ScoreService,
@@ -269,20 +269,18 @@ async def user_join_handler(
                 del_success,
                 del_detail,
             ) = await cleanup_user_with_server_audit(session, user_id, user_service)
-            try:
-                await NotificationService(app).emit(
-                    MemberLeftCleanupAuditPayload(
-                        user_id=user_id,
-                        user_name=display_name,
-                        cleaned_servers=cleaned_servers,
-                        success=del_success,
-                        detail=del_detail,
-                    ),
-                    source_key=f"member_left:{user_id}",
-                    session=session,
-                )
-            except Exception as exc:  # pylint: disable=broad-exception-caught
-                logger.warning("发射群成员退群清理审计通知失败: {}", exc)
+            await emit_notification_safely(
+                app,
+                MemberLeftCleanupAuditPayload(
+                    user_id=user_id,
+                    user_name=display_name,
+                    cleaned_servers=cleaned_servers,
+                    success=del_success,
+                    detail=del_detail,
+                ),
+                source_key=f"member_left:{user_id}",
+                session=session,
+            )
 
 
 @TelethonClientWarper.handler(events.CallbackQuery(pattern=b"verify_(\\d+)"))

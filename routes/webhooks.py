@@ -1,6 +1,4 @@
 import asyncio
-import contextlib
-import inspect
 from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -9,9 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
-from httpx2 import HTTPError
 from loguru import logger
-from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from clients.ai_client import AIClientWarper
@@ -35,7 +31,7 @@ from core.dependencies import (
     get_tvdb_client,
 )
 from core.task_utils import create_background_task
-from core.time_utils import to_utc, utc_now
+from core.time_utils import utc_now
 from models.emby_webhook import (
     EmbyPayload,
     LibraryDeletedEvent,
@@ -58,6 +54,7 @@ from models.jellyfin_webhook import (
     UserEvent,
 )
 from models.orm import MediaRequest, ServerInstance
+from models.protocols import BaseItem
 from models.radarr_webhook import (
     RadarrPayload,
     RadarrWebhookAddedPayload,
@@ -102,7 +99,6 @@ from services.notification_renderer import (
     MediaTechSpec,
     MediaUserLockedOutPayload,
     MkvPathUnmappedPayload,
-    NotificationPayload,
     QbShareLimitFailedPayload,
     RadarrDeletePayload,
     RadarrDownloadPayload,
@@ -118,7 +114,10 @@ from services.notification_renderer import (
     extract_emby_media_spec,
     extract_jellyfin_extra_media_spec,
 )
-from services.notification_service import NotificationService
+from services.notification_service import (
+    NotificationService,
+    emit_notification_safely,
+)
 from services.request_service import sync_request_topic_card_status
 from services.traffic_service import record_traffic_webhook_session
 from services.watch_time_service import (
@@ -141,54 +140,6 @@ from workers.translator_worker import (
 
 router = APIRouter()
 settings = get_settings()
-
-
-async def _emit_notification(
-    notify_service: NotificationService,
-    payload: NotificationPayload,
-    *,
-    server_id: int | None = None,
-    user_id: int | None = None,
-    source_key: str | None = None,
-    session: AsyncSession | None = None,
-) -> bool:
-    """安全调用统一通知发射入口，兼容直接传入未配置 AsyncMock 的测试替身。"""
-    emit_fn = getattr(notify_service, "emit", None)
-    if not callable(emit_fn):
-        return False
-    res = emit_fn(
-        payload,
-        user_id=user_id,
-        server_id=server_id,
-        source_key=source_key,
-        session=session,
-    )
-    if inspect.isawaitable(res):
-        return bool(await res)
-    return bool(res)
-
-
-def _build_radarr_download_payload(
-    payload: RadarrWebhookDownloadPayload, *, server_name: str
-) -> RadarrDownloadPayload:
-    """构造 Radarr 下载通知载荷，兼容部分测试中使用 ``model_construct`` 传入不完整字段的场景。"""
-    if (
-        isinstance(payload.movie, BaseModel)
-        and isinstance(payload.movieFile, BaseModel)
-        and hasattr(payload, "customFormatInfo")
-    ):
-        return RadarrDownloadPayload.from_webhook(payload, server_name=server_name)
-    return RadarrDownloadPayload(
-        server_name=server_name or getattr(payload, "instanceName", None) or "Radarr",
-        title=getattr(payload.movie, "title", ""),
-        year=getattr(payload.movie, "year", None) or None,
-        quality=getattr(payload.movieFile, "quality", "") or "",
-        size_bytes=getattr(payload.movieFile, "size", None),
-        is_upgrade=bool(getattr(payload, "isUpgrade", False)),
-        overview=getattr(payload.movie, "overview", None),
-        tmdb_id=getattr(payload.movie, "tmdbId", None) or None,
-        images=getattr(payload.movie, "images", ()) or (),
-    )
 
 
 def _parse_positive_int(raw: Any) -> int | None:
@@ -222,72 +173,30 @@ def _extract_provider_ids_from_mapping(
 
 
 async def _safe_get_item_image(
-    client: Any,
+    client: MediaService,
     item_id: str,
     *,
     fallback_item_id: str | None = None,
 ) -> bytes | None:
     """非致命抓取媒体项海报图片字节；主项无图时自动回退至父级剧集海报。"""
-    getter = getattr(client, "get_item_image", None)
-    if not callable(getter):
-        return None
-    candidates = [cid for cid in (item_id, fallback_item_id) if cid]
-    seen: set[str] = set()
-    for cid in candidates:
-        if cid in seen:
-            continue
-        seen.add(cid)
+    for candidate in dict.fromkeys(filter(None, (item_id, fallback_item_id))):
         try:
-            res = getter(cid, "Primary")
-            if inspect.isawaitable(res):
-                res = await res
-            if isinstance(res, (bytes, bytearray)) and res:
-                return bytes(res)
+            if image := await client.get_item_image(candidate, "Primary"):
+                return image
         except Exception as exc:  # pylint: disable=broad-exception-caught
-            logger.debug("回查媒体项 {} 图片异常（已降级无图发送）: {}", cid, exc)
+            logger.debug("回查媒体项 {} 图片异常（已降级无图发送）: {}", candidate, exc)
     return None
 
 
-async def _safe_get_item_details(client: Any, item_id: str) -> Any:
-    """非致命回查媒体项完整详情，供补齐片长、评分、流派与外部链接。"""
-    getter = getattr(client, "get_item_info", None)
-    if not callable(getter) or not item_id:
+async def _safe_get_item_info(client: MediaService, item_id: str) -> BaseItem | None:
+    """非致命回查媒体项完整详情，供补齐外部 ID、片长、评分与流派。"""
+    if not item_id:
         return None
     try:
-        info = getter(item_id)
-        if inspect.isawaitable(info):
-            info = await info
-    except (HTTPError, ValueError, TypeError, AttributeError, OSError) as exc:
-        logger.debug(
-            "回查媒体项详情以补齐通知元数据失败 (item_id={}): {}", item_id, exc
-        )
+        return await client.get_item_info(item_id)
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.warning("回查媒体项详情失败 (item_id={}): {}", item_id, exc)
         return None
-    if info is None:
-        return None
-    # 过滤未显式配置的 MagicMock 返回值，避免误读假属性
-    if not any(
-        isinstance(
-            getattr(info, attr, None),
-            (int, float, str, list, dict),
-        )
-        for attr in (
-            "RunTimeTicks",
-            "CommunityRating",
-            "CriticRating",
-            "OfficialRating",
-            "Genres",
-            "ProviderIds",
-            "MediaStreams",
-            "MediaSources",
-            "Name",
-            "run_time_ticks",
-            "community_rating",
-            "genres",
-            "provider_ids",
-        )
-    ):
-        return None
-    return info
 
 
 def _extract_str_provider_ids(
@@ -351,13 +260,7 @@ async def _enrich_library_new_metadata(
     size_bytes = initial_size_bytes
     image: bytes | None = None
 
-    has_targets = False
-    checker = getattr(notify_service, "has_route_targets", None)
-    if callable(checker):
-        with contextlib.suppress(Exception):
-            res = checker(event, server_id=server_id, session=session)
-            has_targets = bool(await res if inspect.isawaitable(res) else res)
-    if not has_targets:
+    def _collect() -> dict[str, Any]:
         return {
             "run_time_ticks": run_time_ticks,
             "community_rating": community_rating,
@@ -369,8 +272,13 @@ async def _enrich_library_new_metadata(
             "tmdb_id": tmdb_id,
             "tvdb_id": tvdb_id,
             "imdb_id": imdb_id,
-            "image": None,
+            "image": image,
         }
+
+    if not await notify_service.has_route_targets(
+        event, server_id=server_id, session=session
+    ):
+        return _collect()
 
     def _merge_info(
         info: Any,
@@ -443,7 +351,7 @@ async def _enrich_library_new_metadata(
     is_child_tv = lower_type in ("episode", "season")
     # 剧集单集/季优先回查父级 Series 补齐流派、剧集评分、分级与剧集级外链（片长与音视频规格保留由单集自身提供）
     if is_child_tv and series_id:
-        series_info = await _safe_get_item_details(client, str(series_id))
+        series_info = await _safe_get_item_info(client, str(series_id))
         _merge_info(
             series_info,
             prefer_providers=True,
@@ -459,7 +367,7 @@ async def _enrich_library_new_metadata(
         or (tmdb_id is None and tvdb_id is None and imdb_id is None)
     )
     if need_item_info and item_id:
-        item_info = await _safe_get_item_details(client, str(item_id))
+        item_info = await _safe_get_item_info(client, str(item_id))
         _merge_info(item_info, prefer_providers=False, include_media_spec=True)
 
     image = await _safe_get_item_image(
@@ -467,39 +375,7 @@ async def _enrich_library_new_metadata(
         str(item_id),
         fallback_item_id=str(series_id) if series_id else None,
     )
-    return {
-        "run_time_ticks": run_time_ticks,
-        "community_rating": community_rating,
-        "critic_rating": critic_rating,
-        "official_rating": official_rating,
-        "genres": tuple(genres),
-        "media_spec": media_spec,
-        "size_bytes": size_bytes,
-        "tmdb_id": tmdb_id,
-        "tvdb_id": tvdb_id,
-        "imdb_id": imdb_id,
-        "image": image,
-    }
-
-
-async def _safe_get_item_info(client: Any, item_id: str) -> Any:
-    """非致命回查媒体服务器媒体项详情，兼容未配置异步方法的测试替身与网络异常。"""
-    getter = getattr(client, "get_item_info", None)
-    if not callable(getter) or not item_id:
-        return None
-    try:
-        info = getter(item_id)
-        if inspect.isawaitable(info):
-            info = await info
-    except (HTTPError, ValueError, TypeError, AttributeError, OSError) as exc:
-        logger.warning("回查媒体项详情失败 (item_id={}): {}", item_id, exc)
-        return None
-    if (
-        getattr(info, "ProviderIds", None) is None
-        and getattr(info, "provider_ids", None) is None
-    ):
-        return None
-    return info
+    return _collect()
 
 
 @dataclass(frozen=True, slots=True)
@@ -529,20 +405,11 @@ async def _resolve_arrival_media_identifiers(
     if lower_type in ("episode", "season") and ctx.series_id:
         series_info = await _safe_get_item_info(client, str(ctx.series_id))
         if series_info is not None:
-            provider_map = getattr(series_info, "ProviderIds", None) or getattr(
-                series_info, "provider_ids", None
+            tmdb_id, tvdb_id = _extract_provider_ids_from_mapping(
+                series_info.ProviderIds
             )
-            tmdb_id, tvdb_id = _extract_provider_ids_from_mapping(provider_map)
-            series_title = getattr(series_info, "Name", None) or getattr(
-                series_info, "name", None
-            )
-            series_year = getattr(series_info, "ProductionYear", None) or getattr(
-                series_info, "production_year", None
-            )
-            if isinstance(series_title, str) and series_title.strip():
-                title = series_title.strip()
-            if isinstance(series_year, int) and series_year > 0:
-                year = series_year
+            title = (series_info.Name or "").strip() or title
+            year = getattr(series_info, "ProductionYear", None) or year
 
     if tmdb_id is None and tvdb_id is None:
         tmdb_id, tvdb_id = _extract_provider_ids_from_mapping(
@@ -552,10 +419,7 @@ async def _resolve_arrival_media_identifiers(
     if tmdb_id is None and tvdb_id is None and ctx.item_id:
         item_info = await _safe_get_item_info(client, str(ctx.item_id))
         if item_info is not None:
-            provider_map = getattr(item_info, "ProviderIds", None) or getattr(
-                item_info, "provider_ids", None
-            )
-            tmdb_id, tvdb_id = _extract_provider_ids_from_mapping(provider_map)
+            tmdb_id, tvdb_id = _extract_provider_ids_from_mapping(item_info.ProviderIds)
 
     return tmdb_id, tvdb_id, title, year
 
@@ -605,8 +469,8 @@ async def _complete_matching_requests_on_arrival(
     economy = EffectiveEconomyContext.from_cache(server_instance)
     for req in claimed_requests:
         media_title = req.title or title or str(req.media_id)
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             RequestCompletedPayload(
                 server_name=client.server_name,
                 media_title=media_title,
@@ -637,17 +501,6 @@ _AUTH_RISK_THRESHOLD = 3
 _AUTH_RISK_WINDOW_MINUTES = 5
 
 
-def _get_webhook_clock_now(notify_service: NotificationService) -> datetime:
-    """读取通知运行时注入时钟（便于测试确定性推进窗口），未注入时回退 UTC 系统时钟。"""
-    runtime = getattr(notify_service, "runtime", None)
-    clock = getattr(runtime, "clock", None)
-    if callable(clock):
-        val = clock()
-        if isinstance(val, datetime):
-            return to_utc(val)
-    return utc_now()
-
-
 def _get_extra_ci(mapping: Mapping[str, Any] | None, keys: tuple[str, ...]) -> Any:
     """从 Pydantic extra 字段映射中大小写不敏感读取首个非空值。"""
     if not mapping:
@@ -674,8 +527,8 @@ async def _emit_arr_common_event(
     ):
         dl_title = payload.downloadInfo.title if payload.downloadInfo else ""
         dedupe_part = payload.downloadId or dl_title or "manual"
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             ArrManualInteractionPayload.from_webhook(payload, server_name=server_name),
             server_id=server_instance.id,
             source_key=f"arr_manual:{server_instance.id}:{dedupe_part}",
@@ -687,8 +540,8 @@ async def _emit_arr_common_event(
         health_source = f"arr_health:{server_instance.id}:{payload.type}"
         if payload.eventType == "Health":
             if (payload.level or "").strip().lower() != "ok":
-                await _emit_notification(
-                    notify_service,
+                await emit_notification_safely(
+                    notify_service.app,
                     ArrHealthIssuePayload.from_webhook(
                         payload, server_name=server_name
                     ),
@@ -697,8 +550,8 @@ async def _emit_arr_common_event(
                     session=session,
                 )
         elif payload.eventType == "HealthRestored":
-            await _emit_notification(
-                notify_service,
+            await emit_notification_safely(
+                notify_service.app,
                 ArrHealthRestoredPayload.from_webhook(payload, server_name=server_name),
                 server_id=server_instance.id,
                 source_key=health_source,
@@ -707,8 +560,8 @@ async def _emit_arr_common_event(
         return True
 
     if isinstance(payload, (SonarrWebhookTestPayload, RadarrWebhookTestPayload)):
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             ArrTestPayload.from_webhook(payload, server_name=server_name),
             server_id=server_instance.id,
             session=session,
@@ -741,7 +594,7 @@ async def _record_media_auth_failure_and_emit_risk(
         cache = {}
         state.media_auth_failures = cache
 
-    now = _get_webhook_clock_now(notify_service)
+    now = utc_now()
     cutoff = now - timedelta(minutes=_AUTH_RISK_WINDOW_MINUTES)
 
     buckets: list[tuple[int, str]] = []
@@ -771,8 +624,8 @@ async def _record_media_auth_failure_and_emit_risk(
 
     if max_count >= _AUTH_RISK_THRESHOLD:
         identity = clean_ip or clean_user or "unknown"
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             MediaAuthRiskPayload(
                 server_name=server_name,
                 username=username,
@@ -843,10 +696,10 @@ async def _emit_mkv_unmapped_alert(
     diagnostic: str,
     session: AsyncSession | None = None,
 ) -> None:
-    """发射 MKV 路径未映射跳过处理运维告警（兼容测试替身）。"""
+    """发射 MKV 路径未映射跳过处理运维告警。"""
     try:
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             MkvPathUnmappedPayload(
                 server_name=server_name,
                 remote_path=remote_path,
@@ -869,7 +722,7 @@ async def _run_qb_share_limit(
     arr_server_name: str,
     qb_server_id: int,
     qb_server_name: str,
-    notify_service: NotificationService | None,
+    notify_service: NotificationService,
 ) -> None:
     """后台设置 qBittorrent 做种分享限制，失败时记录日志并向运维告警通道发射异常事件。"""
     try:
@@ -885,23 +738,18 @@ async def _run_qb_share_limit(
             torrent_hash,
             exc,
         )
-        if notify_service is None:
-            return
-        try:
-            # 后台任务独立运行于请求会话之外，不传入已结束的 request session；路由归属目标 qB 实例
-            await _emit_notification(
-                notify_service,
-                QbShareLimitFailedPayload(
-                    server_name=arr_server_name,
-                    qb_server_name=qb_server_name,
-                    download_id=torrent_hash,
-                    error_message=str(exc) or type(exc).__name__,
-                ),
-                server_id=qb_server_id,
-                source_key=f"qb_share_limit:{qb_server_id}",
-            )
-        except Exception as notify_exc:  # pylint: disable=broad-exception-caught
-            logger.warning("发射 qB 做种限制失败告警异常: {}", notify_exc)
+        # 后台任务独立运行于请求会话之外，不传入已结束的 request session；路由归属目标 qB 实例
+        await emit_notification_safely(
+            notify_service.app,
+            QbShareLimitFailedPayload(
+                server_name=arr_server_name,
+                qb_server_name=qb_server_name,
+                download_id=torrent_hash,
+                error_message=str(exc) or type(exc).__name__,
+            ),
+            server_id=qb_server_id,
+            source_key=f"qb_share_limit:{qb_server_id}",
+        )
 
 
 async def _finalize_arr_download_ops(
@@ -998,8 +846,8 @@ async def sonarr_webhook(
                 )
             )
 
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             SonarrSeriesAddPayload.from_webhook(
                 payload, server_name=client.server_name
             ),
@@ -1035,8 +883,8 @@ async def sonarr_webhook(
                 unmapped_remote_path = remote_path
                 unmapped_diag = mkv_diag
 
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             SonarrDownloadPayload.from_webhook(payload, server_name=client.server_name),
             server_id=server_instance.id,
             session=session,
@@ -1053,15 +901,15 @@ async def sonarr_webhook(
             unmapped_diag=unmapped_diag,
         )
     elif isinstance(payload, SonarrWebhookGrabPayload):
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             SonarrGrabPayload.from_webhook(payload, server_name=client.server_name),
             server_id=server_instance.id,
             session=session,
         )
     elif isinstance(payload, SonarrWebhookRenamePayload):
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             SonarrRenamePayload.from_webhook(payload, server_name=client.server_name),
             server_id=server_instance.id,
             session=session,
@@ -1069,8 +917,8 @@ async def sonarr_webhook(
     elif isinstance(
         payload, (SonarrWebhookEpisodeDeletePayload, SonarrWebhookSeriesDeletePayload)
     ):
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             SonarrDeletePayload.from_webhook(payload, server_name=client.server_name),
             server_id=server_instance.id,
             session=session,
@@ -1139,9 +987,9 @@ async def radarrarr_webhook(
                 )
             )
 
-        await _emit_notification(
-            notify_service,
-            _build_radarr_download_payload(payload, server_name=client.server_name),
+        await emit_notification_safely(
+            notify_service.app,
+            RadarrDownloadPayload.from_webhook(payload, server_name=client.server_name),
             server_id=server_instance.id,
             session=session,
         )
@@ -1168,22 +1016,22 @@ async def radarrarr_webhook(
                         server_id=server_instance.id,
                     )
                 )
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             RadarrMovieAddPayload.from_webhook(payload, server_name=client.server_name),
             server_id=server_instance.id,
             session=session,
         )
     elif isinstance(payload, RadarrWebhookGrabPayload):
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             RadarrGrabPayload.from_webhook(payload, server_name=client.server_name),
             server_id=server_instance.id,
             session=session,
         )
     elif isinstance(payload, RadarrWebhookRenamePayload):
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             RadarrRenamePayload.from_webhook(payload, server_name=client.server_name),
             server_id=server_instance.id,
             session=session,
@@ -1191,8 +1039,8 @@ async def radarrarr_webhook(
     elif isinstance(
         payload, (RadarrWebhookMovieFileDeletePayload, RadarrWebhookMovieDeletePayload)
     ):
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             RadarrDeletePayload.from_webhook(payload, server_name=client.server_name),
             server_id=server_instance.id,
             session=session,
@@ -1321,8 +1169,8 @@ async def emby_webhook(
             initial_providers=payload.item.provider_ids,
             jellyfin_extra=False,
         )
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             EmbyLibraryNewPayload(
                 server_name=client.server_name,
                 item=payload.item,
@@ -1362,8 +1210,8 @@ async def emby_webhook(
     elif isinstance(payload, LibraryDeletedEvent):
         if ai_client:
             await cancel_translate_media_item(server_instance.id, payload.item.id)
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             MediaLibraryDeletedPayload(
                 server_name=client.server_name,
                 name=payload.item.name,
@@ -1378,8 +1226,8 @@ async def emby_webhook(
             session=session,
         )
     elif isinstance(payload, UserLockedOutEvent):
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             MediaUserLockedOutPayload(
                 server_name=client.server_name,
                 media_user_name=payload.user.name,
@@ -1403,8 +1251,8 @@ async def emby_webhook(
             session=session,
         )
     elif isinstance(payload, TaskFailedEvent):
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             MediaTaskFailedPayload(
                 server_name=client.server_name,
                 task_name=payload.title or "计划任务",
@@ -1416,8 +1264,8 @@ async def emby_webhook(
             session=session,
         )
     elif isinstance(payload, (SystemNotificationTestEvent, SystemWebhookTestEvent)):
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             MediaSystemTestPayload(
                 server_name=client.server_name,
                 server_type=server_instance.server_type,
@@ -1502,8 +1350,8 @@ async def jellyfin(
             initial_providers=payload.model_extra,
             jellyfin_extra=True,
         )
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             JellyfinLibraryNewPayload(
                 server_name=client.server_name,
                 item=payload,
@@ -1545,8 +1393,8 @@ async def jellyfin(
     ):
         if ai_client:
             await cancel_translate_media_item(server_instance.id, payload.item_id)
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             MediaLibraryDeletedPayload(
                 server_name=client.server_name,
                 name=payload.name,
@@ -1573,8 +1421,8 @@ async def jellyfin(
             _get_extra_ci(extra, ("errormessage", "error_message", "message", "error"))
             or ""
         )
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             MediaSubtitleFailedPayload(
                 server_name=client.server_name,
                 item_name=payload.name,
@@ -1590,8 +1438,8 @@ async def jellyfin(
     elif payload.notification_type == NotificationType.USER_LOCKED_OUT and isinstance(
         payload, UserEvent
     ):
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             MediaUserLockedOutPayload(
                 server_name=client.server_name,
                 media_user_name=payload.notification_username or payload.user_id,
@@ -1626,8 +1474,8 @@ async def jellyfin(
         task_state_l = (payload.task_state or "").strip().lower()
         result_status_l = (payload.result_status or "").strip().lower()
         if "fail" in task_state_l or "fail" in result_status_l:
-            await _emit_notification(
-                notify_service,
+            await emit_notification_safely(
+                notify_service.app,
                 MediaTaskFailedPayload(
                     server_name=client.server_name,
                     task_name=payload.task_name,
@@ -1646,8 +1494,8 @@ async def jellyfin(
         isinstance(payload, GenericEvent)
         and payload.notification_type == NotificationType.GENERIC
     ):
-        await _emit_notification(
-            notify_service,
+        await emit_notification_safely(
+            notify_service.app,
             MediaSystemTestPayload(
                 server_name=client.server_name,
                 server_type=server_instance.server_type,

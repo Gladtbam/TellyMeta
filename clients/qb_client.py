@@ -64,7 +64,10 @@ class QbittorrentClient(AuthenticatedClient):
             if response.text.strip() == "Fails.":
                 error = "qBittorrent 用户名或密码错误"
                 await self._notify_request_error(
-                    operation=operation, status_code=401, error_message=error
+                    operation=operation,
+                    status_code=401,
+                    error_message=error,
+                    service_down=True,
                 )
                 raise httpx2.HTTPStatusError(
                     error, request=response.request, response=response

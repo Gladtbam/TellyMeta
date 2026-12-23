@@ -32,7 +32,6 @@ from core.time_utils import apply_process_timezone
 from repositories.config_repo import ConfigRepository
 from repositories.server_repo import ServerRepository
 from services.game_service import ChatDropState, recover_active_game_rounds
-from services.notification_service import get_or_create_notification_runtime
 from services.request_service import RequestService
 from services.score_service import MessageTrackingState
 from services.server_clients import (
@@ -204,8 +203,6 @@ async def lifespan(app: FastAPI):
     )
 
     await _load_persisted_config(app)
-    # 在 Telethon 就绪与配置缓存加载后启动异步通知投递后台队列
-    get_or_create_notification_runtime(app).start()
     _start_scheduler(app)
     await _recover_runtime_state(app)
 

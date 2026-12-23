@@ -863,22 +863,15 @@ class UserService:
             payload: ``AdminUserActionPayload`` 载荷实例。
             skip_inbox_fallback: 目标 ``TelegramUser`` 已被删除时传 ``True``，防止站内兜底外键失效。
         """
-        from services.notification_service import NotificationService
+        from services.notification_service import emit_notification_safely
 
-        try:
-            await NotificationService(self.app).emit(
-                user_id=payload.target_user_id,
-                payload=payload,
-                session=self.session,
-                skip_inbox_fallback=skip_inbox_fallback,
-            )
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            logger.warning(
-                "发送管理员操作通知失败（已忽略，不影响主业务）: action={}, target={}, err={}",
-                getattr(payload, "action_type", "unknown"),
-                getattr(payload, "target_user_id", None),
-                exc,
-            )
+        await emit_notification_safely(
+            self.app,
+            payload,
+            user_id=payload.target_user_id,
+            skip_inbox_fallback=skip_inbox_fallback,
+            session=self.session,
+        )
 
     async def resolve_user_display_name(
         self, user_id: int | None, *, fallback: str = ""

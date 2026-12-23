@@ -898,6 +898,10 @@ def _format_year_part(year: int | str | None) -> str:
     return f" ({text})"
 
 
+# 带图消息的说明文字上限为 1024 字符，多集列表须限制单集标题长度
+_EPISODE_TITLE_MAX_CHARS = 40
+
+
 def _format_episodes_html(episodes: list[EpisodeDetail], *, max_items: int = 8) -> str:
     """按紧凑 Notifiarr 风格安全渲染剧集单集列表，超过 3 集自动折叠为可展开引用块。"""
     if not episodes:
@@ -917,9 +921,9 @@ def _format_episodes_html(episodes: list[EpisodeDetail], *, max_items: int = 8) 
     lines: list[str] = []
     for ep in episodes[:max_items]:
         code = f"S{ep.season_number:02d}E{ep.episode_number:02d}"
-        if ep.title.strip():
+        if title := _truncate_text(ep.title, _EPISODE_TITLE_MAX_CHARS):
             lines.append(
-                TelegramMessage.render_html(t"• <code>{code}</code> · {ep.title}")
+                TelegramMessage.render_html(t"• <code>{code}</code> · {title}")
             )
         else:
             lines.append(TelegramMessage.render_html(t"• <code>{code}</code>"))

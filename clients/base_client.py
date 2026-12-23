@@ -82,7 +82,7 @@ class BaseClient:
         self._client = client
         self._on_request_error: RequestErrorHook | None = on_request_error
         self._on_request_recovered: RequestRecoveredHook | None = on_request_recovered
-        self._has_request_error = False
+        self._is_service_down = False
 
     def set_request_hooks(
         self,
@@ -105,9 +105,15 @@ class BaseClient:
         operation: str,
         status_code: int | None,
         error_message: str,
+        service_down: bool,
     ) -> None:
-        """记录故障态并安全触发错误钩子（吞掉钩子自身异常，避免掩盖原始业务错误）。"""
-        self._has_request_error = True
+        """安全触发错误钩子（吞掉钩子自身异常，避免掩盖原始业务错误）。
+
+        仅当 ``service_down`` 表明整个服务不可用时才进入故障态并在之后发出恢复通知；单个接口
+        报错时其它接口仍会成功，若也计入故障态会反复发出“异常 / 恢复”。
+        """
+        if service_down:
+            self._is_service_down = True
         if self._on_request_error is None:
             return
         try:
@@ -117,10 +123,10 @@ class BaseClient:
 
     async def _notify_request_recovered(self, *, operation: str) -> None:
         """若此前处于故障态则复位并触发一次恢复钩子。"""
-        if not self._has_request_error:
+        if not self._is_service_down:
             return
         # 先复位状态再 await，避免并发请求同时成功时重复发射恢复通知
-        self._has_request_error = False
+        self._is_service_down = False
         if self._on_request_recovered is None:
             return
         try:
@@ -136,41 +142,36 @@ class BaseClient:
     async def _notify_http_exception(
         self,
         operation: str,
-        exc: httpx2.TimeoutException | httpx2.HTTPStatusError | httpx2.RequestError,
+        exc: httpx2.HTTPStatusError | httpx2.RequestError,
         *,
         suppress_auth_error: bool = False,
-        is_cf_block: bool = False,
     ) -> None:
-        """统一将超时、5xx 或鉴权失败等 HTTP 异常分派至错误监控钩子。"""
-        if isinstance(exc, httpx2.TimeoutException):
+        """统一将超时、连接失败、5xx 或鉴权失败等 HTTP 异常分派至错误监控钩子。"""
+        if not isinstance(exc, httpx2.HTTPStatusError):
             await self._notify_request_error(
                 operation=operation,
                 status_code=None,
                 error_message=str(exc) or type(exc).__name__,
+                # 能建立连接但响应过慢或本地连接池耗尽，不代表服务整体不可用
+                service_down=not isinstance(
+                    exc, (httpx2.ReadTimeout, httpx2.WriteTimeout, httpx2.PoolTimeout)
+                ),
             )
             return
-        if isinstance(exc, httpx2.HTTPStatusError):
-            will_relogin = (
-                suppress_auth_error
-                and exc.response.status_code in (401, 403)
-                and not is_cf_block
-            )
-            if not will_relogin and (
-                exc.response.status_code >= 500
-                or exc.response.status_code in (401, 403)
-            ):
-                await self._notify_request_error(
-                    operation=operation,
-                    status_code=exc.response.status_code,
-                    error_message=(
-                        f"HTTP {exc.response.status_code}: {exc.response.text[:300]}"
-                    ),
-                )
+
+        status_code = exc.response.status_code
+        is_blocked = is_cloudflare_block(exc.response)
+        is_auth_error = status_code in (401, 403)
+        if status_code < 500 and not is_auth_error:
+            return
+        if is_auth_error and suppress_auth_error and not is_blocked:
+            # 即将重新登录并重试，由重试结果决定是否告警
             return
         await self._notify_request_error(
             operation=operation,
-            status_code=None,
-            error_message=str(exc) or type(exc).__name__,
+            status_code=status_code,
+            error_message=f"HTTP {status_code}: {exc.response.text[:300]}",
+            service_down=is_blocked or status_code in (401, 502, 503, 504),
         )
 
     async def _request(
@@ -258,8 +259,7 @@ class BaseClient:
                 )
                 await asyncio.sleep(1)
             except httpx2.HTTPStatusError as e:
-                is_cf_block = is_cloudflare_block(e.response)
-                if not is_cf_block:
+                if not is_cloudflare_block(e.response):
                     # 折叠多行错误响应体中的空白字符，避免日志检索时仅截获首行 "{"
                     response_preview = " ".join(e.response.text.split())[:500]
                     logger.error(
@@ -269,10 +269,7 @@ class BaseClient:
                         response_preview,
                     )
                 await self._notify_http_exception(
-                    operation,
-                    e,
-                    suppress_auth_error=_suppress_auth_error,
-                    is_cf_block=is_cf_block,
+                    operation, e, suppress_auth_error=_suppress_auth_error
                 )
                 raise
             except httpx2.RequestError as e:

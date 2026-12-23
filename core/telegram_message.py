@@ -9,6 +9,7 @@ _MD_DELIM_RE = re.compile(r"\*{2,}|_{2,}|~{2,}")
 _WHITESPACE_LINE_RE = re.compile(r"^[ \t]+$", re.MULTILINE)
 # 匹配连续三个及以上换行符，避免可选区块为空时残留多余空行
 _MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
+_LINK_LABEL_BRACKETS = str.maketrans("[]", "［］")
 
 
 class TelegramMessage:
@@ -131,9 +132,11 @@ class TelegramMessage:
         for idx, text in enumerate(strings):
             parts.append(text)
             if idx < len(template.interpolations):
-                parts.append(
-                    cls._format_interpolation(template.interpolations[idx], escaper)
-                )
+                value = cls._format_interpolation(template.interpolations[idx], escaper)
+                if text.endswith("[") and strings[idx + 1].startswith("]("):
+                    # 链接文本中的方括号会使 Markdown 链接解析失败，替换为全角括号
+                    value = value.translate(_LINK_LABEL_BRACKETS)
+                parts.append(value)
         return "".join(parts)
 
     @classmethod

@@ -22,12 +22,11 @@ from services.notification_renderer import (
     CleanupInactiveSummaryPayload,
     DbBackupFailedPayload,
     LifecycleRetryAlertPayload,
-    NotificationPayload,
     NsfwRevokeRetryAlertPayload,
     OrphanSessionsSummaryPayload,
     StartupCalibrationSummaryPayload,
 )
-from services.notification_service import NotificationService, resolve_active_app
+from services.notification_service import emit_notification_safely, resolve_active_app
 
 if TYPE_CHECKING:
     from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -387,31 +386,6 @@ def schedule_account_lifecycle_jobs(
     # 新的 pre_expiry_check，避免重复发送临近到期私聊轰炸；到期保活抢救仍由 expiry_ban 兜底。
 
 
-async def _emit_ops_notification(
-    app: Any | None,
-    payload: NotificationPayload,
-    *,
-    server_id: int | None = None,
-    source_key: str | None = None,
-    session: Any | None = None,
-) -> None:
-    """安全通过统一通知管线发射运维告警或摘要（应用未就绪或发送异常时不中断定时任务）。"""
-    target_app = app if app is not None else resolve_active_app()
-    if target_app is None or getattr(target_app, "state", None) is None:
-        return
-    try:
-        await NotificationService(target_app).emit(
-            payload,
-            server_id=server_id,
-            source_key=source_key,
-            session=session,
-        )
-    except Exception as exc:  # pylint: disable=broad-exception-caught
-        logger.warning(
-            "发射定时任务通知失败: event={}, err={}", payload.event.value, exc
-        )
-
-
 def _schedule_transient_retry(
     scheduler: AsyncIOScheduler | Any | None,
     func: Callable[[int, int], Any],
@@ -477,7 +451,7 @@ async def _execute_account_lifecycle_job(
                 mu = await account_service.media_repo.get_by_id(user_id, server_id)
                 server_name = srv.name if srv is not None else f"Server-{server_id}"
                 media_name = mu.media_name if mu is not None else str(user_id)
-                await _emit_ops_notification(
+                await emit_notification_safely(
                     app,
                     LifecycleRetryAlertPayload(
                         server_name=server_name,
@@ -846,7 +820,7 @@ async def cleanup_orphan_playback_sessions() -> None:
             )
             if closed > 0:
                 logger.info("兜底巡检清理孤立挂起播放会话数: {}", closed)
-                await _emit_ops_notification(
+                await emit_notification_safely(
                     app,
                     OrphanSessionsSummaryPayload(closed_count=closed),
                     session=session,
@@ -899,7 +873,7 @@ async def retry_pending_nsfw_revokes() -> None:
                     )
 
             for server_id, server_name, remaining_count, failed in failed_alerts:
-                await _emit_ops_notification(
+                await emit_notification_safely(
                     app,
                     NsfwRevokeRetryAlertPayload(
                         server_name=server_name,
@@ -949,7 +923,8 @@ async def settle_scores() -> None:
                 result,
                 is_manual=False,
             )
-            await NotificationService(app).emit(
+            await emit_notification_safely(
+                app,
                 payload,
                 source_key="score_settlement:daily",
                 session=session,
@@ -1015,7 +990,7 @@ async def cleanup_inactive_users() -> None:
 
             # 清理或失败任一非零时均发射汇总，避免全量清理失败被静默吞掉
             if cleaned_users or failed_users:
-                await _emit_ops_notification(
+                await emit_notification_safely(
                     app,
                     CleanupInactiveSummaryPayload(
                         checked_count=checked_count,
@@ -1077,7 +1052,7 @@ async def auto_backup_db() -> None:
         result = await backup_database()
     except Exception as exc:  # pylint: disable=broad-exception-caught
         logger.exception("自动备份数据库发生未预期异常: {}", exc)
-        await _emit_ops_notification(
+        await emit_notification_safely(
             None,
             DbBackupFailedPayload(
                 backup_path="",
@@ -1088,7 +1063,7 @@ async def auto_backup_db() -> None:
         return
 
     if result is not None and getattr(result, "status", None) == "failed":
-        await _emit_ops_notification(
+        await emit_notification_safely(
             None,
             DbBackupFailedPayload(
                 backup_path=str(getattr(result, "backup_path", "")),
@@ -1168,7 +1143,7 @@ async def recover_and_calibrate_account_lifecycles(app: FastAPI) -> dict[str, in
                 total_accounts = summary.get("calibrated", 0) + summary.get(
                     "deleted", 0
                 )
-                await _emit_ops_notification(
+                await emit_notification_safely(
                     app,
                     StartupCalibrationSummaryPayload(
                         total_accounts=total_accounts,
