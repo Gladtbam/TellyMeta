@@ -1,11 +1,14 @@
 import sqlite3
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 from fastapi import HTTPException
+from fastapi.exceptions import RequestValidationError
 from loguru import logger
 from sqlalchemy import MetaData, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
@@ -67,6 +70,7 @@ async_engine = create_async_engine(
     future=True,
     pool_size=20,
     max_overflow=40,
+    hide_parameters=True,  # 异常文本不携带 SQL 绑定值，避免凭据写入日志
     connect_args=_ENGINE_CONNECT_ARGS,
 )
 
@@ -115,7 +119,7 @@ async def get_db() -> AsyncGenerator[AsyncSession]:
     async with async_session() as session:
         try:
             yield session
-        except HTTPException:
+        except HTTPException, RequestValidationError:
             await session.rollback()
             raise
         except Exception as e:  # pylint: disable=broad-exception-caught
@@ -140,6 +144,18 @@ class DatabaseBackupResult:
         return self.status != "failed"
 
 
+def _sqlite_database_path(database_url: str) -> Path:
+    """返回 SQLite 连接串对应的数据库文件绝对路径。
+
+    Raises:
+        ValueError: 使用内存库，没有可备份的文件。
+    """
+    database = make_url(database_url).database
+    if not database or database.startswith((":memory:", "file:")):
+        raise ValueError("SQLite 内存库无法备份")
+    return Path(database).resolve()
+
+
 async def backup_database() -> DatabaseBackupResult:
     """备份数据库（仅 SQLite 模式执行本地文件备份）。
 
@@ -154,17 +170,18 @@ async def backup_database() -> DatabaseBackupResult:
 
     backup_dir = DATA_DIR / "backups"
     backup_file = backup_dir / f"tellymeta_{local_now().strftime('%Y%m%d')}.db"
-    db_path = DATA_DIR / "tellymeta.db"
 
     try:
+        db_path = _sqlite_database_path(DATABASE_URL)
         backup_dir.mkdir(parents=True, exist_ok=True)
         async with (
-            aiosqlite.connect(db_path) as src_db,
+            # 只读打开：路径有误时直接报错，而不是新建空库并把空备份当作成功
+            aiosqlite.connect(f"{db_path.as_uri()}?mode=ro", uri=True) as src_db,
             aiosqlite.connect(backup_file) as dst_db,
         ):
             await src_db.backup(dst_db)
         logger.info("数据库备份成功: {}", backup_file.name)
-    except (sqlite3.Error, OSError) as e:
+    except (sqlite3.Error, OSError, ValueError) as e:
         logger.exception("备份数据库时出错: {}", e)
         return DatabaseBackupResult(
             status="failed",

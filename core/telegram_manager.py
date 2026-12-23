@@ -11,7 +11,6 @@ from loguru import logger
 from telethon import TelegramClient, errors
 from telethon.errors.rpcerrorlist import (
     ChannelInvalidError,
-    ChannelPublicGroupNaError,
     PeerIdInvalidError,
     UserIdInvalidError,
     UserNotParticipantError,
@@ -32,7 +31,6 @@ from telethon.tl.types import (
     ReplyInlineMarkup,
     User,
 )
-from telethon.tl.types.messages import ChatFull
 
 from core.config import get_data_dir, get_settings
 
@@ -223,35 +221,6 @@ class TelethonClientWarper:
         except errors.PeerIdInvalidError as e:
             logger.error("无法获取 {} 的管理员：{}", self.chat_id, e)
             return admin_ids
-
-    async def get_group_topics(self) -> dict[str, Any]:
-        """获取群组的所有话题"""
-        mapping = {}
-        is_forum = False
-
-        if not self.client.is_connected():
-            await self.connect()
-        try:
-            channel = await self.client.get_entity(self.chat_id)
-            if isinstance(channel, Channel) and channel.forum:
-                is_forum = True
-                mapping[self.chat_id] = "💬 主群组 (使用指令绑定话题)"
-
-            if isinstance(channel, Channel) and channel.megagroup:
-                full_channel: ChatFull = await self.client(
-                    functions.channels.GetFullChannelRequest(channel=channel)  # type: ignore
-                )
-                linked_chat_id = getattr(full_channel.full_chat, "linked_chat_id", None)
-                if linked_chat_id:
-                    mapping[int(f"-100{linked_chat_id}")] = "📢 关联频道"
-                mapping[self.chat_id] = "💬 当前群组"
-
-            else:
-                mapping[self.chat_id] = "💬 当前群组"
-        except (ChannelInvalidError, ChannelPublicGroupNaError, TimeoutError) as e:
-            logger.error("频道 ID：{} 无效，无法获取群组信息：{}", self.chat_id, e)
-            mapping[self.chat_id] = "💬 当前群组"
-        return {"is_forum": is_forum, "topics": mapping}
 
     async def get_participant(self, user_id: int) -> Any | None:
         """获取指定用户在主群中的成员信息

@@ -5,6 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script src="common.js?v=20261222"></script>
     <script src="watch_time.js?v=20261120"></script>
     <title>TellyMeta 设置</title>
     <style>
@@ -1748,7 +1749,6 @@
         });
 
         let currentServerId = null;
-        let topicData = { is_forum: false, topics: [] };
         let notificationRoutesData = null;
         let opsLogsState = { offset: 0, limit: 10, total: 0 };
 
@@ -1757,12 +1757,6 @@
          * @param {*} text 待转义的原始文本。
          * @returns {string} 转义后的安全 HTML 字符串。
          */
-        function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text == null ? '' : String(text);
-            return div.innerHTML;
-        }
-
         function copyCommand(text) {
             if (navigator.clipboard) {
                 navigator.clipboard.writeText(text).then(() => {
@@ -1797,7 +1791,7 @@
             if (body) options.body = JSON.stringify(body);
             try {
                 const res = await fetch(`/api/settings${endpoint}`, options);
-                if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+                if (!res.ok) throw new Error(await readApiError(res, res.statusText));
                 return await res.json();
             } catch (e) { tg.showAlert(e.message); throw e; }
         }
@@ -1806,10 +1800,9 @@
          * 加载管理后台系统开关、管理员、媒体服务器与群组话题初始配置。
          */
         async function loadData() {
-            const [sys, admins, servers, topics, routes] = await Promise.allSettled([
-                api('/system'), api('/admins'), api('/servers'), api('/topics'), api('/notification_routes')
+            const [sys, admins, servers, routes] = await Promise.allSettled([
+                api('/system'), api('/admins'), api('/servers'), api('/notification_routes')
             ]);
-            if (topics.status === 'fulfilled') topicData = topics.value;
             if (sys.status === 'fulfilled') {
                 const s = sys.value;
                 const pointsEnabled = !!s.enable_points;
@@ -2544,7 +2537,7 @@
             const list = document.getElementById('admin-list');
             list.innerHTML = data.length ? '' : '<div class="state-text">无数据</div>';
             data.forEach(u => {
-                list.innerHTML += `<div class="item"><div class="item-content"><span class="item-title">${u.name}</span><span class="item-subtitle">ID: ${u.id}</span></div><label class="switch"><input type="checkbox" ${u.is_bot_admin ? 'checked' : ''} onchange="toggleAdmin(${u.id}, this)"><span class="slider"></span></label></div>`;
+                list.innerHTML += `<div class="item"><div class="item-content"><span class="item-title">${escapeHtml(u.name)}</span><span class="item-subtitle">ID: ${u.id}</span></div><label class="switch"><input type="checkbox" ${u.is_bot_admin ? 'checked' : ''} onchange="toggleAdmin(${u.id}, this)"><span class="slider"></span></label></div>`;
             });
         }
 
@@ -2598,6 +2591,7 @@
 
         let serverFreeRequestOverride = false;
         let initialServerNsfwEnabled = null;
+        let initialRegistrationCount = null;
         let initialDefaultUserPolicySignature = null;
 
         /**
@@ -2919,6 +2913,7 @@
             if (isMedia) {
                 document.getElementById('srv-reg-mode').value = s.registration_mode || 'default';
                 document.getElementById('srv-reg-count').value = s.registration_count_limit;
+                initialRegistrationCount = Number(s.registration_count_limit) || 0;
 
                 const ts = parseInt(s.registration_time_limit);
                 if (ts > 0) {
@@ -3013,9 +3008,9 @@
             const div = document.createElement('div');
             div.className = 'mapping-item';
             div.innerHTML = `
-                <input type="text" class="form-input mapping-input remote" placeholder="远程路径 (容器内/Remote)" value="${remote}">
+                <input type="text" class="form-input mapping-input remote" placeholder="远程路径 (容器内/Remote)" value="${escapeHtml(remote)}">
                 <div class="mapping-arrow">⬇️ 映射到 (Mapped to)</div>
-                <input type="text" class="form-input mapping-input local" placeholder="本地路径 (宿主机/Local)" value="${local}">
+                <input type="text" class="form-input mapping-input local" placeholder="本地路径 (宿主机/Local)" value="${escapeHtml(local)}">
                 <button type="button" class="btn btn-danger btn-sm" style="width:100%; margin-top:5px; background-color:transparent; color:var(--destructive-text-color); border:1px solid var(--destructive-text-color);" onclick="this.parentElement.remove()">删除此映射</button>
             `;
             document.getElementById('path-mappings-list').appendChild(div);
@@ -3046,9 +3041,9 @@
                 libs.forEach(l => {
                     list.innerHTML += `
                         <div class="item">
-                            <span class="item-title">${l.name}</span>
+                            <span class="item-title">${escapeHtml(l.name)}</span>
                             <label class="switch">
-                                <input type="checkbox" ${l.is_nsfw ? 'checked' : ''} onchange="toggleNsfwLib('${l.id}')">
+                                <input type="checkbox" ${l.is_nsfw ? 'checked' : ''} data-lib-id="${escapeHtml(l.id)}" onchange="toggleNsfwLib(this)">
                                 <span class="slider"></span>
                             </label>
                         </div>`;
@@ -3056,8 +3051,13 @@
             } catch (e) { list.innerHTML = `<div class="state-text">加载失败</div>`; }
         }
 
-        async function toggleNsfwLib(libId) {
-            await api(`/servers/${currentServerId}/nsfw_libraries/${encodeURIComponent(libId)}/toggle`, 'POST');
+        async function toggleNsfwLib(checkbox) {
+            try {
+                await api(`/servers/${currentServerId}/nsfw_libraries/${encodeURIComponent(checkbox.dataset.libId)}/toggle`, 'POST');
+            } catch (e) {
+                // 保存失败时恢复开关，错误提示已由 api() 弹出
+                checkbox.checked = !checkbox.checked;
+            }
         }
 
         // --- Library Binding ---
@@ -3071,10 +3071,10 @@
                 list.innerHTML = '';
                 if (libs.length === 0) list.innerHTML = '<div class="state-text">无库</div>';
                 libs.forEach(lib => {
-                    const status = (lib.binding && lib.binding.arr_id) ? `🟢 ${lib.binding.arr_name}` : "🔴 未绑定";
+                    const status = (lib.binding && lib.binding.arr_id) ? `🟢 ${escapeHtml(lib.binding.arr_name)}` : "🔴 未绑定";
                     const el = document.createElement('div'); el.className = 'item';
                     el.onclick = () => openBindingModal(lib);
-                    el.innerHTML = `<div class="item-content"><span class="item-title">${lib.name}</span><span class="item-subtitle">${status}</span></div><div>›</div>`;
+                    el.innerHTML = `<div class="item-content"><span class="item-title">${escapeHtml(lib.name)}</span><span class="item-subtitle">${status}</span></div><div>›</div>`;
                     list.appendChild(el);
                 });
             } catch (e) { list.innerHTML = '加载失败'; }
@@ -3188,7 +3188,11 @@
             const type = document.getElementById('srv-type').value;
             if (['emby', 'jellyfin'].includes(type)) {
                 payload.registration_mode = document.getElementById('srv-reg-mode').value;
-                payload.registration_count_limit = parseInt(document.getElementById('srv-reg-count').value) || 0;
+                const regCount = parseInt(document.getElementById('srv-reg-count').value) || 0;
+                // 名额会随注册递减：仅在管理员改动过时提交，避免用打开弹窗时的旧值覆盖当前剩余名额
+                if (!currentServerId || regCount !== initialRegistrationCount) {
+                    payload.registration_count_limit = regCount;
+                }
                 payload.registration_time_limit = document.getElementById('srv-reg-time').value || "0";
                 payload.registration_external_url = document.getElementById('srv-reg-url').value;
                 payload.registration_external_parser = document.getElementById('srv-reg-parser').value;
@@ -3374,33 +3378,6 @@
             loadData();
         }
 
-        // Helpers
-        function fillTopicSelect(wrapperId, inputId, val, serverId, bindType) {
-            const wrapper = document.getElementById(wrapperId);
-            if (!wrapper) return;
-
-            if (topicData.is_forum) {
-                // 论坛模式：显示 Input 框并提供绑定指令
-                wrapper.innerHTML = `
-                    <input type="number" class="form-input" id="${inputId}" value="${val || 0}" placeholder="话题ID (建议使用下方指令绑定)">
-                    <div class="section-hint" style="margin: 8px 0 0 0; color: var(--link-color);">
-                        💡 论坛模式：请点击下方指令复制，并前往目标话题内发送以自动绑定：<br>
-                        <code onclick="copyCommand('/bind ${serverId} ${bindType}')" style="background:var(--secondary-bg-color); padding:6px 10px; border-radius:6px; display:inline-block; margin-top:8px; cursor:pointer; user-select:none; border: 1px solid var(--link-color);">
-                            /bind ${serverId} ${bindType}
-                        </code>
-                    </div>
-                `;
-            } else {
-                // 普通群组模式：下拉选择
-                let html = `<select class="form-select" id="${inputId}"><option value="0">未设置</option>`;
-                topicData.topics.forEach(t => {
-                    const selected = t.id == val ? 'selected' : '';
-                    html += `<option value="${t.id}" ${selected}>${t.name}</option>`;
-                });
-                html += `</select>`;
-                wrapper.innerHTML = html;
-            }
-        }
         /**
          * 仅在指定总开关处于开启状态时打开对应系统设置弹窗，避免关闭体系后误入配置入口。
          * @param {string} toggleId 总开关复选框 DOM ID。

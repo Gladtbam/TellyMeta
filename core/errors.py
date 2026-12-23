@@ -94,7 +94,11 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def validation_exception_handler(
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
-        logger.error("URL: {} 请求失败： {}", request.url, exc.errors())
+        # 查询串与请求体可能含激活码、密码或 API Key，日志仅保留路径与出错字段
+        errors = [(error["loc"], error["type"], error["msg"]) for error in exc.errors()]
+        logger.error(
+            "请求参数校验失败: {} {}: {}", request.method, request.url.path, errors
+        )
         return JSONResponse(
             status_code=422,
             content=build_error_payload("VALIDATION_ERROR", "请求参数校验失败"),

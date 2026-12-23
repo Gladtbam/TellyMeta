@@ -5,6 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script src="common.js?v=20261222"></script>
     <script src="watch_time.js?v=20261121"></script>
     <title>用户资料详情</title>
     <style>
@@ -644,8 +645,9 @@
             }
             const response = await fetch(url, options);
             const data = await response.json().catch(() => ({}));
-            if (!response.ok) {
-                throw new Error(data.detail || `请求失败 (${response.status})`);
+            // 部分操作以 200 + success=false 表示业务失败，不能当作成功提示
+            if (!response.ok || data.success === false) {
+                throw new Error(data.message || data.detail || `请求失败 (${response.status})`);
             }
             return data;
         }
@@ -927,14 +929,14 @@
                     card.innerHTML = `
                         <div class="item">
                             <div class="item-content">
-                                <span class="item-title">${acc.server_name} <span class="tag-type">${acc.server_type}</span></span>
-                                <span class="item-subtitle">账号: <b>${acc.media_name}</b> | 到期: ${expiry}</span>
+                                <span class="item-title">${escapeHtml(acc.server_name)} <span class="tag-type">${escapeHtml(acc.server_type)}</span></span>
+                                <span class="item-subtitle">账号: <b>${escapeHtml(acc.media_name)}</b> | 到期: ${expiry}</span>
                                 ${watchTimeLine}
                                 ${watchRenewLine}
                                 ${trafficLine}
                             </div>
                             <div style="display:flex; flex-direction:column; align-items:flex-end; gap:6px;">
-                                <span style="font-size: 13px; font-weight: 500; color: ${statusColor};">${acc.status_text}</span>
+                                <span style="font-size: 13px; font-weight: 500; color: ${statusColor};">${escapeHtml(acc.status_text)}</span>
                                 ${adjustBtnHtml}
                             </div>
                         </div>

@@ -357,9 +357,6 @@ class ConfigRepository:
             key (str): 配置键
             value (str): 配置值
         """
-        # Update Cache immediately
-        self.cache[key] = value
-
         setting = await self.session.get(BotConfiguration, key)
 
         if setting:
@@ -369,7 +366,8 @@ class ConfigRepository:
             self.session.add(setting)
 
         await self.session.commit()
-        await self.session.refresh(setting)
+        # 落库成功后再更新缓存，避免提交失败时进程内配置与数据库不一致
+        self.cache[key] = value
         return setting
 
     @staticmethod

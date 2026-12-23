@@ -497,7 +497,8 @@ async def get_my_info(
         )
 
     except Exception as e:  # pylint: disable=broad-exception-caught
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.exception("获取用户概览失败: user_id={}, err={}", user_id, e)
+        raise HTTPException(status_code=500, detail="加载失败，请稍后重试") from e
 
 
 @router.get("/notifications", response_model=MiniAppNotificationsResponse)

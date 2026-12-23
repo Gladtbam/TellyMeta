@@ -5,6 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script src="common.js?v=20261222"></script>
     <link rel="stylesheet" href="watch_time.css?v=20261120">
     <script src="watch_time.js?v=20261120"></script>
     <title>个人中心</title>
@@ -576,20 +577,7 @@
         const tg = window.Telegram.WebApp;
         tg.ready();
 
-        // 适配主题色
-        function applyTheme() {
-            const p = tg.themeParams;
-            const root = document.documentElement;
-            if (p.bg_color) root.style.setProperty('--tg-theme-bg-color', p.bg_color);
-            if (p.text_color) root.style.setProperty('--tg-theme-text-color', p.text_color);
-            if (p.hint_color) root.style.setProperty('--tg-theme-hint-color', p.hint_color);
-            if (p.link_color) root.style.setProperty('--tg-theme-link-color', p.link_color);
-            if (p.button_color) root.style.setProperty('--tg-theme-button-color', p.button_color);
-            if (p.button_text_color) root.style.setProperty('--tg-theme-button-text-color', p.button_text_color);
-            if (p.secondary_bg_color) root.style.setProperty('--tg-theme-secondary-bg-color', p.secondary_bg_color);
-        }
-        applyTheme();
-        tg.onEvent('themeChanged', applyTheme);
+        bindTelegramTheme(tg);
         tg.expand();
 
         // 从群组 startapp 深链进入时，若携带子页面参数则直接跳转对应页面
@@ -633,15 +621,14 @@
                 });
 
                 if (!res.ok) {
-                    const err = await res.json();
-                    throw new Error(err.detail || "加载失败");
+                    throw new Error(await readApiError(res, "加载失败"));
                 }
 
                 const data = await res.json();
                 _appData = data;
                 render(data);
             } catch (e) {
-                document.getElementById('media-list').innerHTML = `<div class="loader" style="color:var(--destructive-text-color)">${e.message}</div>`;
+                showLoadError(document.getElementById('media-list'), e.message);
                 tg.showAlert(e.message);
             }
         }
@@ -653,7 +640,7 @@
         function render(data) {
             const user = tg.initDataUnsafe.user;
             if (user && user.photo_url) {
-                document.getElementById('avatar').innerHTML = `<img src="${user.photo_url}" style="width:100%;height:100%">`;
+                document.getElementById('avatar').innerHTML = `<img src="${escapeHtml(user.photo_url)}" style="width:100%;height:100%">`;
             }
 
             // 管理员入口
@@ -798,7 +785,7 @@
                         }
                     } else {
                         if (srv.reason) {
-                            cardHTML += `<div class="reason-text">${srv.reason}</div>`;
+                            cardHTML += `<div class="reason-text">${escapeHtml(srv.reason)}</div>`;
                         }
                     }
 
@@ -817,12 +804,6 @@
          * @param {*} text 待转义的原始文本。
          * @returns {string} 转义后的安全 HTML 字符串。
          */
-        function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text == null ? '' : String(text);
-            return div.innerHTML;
-        }
-
         async function doSignup(serverId, hasExternalVerification) {
             const btn = document.getElementById(`signup-btn-${serverId}`);
             if (!btn) return;
@@ -1028,7 +1009,7 @@
                 }
             } catch (e) {
                 if (listEl) {
-                    listEl.innerHTML = `<div class="loader" style="color:var(--destructive-text-color)">${escapeHtml(e.message || '加载通知失败')}</div>`;
+                    showLoadError(listEl, e.message || '加载通知失败');
                 }
             }
         }
@@ -1246,7 +1227,7 @@
                 if (!res.ok) throw new Error(data.detail || '加载运维告警失败');
                 renderMiniAppOpsLogs(data.items || []);
             } catch (e) {
-                listEl.innerHTML = `<div class="loader" style="color:var(--destructive-text-color)">${escapeHtml(e.message || '加载运维告警失败')}</div>`;
+                showLoadError(listEl, e.message || '加载运维告警失败');
             }
         }
 

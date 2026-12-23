@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import ipaddress
 import math
@@ -9,7 +10,7 @@ from dataclasses import replace as dataclass_replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from fastapi import FastAPI
 from httpx2 import AsyncClient, HTTPError, HTTPStatusError, RequestError
@@ -133,6 +134,9 @@ def format_traffic_release_summary(
             return f"；已自动释放 {released_count} 个超流停用账号（历史流量已保留）"
         return f"已关闭全局流量开关，并安全释放 {released_count} 个超流停用账号（历史流量已永久保留）。"
     return ""
+
+
+_URL_PATTERN = re.compile(r"(https?)://([^/?#]+)(.*)", re.IGNORECASE | re.DOTALL)
 
 
 def _split_ids(raw: str | None) -> list[str]:
@@ -295,31 +299,35 @@ class AccountService:
         return True
 
     @staticmethod
-    def _matches_prefix(url: str, prefix: str) -> bool:
-        """安全地验证 URL 是否匹配指定前缀。
-        使用 URL 解析而非简单字符串匹配，以防止 host 欺骗。
+    def _build_verification_url(prefixes: list[str], user_input: str) -> str | None:
+        """由配置的验证前缀与用户输入得到待请求地址，输入不合规时返回 ``None``。
 
-        匹配规则：
-        1. scheme 和 hostname 必须完全匹配
-        2. 端口必须匹配
-        3. URL 的 path 必须以 prefix 的 path 开头
+        用户可粘贴完整链接或仅填写前缀之后的部分。完整链接须与某个前缀同源，且其路径与查询串
+        以完整前缀开头；前缀之后必须带有实际内容且不得包含 ``..``，否则请求会落到前缀自身或
+        站点首页，在未配置解析器时仅凭 2xx 响应就会误判为验证通过。
         """
-        parsed_url = urlparse(url)
-        parsed_prefix = urlparse(prefix)
+        candidates: list[tuple[str, str]] = []
+        if parsed_input := _URL_PATTERN.fullmatch(user_input):
+            scheme, host, rest = parsed_input.groups()
+            for prefix in prefixes:
+                parsed = _URL_PATTERN.fullmatch(prefix)
+                if (
+                    parsed is not None
+                    and parsed[1].lower() == scheme.lower()
+                    and parsed[2].lower() == host.lower()
+                    and rest.startswith(parsed[3])
+                ):
+                    candidates.append((prefix, rest[len(parsed[3]) :]))
+        elif prefixes:
+            candidates.append((prefixes[0], user_input))
 
-        if parsed_url.scheme != parsed_prefix.scheme:
-            return False
-        if (parsed_url.hostname or "").lower() != (
-            parsed_prefix.hostname or ""
-        ).lower():
-            return False
-
-        if parsed_url.port != parsed_prefix.port:
-            return False
-
-        prefix_path = parsed_prefix.path or "/"
-        url_path = parsed_url.path or "/"
-        return url_path.startswith(prefix_path)
+        for prefix, suffix in candidates:
+            if re.search(r"[@\\\s]", suffix) or re.match(r"/*([?#&.]|$)", suffix):
+                continue
+            if ".." in re.split(r"[/?#]", unquote(suffix)):
+                continue
+            return f"{prefix}{suffix}"
+        return None
 
     async def verify_external_user(self, server_id: int, user_input: str) -> Result:
         """执行外部验证"""
@@ -332,26 +340,14 @@ class AccountService:
             for url in server.registration_external_url.split("|")
             if url.strip()
         ]
-        target_url = None
+        if not prefixes:
+            return Result(False, "服务器未配置有效的验证前缀。")
+        target_url = self._build_verification_url(prefixes, user_input.strip())
+        if target_url is None:
+            return Result(False, "提供的链接或验证字符串不在允许的验证范围内。")
 
-        user_input = user_input.strip()
-
-        if user_input.startswith(("http://", "https://")):
-            for prefix in prefixes:
-                if self._matches_prefix(user_input, prefix):
-                    target_url = user_input
-                    break
-            if not target_url:
-                return Result(False, "提供的链接不在允许的验证范围内。")
-        else:
-            # 非 URL 输入不允许包含可能导致 URL 解析异常的特殊字符
-            if any(c in user_input for c in ("@", "\\", "\n", "\r")):
-                return Result(False, "输入包含非法字符。")
-            if not prefixes:
-                return Result(False, "服务器未配置有效的验证前缀。")
-            target_url = f"{prefixes[0]}{user_input}"
-
-        if not self._is_safe_url(target_url):
+        # 域名解析为阻塞调用，放入线程执行
+        if not await asyncio.to_thread(self._is_safe_url, target_url):
             logger.warning("外部验证被阻止，目标地址不安全: {}", target_url)
             return Result(False, "验证请求被拒绝：目标地址不允许。")
 

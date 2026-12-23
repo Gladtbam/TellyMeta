@@ -5,6 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script src="common.js?v=20261222"></script>
     <link rel="stylesheet" href="watch_time.css?v=20261120">
     <script src="watch_time.js?v=20261121"></script>
     <title>账户管理</title>
@@ -208,20 +209,7 @@
         const tg = window.Telegram.WebApp;
         tg.ready();
 
-        function applyTheme() {
-            // ... (theme logic remains the same)
-            const p = tg.themeParams;
-            const root = document.documentElement;
-            if (p.bg_color) root.style.setProperty('--tg-theme-bg-color', p.bg_color);
-            if (p.text_color) root.style.setProperty('--tg-theme-text-color', p.text_color);
-            if (p.hint_color) root.style.setProperty('--tg-theme-hint-color', p.hint_color);
-            if (p.link_color) root.style.setProperty('--tg-theme-link-color', p.link_color);
-            if (p.button_color) root.style.setProperty('--tg-theme-button-color', p.button_color);
-            if (p.button_text_color) root.style.setProperty('--tg-theme-button-text-color', p.button_text_color);
-            if (p.secondary_bg_color) root.style.setProperty('--tg-theme-secondary-bg-color', p.secondary_bg_color);
-        }
-        applyTheme();
-        tg.onEvent('themeChanged', applyTheme);
+        bindTelegramTheme(tg);
         tg.expand();
 
         tg.BackButton.show();
@@ -254,8 +242,7 @@
                 });
 
                 if (!res.ok) {
-                    const err = await res.json();
-                    throw new Error(err.detail || "加载失败");
+                    throw new Error(await readApiError(res, "加载失败"));
                 }
 
                 const data = await res.json();
@@ -279,7 +266,7 @@
                 accountData = acc;
                 renderAccountInfo(acc);
             } catch (e) {
-                document.getElementById('account-info').innerHTML = `<div class="loader" style="color:var(--destructive-text-color)">${e.message}</div>`;
+                showLoadError(document.getElementById('account-info'), e.message);
             }
         }
 
@@ -367,14 +354,14 @@
             document.getElementById('account-info').innerHTML = `
                 <div class="item">
                     <div class="item-content">
-                        <span class="item-title">${acc.server_name} <span class="tag-type">${acc.server_type}</span></span>
-                        <span class="item-subtitle">${acc.server_url}</span>
+                        <span class="item-title">${escapeHtml(acc.server_name)} <span class="tag-type">${escapeHtml(acc.server_type)}</span></span>
+                        <span class="item-subtitle">${escapeHtml(acc.server_url)}</span>
                     </div>
-                    <span style="font-size:13px; color:${statusColor}">${acc.status_text}</span>
+                    <span style="font-size:13px; color:${statusColor}">${escapeHtml(acc.status_text)}</span>
                 </div>
                 <div class="item">
                     <div class="item-content"><span class="item-subtitle">媒体用户名</span></div>
-                    <span class="item-value" style="font-size:15px">${acc.media_name}</span>
+                    <span class="item-value" style="font-size:15px">${escapeHtml(acc.media_name)}</span>
                 </div>
                 <div class="item">
                     <div class="item-content"><span class="item-subtitle">有效期至</span></div>

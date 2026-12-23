@@ -88,7 +88,6 @@ from models.schemas import (
     ServerUpdate,
     SystemConfigResponse,
     ToggleResponse,
-    TopicsResponse,
     TrafficConfigUpdateDto,
     WatchTimeConfigUpdateDto,
 )
@@ -562,21 +561,6 @@ async def toggle_admin(
     if not result.success:
         raise HTTPException(status_code=400, detail=result.message)
     return {"success": True, "message": result.message}
-
-
-@router.get(
-    "/topics",
-    dependencies=[Depends(validate_admin_access)],
-    response_model=TopicsResponse,
-)
-async def get_topics(request: Request, session: AsyncSession = Depends(get_db)):
-    """获取主题列表"""
-    service = SettingsServices(request.app, session)
-    topic_map = await service.client.get_group_topics()
-    return {
-        "is_forum": topic_map["is_forum"],
-        "topics": [{"id": k, "name": v} for k, v in topic_map["topics"].items()],
-    }
 
 
 # --- Notification Routing, Test & Ops Alert APIs ---
@@ -1340,9 +1324,11 @@ async def toggle_nsfw_lib(
     service = SettingsServices(request.app, session)
     try:
         result = await service.toggle_nsfw_library(server_id, lib_id)
-        return {"success": True, "message": result.message}
     except Exception as e:  # pylint: disable=broad-exception-caught
         raise HTTPException(status_code=500, detail=str(e)) from e
+    if not result.success:
+        raise HTTPException(status_code=400, detail=result.message)
+    return {"success": True, "message": result.message}
 
 
 # --- Library Binding APIs ---

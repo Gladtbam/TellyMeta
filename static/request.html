@@ -5,6 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script src="common.js?v=20261222"></script>
     <title>求片</title>
     <style>
         :root {
@@ -391,19 +392,7 @@
         tg.ready();
         tg.expand();
 
-        // Theme
-        function applyTheme() {
-            const p = tg.themeParams;
-            const root = document.documentElement;
-            if (p.bg_color) root.style.setProperty('--tg-theme-bg-color', p.bg_color);
-            if (p.text_color) root.style.setProperty('--tg-theme-text-color', p.text_color);
-            if (p.hint_color) root.style.setProperty('--tg-theme-hint-color', p.hint_color);
-            if (p.link_color) root.style.setProperty('--tg-theme-link-color', p.link_color);
-            if (p.button_color) root.style.setProperty('--tg-theme-button-color', p.button_color);
-            if (p.button_text_color) root.style.setProperty('--tg-theme-button-text-color', p.button_text_color);
-            if (p.secondary_bg_color) root.style.setProperty('--tg-theme-secondary-bg-color', p.secondary_bg_color);
-        }
-        applyTheme();
+        bindTelegramTheme(tg);
 
         const urlParams = new URLSearchParams(window.location.search);
         const serverId = urlParams.get('server_id');
@@ -462,17 +451,12 @@
                 });
 
                 if (!res.ok) {
-                    let errMsg = "加载媒体库失败";
-                    try {
-                        const err = await res.json();
-                        errMsg = err.message || err.detail || errMsg;
-                    } catch (_) {}
-                    throw new Error(errMsg);
+                    throw new Error(await readApiError(res, "加载媒体库失败"));
                 }
                 libraries = await res.json();
                 renderLibraries();
             } catch (e) {
-                document.getElementById('search-results').innerHTML = `<div class="loader" style="color:var(--destructive-text-color)">${e.message}</div>`;
+                showLoadError(document.getElementById('search-results'), e.message);
             }
         }
 
@@ -540,17 +524,12 @@
                     headers: { 'X-Telegram-Init-Data': tg.initData }
                 });
                 if (!res.ok) {
-                    let errMsg = "搜索失败";
-                    try {
-                        const err = await res.json();
-                        errMsg = err.message || err.detail || errMsg;
-                    } catch (_) {}
-                    throw new Error(errMsg);
+                    throw new Error(await readApiError(res, "搜索失败"));
                 }
                 const data = await res.json();
                 renderSearchResults(data);
             } catch (e) {
-                container.innerHTML = `<div class="loader" style="color:var(--destructive-text-color)">${e.message}</div>`;
+                showLoadError(container, e.message);
             }
         }
 
@@ -575,8 +554,8 @@
 
                 card.innerHTML = `
                     ${statusLabel}
-                    <img src="${poster}" class="media-poster" onerror="this.style.display='none'">
-                    <div class="media-title-overlay">${item.title} (${item.year})</div>
+                    <img src="${escapeHtml(poster)}" class="media-poster" onerror="this.style.display='none'">
+                    <div class="media-title-overlay">${escapeHtml(item.title)} (${escapeHtml(item.year)})</div>
                 `;
                 container.appendChild(card);
             });
@@ -687,7 +666,7 @@
                 if (!data.success) throw new Error(data.message || '加载失败');
                 renderMyRequests(data.items || []);
             } catch (e) {
-                container.innerHTML = `<div class="loader" style="color:var(--destructive-text-color)">${e.message}</div>`;
+                showLoadError(container, e.message);
             }
         }
 
@@ -701,25 +680,25 @@
             items.forEach((item) => {
                 const card = document.createElement('div');
                 card.className = 'req-card';
-                const statusText = STATUS_LABELS[item.status] || item.status;
+                const statusText = escapeHtml(STATUS_LABELS[item.status] || item.status);
                 const costText = COST_LABELS[item.cost_status] || item.cost_status;
                 const showCost = !item.is_free && Number(item.reserved_cost || 0) > 0;
                 const costSuffix = showCost
-                    ? ` • ${item.cost_label || `积分：${item.reserved_cost} (${costText})`}`
+                    ? ` • ${escapeHtml(item.cost_label || `积分：${item.reserved_cost} (${costText})`)}`
                     : '';
                 const createdStr = item.created_at ? item.created_at.replace('T', ' ').slice(0, 16) : '';
-                const reasonLine = item.fail_reason ? `<div>说明：${item.fail_reason}</div>` : '';
+                const reasonLine = item.fail_reason ? `<div>说明：${escapeHtml(item.fail_reason)}</div>` : '';
                 const cancelBtn = item.status === 'pending'
                     ? `<div class="req-actions"><div class="btn-cancel-req" onclick="cancelMyRequest(${item.id})">撤销申请</div></div>`
                     : '';
                 card.innerHTML = `
                     <div class="req-card-head">
-                        <div class="req-title">#${item.id} ${item.title || (item.media_type.toUpperCase() + ':' + item.media_id)}</div>
+                        <div class="req-title">#${item.id} ${escapeHtml(item.title || (item.media_type.toUpperCase() + ':' + item.media_id))}</div>
                         <div class="req-badge">${statusText}</div>
                     </div>
                     <div class="req-meta">
-                        <div>媒体库：${item.library_name}${costSuffix}</div>
-                        <div>提交时间：${createdStr}</div>
+                        <div>媒体库：${escapeHtml(item.library_name)}${costSuffix}</div>
+                        <div>提交时间：${escapeHtml(createdStr)}</div>
                         ${reasonLine}
                     </div>
                     ${cancelBtn}

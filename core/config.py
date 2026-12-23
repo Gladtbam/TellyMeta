@@ -77,6 +77,7 @@ def setup_logging():
         "<level>{level: <8}</level> | "
         "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
         colorize=True,
+        diagnose=False,
     )
 
     logger.add(
@@ -90,7 +91,7 @@ def setup_logging():
         encoding="utf-8",
         enqueue=True,  # 异步写日志，防止阻塞主线程
         backtrace=True,  # 启用堆栈追踪，方便调试
-        diagnose=True,  # 启用诊断信息，帮助识别日志记录中的问题
+        diagnose=False,  # 诊断模式会把堆栈中的变量值（密码、API Key 等）写入日志
     )
 
     class InterceptHandler(logging.Handler):

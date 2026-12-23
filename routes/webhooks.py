@@ -819,12 +819,12 @@ def _resolve_mkv_task_target(
     if any(kw in remote_path for kw in exclude_keywords):
         return False, None, None
 
-    mapped_path = client.to_local_path(remote_path)
-    if getattr(client, "path_mappings", None) and not mapped_path:
+    mapped_path = client.map_remote_path(remote_path)
+    if client.path_mappings and not mapped_path and not Path(remote_path).exists():
         return (
             False,
             None,
-            f"MKV 路径映射失败（未匹配任何本地映射规则，已跳过破坏性处理）: {remote_path}",
+            f"MKV 路径映射失败（未匹配任何本地映射规则，且本机不存在同名路径）: {remote_path}",
         )
 
     local_path = mapped_path or remote_path
