@@ -36,6 +36,7 @@
 ## 🛠️ 技术栈
 
 * **核心框架**: Python 3.15, FastAPI, SQLAlchemy (Async), Telethon, APScheduler
+* **小程序**: Vue 3, TypeScript, Vite
 * **数据库**: SQLite (`aiosqlite`) / PostgreSQL (`asyncpg` + `psycopg`)，按需选择依赖
 * **媒体与反代**: Sonarr, Radarr, Emby, Jellyfin, Nginx (JSON syslog UDP 流量上报)
 * **辅助工具**: qBittorrent, OpenAI, MKVToolNix (可选)
@@ -95,6 +96,7 @@
 **前置要求**：
 * Python 3.15
 * [uv](https://github.com/astral-sh/uv) (推荐) 或 pip
+* Node.js 22.12 或更高版本（用于构建小程序）
 
 #### 1. 克隆代码
 ```bash
@@ -135,7 +137,28 @@ cp .env.example .env
 ```
 编辑 `.env` 文件，填入你的 Telegram API 信息等。
 
-#### 4. 运行
+#### 4. 构建小程序
+需要 Node.js 22.12 或更高版本。首次部署和每次更新代码后都要执行，未构建时小程序会显示“尚未构建”的提示，Bot 的其他功能不受影响。
+
+```bash
+cd web
+npm ci
+npm run build
+cd ..
+```
+
+> [!TIP]
+> Docker 镜像已包含构建好的小程序，无需执行此步骤。
+
+<details>
+<summary>开发小程序</summary>
+
+* `npm run dev`：启动开发服务器，`/api` 请求会转发到本机 `5080` 端口。
+* `npm run gen:api`：修改后端接口后，重新生成 `web/src/api/schema.d.ts` 中的类型。
+
+</details>
+
+#### 5. 运行
 ```bash
 # 如果使用 uv
 uv run main.py
@@ -144,7 +167,7 @@ uv run main.py
 python main.py
 ```
 
-#### 5. systemd 服务
+#### 6. systemd 服务
 
 ```bash
 cat << EOF | sudo tee /etc/systemd/system/tellymeta.service
@@ -262,13 +285,18 @@ telegram_webapp_url=https://your-public-domain.com
 
 ## 🤖 小程序入口设置
 
-在 `@BotFather` 中选择 `telegram_bot_name` 对应的机器人，进入 `Mini Apps` -> `Main App`（以及可选的 `Menu Button`），将 `URL` 填入 `telegram_webapp_url/webapp/miniapp.html`。
+在 `@BotFather` 中选择 `telegram_bot_name` 对应的机器人，进入 `Mini Apps` -> `Main App`（以及可选的 `Menu Button`），将 `URL` 填入 `telegram_webapp_url/webapp/`。
 
-小程序采用按功能拆分的轻量页面结构（`static/`）：
-* **个人中心 (`miniapp.html`)**：展示当前启用体系的个人状态摘要、兑换码入口、已注册媒体账号概览（服务器信息、用户协议与管理入口）、可注册媒体服务列表，以及**通知中心**（未读角标、重要未读必达横幅、30 天站内兜底收件箱、5 项可选通知偏好开关及管理员运维告警视图）。
-* **账号详情 (`account.html`)**：查看媒体用户名、到期日期、观看度百分比进度条、当期流量与流量包余额、下次重置日期，以及自动续期、续期、兑换流量包、生成邀请码、求片、字幕上传与注销操作。
-* **求片页面 (`request.html`)**：搜索媒体并按所属服务器独立求片规则提交请求。
-* **管理配置与用户卡片 (`settings.html` / `user_info.html`)**：管理员配置系统与三体系开关（含 9 项积分子开关）、通知路由矩阵与近 30 天运维告警弹窗、媒体服务器连接与独立策略（含单服「通知」页签、默认 `UserPolicy` 模板及批量同步、按服 AI 翻译 / MKV 清理子开关）、AI/元数据/调度参数，以及单用户管理与当期流量临时调额。
+小程序是 `web/` 目录下的 Vue 3 + TypeScript 单页应用，跟随 Telegram 的浅色与深色主题：
+* **个人中心 (`/webapp/`)**：积分与签到摘要、媒体账号列表、可注册的媒体服务、兑换码入口。
+* **账号详情 (`/webapp/account/<服务器 ID>`)**：登录信息、观看度与流量用量、续期与自动续期、流量包、激活码、字幕上传、重置密码与注销。
+* **求片 (`/webapp/request/<服务器 ID>`、`/webapp/requests`)**：搜索并提交求片，查看自己的求片进度。
+* **通知中心 (`/webapp/notifications`)**：近 30 天未能私聊送达的通知、提醒偏好，以及管理员的运维告警。
+* **系统设置 (`/webapp/settings`)**：管理员配置媒体服务器、账号与安全、运营、媒体处理、通知与运维。
+* **用户卡片 (`/webapp/user/<用户 ID>`)**：管理员查看并管理单个用户。
+* **数独挑战 (`/webapp/sudoku`)**：群内限时小游戏。
+
+旧版页面地址（如 `/webapp/miniapp.html`、`/webapp/settings.html`）会自动跳转到对应的新页面，已有的 BotFather 设置和历史消息中的按钮无需修改。
 
 > [!TIP]
 > 群组内使用 `/info` 打开用户详情卡片依赖 `Main App` 入口（`startapp` 参数跳转），请确保 `Main App` 已正确配置。

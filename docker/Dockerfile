@@ -1,3 +1,16 @@
+# 前端产物与 CPU 架构无关，在构建机的原生平台上只构建一次
+FROM --platform=$BUILDPLATFORM node:lts-slim AS web
+
+WORKDIR /web
+
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY web/index.html web/tsconfig.json web/vite.config.ts ./
+COPY web/src ./src
+RUN npm run build
+
+
 FROM python:slim-trixie AS builder
 
 ARG DB_EXTRA=all
@@ -36,6 +49,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /app/.venv /app/.venv
 
 COPY . .
+COPY --from=web /web/dist ./web/dist
 
 RUN mkdir -p /var/lib/tellymeta /var/log/tellymeta
 

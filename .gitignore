@@ -16,6 +16,7 @@ eggs/
 .eggs/
 lib/
 lib64/
+!web/src/lib/
 parts/
 sdist/
 var/
@@ -218,3 +219,7 @@ __marimo__/
 logs/
 data/
 test/
+
+# Mini App 前端
+web/node_modules/
+web/openapi.json

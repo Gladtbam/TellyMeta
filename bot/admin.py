@@ -50,7 +50,7 @@ async def info_handler(
 
     if settings.telegram_webapp_url:
         webapp_base = settings.telegram_webapp_url.rstrip("/")
-        card_url = f"{webapp_base}/webapp/user_info.html?user_id={target_user_id}"
+        card_url = f"{webapp_base}/webapp/user/{target_user_id}"
         web_app_buttons = [
             [
                 KeyboardInlineButton(
