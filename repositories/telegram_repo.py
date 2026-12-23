@@ -76,19 +76,14 @@ class TelegramRepository:
         return result.scalars().all()
 
     async def toggle_admin(self, user_id: int, is_admin: bool) -> TelegramUser:
-        """切换管理员用户状态
+        """设置用户的管理员状态，状态相同时不做改动
         Args:
             user_id (int): Telegram用户ID
             is_admin (bool): 是否设置为管理员
         Returns:
             TelegramUser: 更新后的用户对象
-        Raises:
-            ValueError: 如果用户的管理员状态无需更改则抛出异常
         """
         user = await self.get_or_create(user_id)
-        if user.is_admin == is_admin:
-            raise ValueError("用户的管理员状态无需更改")
-
         user.is_admin = is_admin
         await self.session.commit()
         await self.session.refresh(user)

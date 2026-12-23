@@ -5,7 +5,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from functools import partial
-from typing import Any, ClassVar, Literal, cast
+from typing import Any, ClassVar, Literal, NamedTuple, cast
 
 import python_socks
 from fastapi import FastAPI
@@ -75,6 +75,13 @@ def _normalize_edit_buttons(buttons: MarkupLike | None) -> MarkupLike | None:
         ]
         return cast(MarkupLike, non_empty_rows) if non_empty_rows else None
     return buttons
+
+
+class ChatAdmin(NamedTuple):
+    """主群管理员。"""
+
+    user: User
+    is_creator: bool
 
 
 class TelethonClientWarper:
@@ -264,36 +271,20 @@ class TelethonClientWarper:
             logger.error("用户ID {} 无效：{}", user_id, e)
             return False
 
-    async def get_chat_creator_id(self) -> int | None:
-        """获取频道/群组的创建者"""
+    async def get_chat_admins(self) -> list[ChatAdmin]:
+        """获取主群的全部管理员（不含机器人），群组创建者排在最前。"""
         await self._wait_until_online()
+        admins: list[ChatAdmin] = []
         try:
-            async for participant in self.client.iter_participants(self.chat_id):
-                if isinstance(participant.participant, ChannelParticipantCreator):
-                    return participant.id
-            logger.warning("找不到频道/群组的创建者：{}", self.chat_id)
-            return None
-        except errors.PeerIdInvalidError as e:
-            logger.error("无法获取 {} 的创建者：{}", self.chat_id, e)
-            return None
-
-    async def get_chat_admin_ids(self) -> list[User]:
-        """获取频道/群组的管理员列表"""
-        admin_ids = []
-        await self._wait_until_online()
-        try:
-            async for participant in self.client.iter_participants(
+            async for user in self.client.iter_participants(
                 self.chat_id, filter=ChannelParticipantsAdmins()
             ):
-                if isinstance(participant.participant, ChannelParticipantCreator):
-                    continue
-                if isinstance(participant, User) and participant.bot:
-                    continue
-                admin_ids.append(participant)
-            return admin_ids
+                if not user.bot:
+                    is_creator = isinstance(user.participant, ChannelParticipantCreator)
+                    admins.append(ChatAdmin(user, is_creator))
         except errors.PeerIdInvalidError as e:
             logger.error("无法获取 {} 的管理员：{}", self.chat_id, e)
-            return admin_ids
+        return sorted(admins, key=lambda admin: not admin.is_creator)
 
     async def get_participant(self, user_id: int) -> Any | None:
         """获取指定用户在主群中的成员信息

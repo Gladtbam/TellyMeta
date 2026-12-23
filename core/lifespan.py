@@ -71,8 +71,9 @@ def _init_app_state(app: FastAPI) -> None:
 async def _load_persisted_config(app: FastAPI) -> None:
     """加载管理员、配置缓存、AI/元数据客户端与全部已启用服务器的客户端。"""
     async with async_session() as session:
-        admin_ids = await initialize_admin(session, app.state.telethon_client)
-        app.state.admin_ids = set(admin_ids)
+        app.state.admin_ids, app.state.creator_id = await initialize_admin(
+            session, app.state.telethon_client
+        )
         await ConfigRepository.load_all_to_cache(session)
         settings_service = SettingsServices(app, session)
         await settings_service.reload_ai_client()

@@ -13,6 +13,18 @@ const router = useRouter()
 const { data, error, loading, load } = createResource(() => call('get', '/api/settings/admins'))
 void load()
 
+type Admin = NonNullable<typeof data.value>[number]
+
+const describe = (admin: Admin) =>
+  [
+    admin.is_creator && '群组创建者',
+    !admin.is_group_admin && '已不是群管理员',
+    admin.username && `@${admin.username}`,
+    `ID ${admin.id}`,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
 async function toggle(userId: number, next: boolean) {
   const leaving = userId === telegramUser?.id && !next
   if (leaving) {
@@ -32,14 +44,15 @@ async function toggle(userId: number, next: boolean) {
 </script>
 
 <template>
-  <AppSection footer="列表来自主群的管理员。开启后，对方可以使用全部管理命令和这里的系统设置。">
+  <AppSection footer="开启后，对方可以使用全部管理命令和这里的系统设置。群组创建者始终拥有权限；群组转让后，请在这里关闭原创建者的权限。">
     <StateView v-if="!data?.length" :loading="loading" :error="error" empty="没有读取到群管理员" @retry="load" />
     <SwitchCell
       v-for="admin in data"
       :key="admin.id"
       :model-value="admin.is_bot_admin"
       :title="admin.name"
-      :subtitle="[admin.username && `@${admin.username}`, `ID ${admin.id}`].filter(Boolean).join(' · ')"
+      :subtitle="describe(admin)"
+      :disabled="admin.is_creator && admin.is_bot_admin"
       :save="(next) => toggle(admin.id, next)"
     />
   </AppSection>

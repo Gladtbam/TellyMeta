@@ -1,4 +1,3 @@
-import asyncio
 import contextlib
 import json
 from datetime import datetime, timedelta
@@ -108,7 +107,7 @@ from services.game_service import GameService
 from services.notification_service import (
     NotificationService,
     resolve_server_route_precedence,
-    resolve_tg_display_name,
+    resolve_tg_display_names,
 )
 from services.security_lock_service import SecurityLockService
 from services.server_service import ServerService
@@ -538,20 +537,7 @@ async def toggle_system_setting_endpoint(
 )
 async def get_admins(request: Request, session: AsyncSession = Depends(get_db)):
     """获取管理员列表"""
-    service = SettingsServices(request.app, session)
-    bot_admin_ids = await service.telegram_repo.get_admins()
-    group_admins = await service.client.get_chat_admin_ids()
-    result = []
-    for user in group_admins:
-        result.append(
-            {
-                "id": user.id,
-                "name": f"{user.first_name or ''} {user.last_name or ''}".strip(),
-                "username": user.username,
-                "is_bot_admin": user.id in bot_admin_ids,
-            }
-        )
-    return result
+    return await SettingsServices(request.app, session).list_admins()
 
 
 @router.post(
@@ -773,16 +759,11 @@ def _build_server_category_metas(
 async def _load_route_admins(
     service: NotificationService, session: AsyncSession
 ) -> list[RouteAdminDto]:
-    """列出可指定为接收人的管理员；Telegram 无法及时返回昵称时以 ID 代替。"""
+    """列出可指定为接收人的管理员。"""
     admin_ids = sorted(await service.get_admin_ids(session))
-    names = [""] * len(admin_ids)
-    with contextlib.suppress(TimeoutError):
-        async with asyncio.timeout(5):
-            names = await asyncio.gather(
-                *(resolve_tg_display_name(service.app, uid) for uid in admin_ids)
-            )
+    names = await resolve_tg_display_names(service.app, admin_ids)
     return [
-        RouteAdminDto(id=uid, name=name or f"ID {uid}")
+        RouteAdminDto(id=uid, name=name)
         for uid, name in zip(admin_ids, names, strict=True)
     ]
 

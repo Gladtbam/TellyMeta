@@ -16,6 +16,7 @@ from core.telegram_manager import TelethonClientWarper
 from models.emby import MediaFolder
 from models.orm import ServerType
 from models.schemas import (
+    AdminDto,
     ArrServerDto,
     BindingDto,
     ChatDropGamesConfigUpdateDto,
@@ -37,6 +38,7 @@ from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
 from services.account_service import AccountService, format_traffic_release_summary
 from services.media_service import MediaService
+from services.notification_service import resolve_tg_display_names
 from services.server_clients import (
     create_http_client,
 )
@@ -270,6 +272,33 @@ class SettingsServices:
             raise RuntimeError("Radarr 客户端未配置")
         return self._radarr_clients
 
+    async def list_admins(self) -> list[AdminDto]:
+        """列出主群管理员，以及已不是群管理员但仍有 Bot 管理权限的用户。"""
+        bot_admins: set[int] = self.app.state.admin_ids
+        group_admins = await self.client.get_chat_admins()
+        # 群组可能在运行期间转让
+        self.app.state.creator_id = next(
+            (admin.user.id for admin in group_admins if admin.is_creator),
+            self.app.state.creator_id,
+        )
+        result = [
+            AdminDto(
+                id=user.id,
+                name=f"{user.first_name or ''} {user.last_name or ''}".strip(),
+                username=user.username,
+                is_bot_admin=user.id in bot_admins,
+                is_creator=is_creator,
+            )
+            for user, is_creator in group_admins
+        ]
+        others = sorted(bot_admins - {admin.id for admin in result})
+        names = await resolve_tg_display_names(self.app, others)
+        result += [
+            AdminDto(id=uid, name=name, is_bot_admin=True, is_group_admin=False)
+            for uid, name in zip(others, names, strict=True)
+        ]
+        return result
+
     async def toggle_admin(self, user_id: int) -> Result:
         """切换用户的管理员状态。
         Args:
@@ -277,18 +306,16 @@ class SettingsServices:
         Returns:
             Result: 包含操作结果的对象。
         """
-        try:
-            if user_id in self.app.state.admin_ids:
-                await self.telegram_repo.toggle_admin(user_id, is_admin=False)
-                self.app.state.admin_ids.discard(user_id)
-                return Result(
-                    success=True, message=f"已撤销用户 {user_id} 的管理员权限。"
-                )
-            await self.telegram_repo.toggle_admin(user_id, is_admin=True)
-            self.app.state.admin_ids.add(user_id)
-            return Result(success=True, message=f"已授予用户 {user_id} 管理员权限。")
-        except (ValueError, KeyError) as e:
-            return Result(success=False, message=str(e))
+        admin_ids: set[int] = self.app.state.admin_ids
+        if user_id in admin_ids:
+            if user_id == self.app.state.creator_id:
+                return Result(success=False, message="不能撤销群组创建者的权限")
+            await self.telegram_repo.toggle_admin(user_id, is_admin=False)
+            admin_ids.discard(user_id)
+            return Result(success=True, message=f"已撤销用户 {user_id} 的管理员权限。")
+        await self.telegram_repo.toggle_admin(user_id, is_admin=True)
+        admin_ids.add(user_id)
+        return Result(success=True, message=f"已授予用户 {user_id} 管理员权限。")
 
     async def get_libraries_data(self, server_id: int) -> list[LibraryDto]:
         """获取服务器媒体库及绑定状态 (API)"""

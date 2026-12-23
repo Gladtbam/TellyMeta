@@ -25,12 +25,14 @@ from fastapi import FastAPI
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import create_async_engine
 from telethon.errors import UserIsBlockedError
+from telethon.tl.types import User
 
 import core.task_utils as task_utils
 from clients.emby_client import EmbyClient
 from clients.jellyfin_client import JellyfinClient
 from core.config import get_settings
 from core.database import Base, async_session
+from core.telegram_manager import ChatAdmin
 from core.time_utils import utc_now
 from models.orm import MediaUser, ServerInstance, TelegramUser
 from repositories.config_repo import ConfigRepository
@@ -58,6 +60,8 @@ class FakeTelegram:
         self.client = MagicMock()
         self.client.send_message = AsyncMock(return_value=SimpleNamespace(id=1))
         self.connected = True
+        self.creator_id = 42
+        self.group_admins: list[int] = []
         self.unreachable: set[int] = set()  # 向这些会话发送消息会失败
 
     async def connect(self) -> None:
@@ -78,8 +82,14 @@ class FakeTelegram:
     async def get_participant(self, _user_id: int) -> SimpleNamespace:
         return SimpleNamespace(participant=1)
 
-    async def get_chat_creator_id(self) -> int:
-        return 42
+    async def get_chat_admins(self) -> list[ChatAdmin]:
+        return [
+            ChatAdmin(
+                User(user_id, first_name=f"user{user_id}", username=f"name{user_id}"),
+                is_creator=user_id == self.creator_id,
+            )
+            for user_id in (self.creator_id, *self.group_admins)
+        ]
 
     def __getattr__(self, name: str) -> Callable[..., Awaitable[Any]]:
         async def record(*args: Any, **kwargs: Any) -> Any:
@@ -419,6 +429,7 @@ async def open_app_env(directory: Path) -> AsyncIterator[AppEnv]:
     app.state.telethon_client = env.telegram
     app.state.scheduler = env.scheduler
     app.state.admin_ids = {1}
+    app.state.creator_id = env.telegram.creator_id
     app.state.db_engine = engine
     for name in ("media_clients", "sonarr_clients", "radarr_clients", "qb_clients"):
         setattr(app.state, name, {})

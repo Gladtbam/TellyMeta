@@ -1342,6 +1342,16 @@ export interface components {
             username?: string | null;
             /** Is Bot Admin */
             is_bot_admin: boolean;
+            /**
+             * Is Creator
+             * @default false
+             */
+            is_creator: boolean;
+            /**
+             * Is Group Admin
+             * @default true
+             */
+            is_group_admin: boolean;
         };
         /**
          * AdminTrafficAdjustDto

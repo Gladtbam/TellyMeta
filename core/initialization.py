@@ -9,6 +9,7 @@ from loguru import logger
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from telethon.errors import RPCError
 
 from alembic import command
 from core.backup import BACKUP_DIR
@@ -206,22 +207,27 @@ def check_mkvtoolnix() -> bool:
 
 async def initialize_admin(
     session: AsyncSession, telethon_client: TelethonClientWarper
-):
-    """初始化管理员用户"""
+) -> tuple[set[int], int | None]:
+    """返回全部 Bot 管理员与群组创建者的 ID。
 
-    sql_service = TelegramRepository(session)
-    existing_admins = await sql_service.get_admins()
-    if existing_admins:
-        logger.info("已存在管理员用户: {}", existing_admins)
-        return existing_admins
+    创建者始终拥有管理员权限：群组转让后，新的创建者会在下次启动时自动获得权限；
+    原创建者的权限保留，可在小程序的「管理员」页面撤销。
+    """
+    repo = TelegramRepository(session)
+    admin_ids = set(await repo.get_admins())
+    creator_id = None
+    try:
+        admins = await telethon_client.get_chat_admins()
+        creator_id = next((a.user.id for a in admins if a.is_creator), None)
+    except (RPCError, ValueError, OSError) as exc:
+        logger.warning("查询群组创建者失败: {}", exc)
 
-    logger.warning("未找到管理员用户，正在初始化...")
-    creator_id = await telethon_client.get_chat_creator_id()
-    if creator_id:
-        await sql_service.toggle_admin(creator_id, is_admin=True)
-        return [creator_id]
-
-    logger.error(
-        "无法获取频道/群组创建者ID，请确保机器人已加入频道/群组并具有足够权限。"
-    )
-    return []
+    if creator_id is not None and creator_id not in admin_ids:
+        await repo.toggle_admin(creator_id, is_admin=True)
+        admin_ids.add(creator_id)
+        logger.warning("群组创建者 {} 已自动成为 Bot 管理员", creator_id)
+    if not admin_ids:
+        logger.error(
+            "没有任何管理员：无法获取群组创建者，请确保机器人已加入群组并具有足够权限，然后重启程序"
+        )
+    return admin_ids, creator_id

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -80,6 +81,19 @@ def resolve_active_app() -> Any | None:
 async def resolve_tg_display_name(app: Any, user_id: int | None) -> str:
     """解析 Telegram 用户昵称；客户端不可用或查询失败时返回空字符串。"""
     return await _query_tg_name(app, user_id, need_username=False)
+
+
+async def resolve_tg_display_names(app: Any, user_ids: Sequence[int]) -> list[str]:
+    """批量解析 Telegram 昵称；无法及时查到时以 ID 代替。"""
+    names = [""] * len(user_ids)
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(5):
+            names = await asyncio.gather(
+                *(resolve_tg_display_name(app, user_id) for user_id in user_ids)
+            )
+    return [
+        name or f"ID {user_id}" for name, user_id in zip(names, user_ids, strict=True)
+    ]
 
 
 async def resolve_tg_username(app: Any, user_id: int | None) -> str:

@@ -495,6 +495,8 @@ class AdminDto(BaseModel):
     name: str
     username: str | None = None
     is_bot_admin: bool
+    is_creator: bool = False
+    is_group_admin: bool = True
 
 
 # --- Request Models (求片相关) ---
