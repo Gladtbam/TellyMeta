@@ -6,6 +6,7 @@ from core.initialization import run_db_migrations
 from core.lifespan import lifespan
 from core.static_files import mount_miniapp
 from routes.health import router as health_router
+from routes.member_services_api import router as member_services_router
 from routes.miniapp_api import router as miniapp_router
 from routes.settings_api import router as settings_router
 from routes.webhooks import router as webhooks_router
@@ -26,6 +27,7 @@ app.include_router(health_router)
 app.include_router(webhooks_router)
 app.include_router(settings_router)
 app.include_router(miniapp_router)
+app.include_router(member_services_router)
 
 mount_miniapp(app)
 register_exception_handlers(app)

@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 from typing import Any, Literal
 
@@ -6,23 +7,25 @@ from httpx2 import HTTPError
 from loguru import logger
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from telethon import Button
 
 from clients.radarr_client import RadarrClient
 from clients.sonarr_client import SonarrClient
 from clients.tmdb_client import TmdbClient
 from clients.tvdb_client import TvdbClient
 from core.config import get_settings
+from core.database import async_session
 from core.economy_policy import (
     calculate_request_points_cost,
     evaluate_request_access,
 )
+from core.task_utils import create_background_task
 from core.telegram_manager import TelethonClientWarper
 from core.telegram_message import TelegramMessage
 from core.time_utils import to_utc, utc_now
 from models.events import NotificationEvent, NotificationRouteCategory
 from models.orm import LibraryBinding, MediaRequest, ServerInstance
 from models.radarr import MovieResource
+from models.schemas import MyRequestDto, OpenRequestDto
 from models.sonarr import SeriesResource
 from models.tvdb import TvdbData
 from repositories.binding_repo import BindingRepository
@@ -34,9 +37,12 @@ from repositories.telegram_repo import TelegramRepository
 from services.notification_renderer import (
     EffectiveEconomyContext,
     NotificationPayload,
+    NotificationRenderer,
     RequestApprovedPayload,
     RequestArrFailedPayload,
+    RequestCompletedPayload,
     RequestExpiredPayload,
+    RequestFollowClosedPayload,
     RequestRejectedPayload,
     RequestSubmitPayload,
     render_request_topic_card_status,
@@ -50,6 +56,11 @@ from services.notification_service import (
 from services.user_service import Result
 
 settings = get_settings()
+
+_DUPLICATE_REQUEST_MESSAGE = (
+    "这部影片已有人求，正在等待审核。重新搜索后点「我也想看」，入库时会一起通知您。"
+)
+_OVERVIEW_MAX_LENGTH = 500
 
 
 async def resolve_request_applicant_name(
@@ -125,6 +136,41 @@ async def sync_request_topic_card_status(
         economy=economy,
     )
     await notification_service.edit_messages(cards, card_html)
+
+
+async def notify_request_followers(
+    app: Any,
+    session: AsyncSession,
+    req: MediaRequest,
+    payload: RequestCompletedPayload | RequestFollowClosedPayload,
+) -> None:
+    """将求片结果私聊告知全部跟随者。"""
+    server_id = req.media_server_id
+    for user_id in await RequestRepository(session).get_follower_ids(req.id):
+        await emit_notification_safely(
+            app, payload, user_id=user_id, server_id=server_id, session=session
+        )
+
+
+# 短时间内多人登记时合并为一次卡片更新，避免触发 Telegram 的编辑频率限制
+CARD_REFRESH_DELAY_SECONDS = 3.0
+_waiting_card_refreshes: set[int] = set()
+
+
+async def _refresh_pending_cards_later(app: FastAPI, request_id: int) -> None:
+    try:
+        await asyncio.sleep(CARD_REFRESH_DELAY_SECONDS)
+    finally:
+        _waiting_card_refreshes.discard(request_id)
+    async with async_session() as session:
+        await RequestService(app, session).refresh_pending_cards(request_id)
+
+
+def schedule_pending_card_refresh(app: FastAPI, request_id: int) -> None:
+    """稍后在后台更新待审核卡片上的想看人数。"""
+    if request_id not in _waiting_card_refreshes:
+        _waiting_card_refreshes.add(request_id)
+        create_background_task(_refresh_pending_cards_later(app, request_id))
 
 
 class RequestService:
@@ -318,10 +364,7 @@ class RequestService:
         # 同一目标 Arr 实例已有待审核求片时直接拒绝，不预留积分
         arr_id = binding.arr_id
         if await self.request_repo.has_pending_for_arr(arr_id, prefix, media_id):
-            return Result(
-                False,
-                "该媒体在目标 Arr 实例已有待审核的求片申请，请勿重复提交。",
-            )
+            return Result(False, _DUPLICATE_REQUEST_MESSAGE)
 
         # 使用绑定的 arr_id 检查求片审核路由目标是否就绪（兼容 NotificationRoute 与遗留 request_notify_topic_id）
         arr_server = await self.server_repo.get_by_id(arr_id)
@@ -342,11 +385,6 @@ class RequestService:
             )
 
         title, overview, poster = await self._get_media_content(selected_media, client)
-        media_server_name = getattr(media_server, "name", "未知")
-        user_name = await resolve_request_applicant_name(
-            self.app, self.request_repo.session, user_id, media_server_id
-        )
-        economy = EffectiveEconomyContext.from_cache(media_server)
 
         # 预留积分与创建记录在同一事务内完成；0 分免费求片完全不触碰积分余额
         await self.telegram_repo.get_or_create(user_id)
@@ -360,13 +398,12 @@ class RequestService:
                 media_id=media_id,
                 title=title,
                 reserved_cost=fixed_cost,
+                media_year=getattr(selected_media, "year", None) or None,
+                overview=overview[:_OVERVIEW_MAX_LENGTH],
             )
         except IntegrityError:
             # 并发场景下触发同 Arr 实例同媒体 pending 唯一索引
-            return Result(
-                False,
-                "该媒体在目标 Arr 实例已有待审核的求片申请，请勿重复提交。",
-            )
+            return Result(False, _DUPLICATE_REQUEST_MESSAGE)
         if req is None:
             user = await self.telegram_repo.get_or_create(user_id)
             return Result(
@@ -375,32 +412,8 @@ class RequestService:
             )
 
         req_id = req.id
-        buttons = [
-            [
-                Button.inline("✅ 批准", data=f"req_ap_{req_id}".encode()),
-                Button.inline("❌ 拒绝", data=f"req_deny_{req_id}".encode()),
-            ]
-        ]
-
-        media_year_raw = getattr(selected_media, "year", None)
-        submit_payload = RequestSubmitPayload(
-            server_name=media_server_name,
-            user_id=user_id,
-            user_name=user_name,
-            media_title=title,
-            library_name=library_name,
-            media_year=media_year_raw if media_year_raw else None,
-            media_type=prefix.upper(),
-            media_id=media_id,
-            overview=overview,
-            request_id=req_id,
-            reserved_cost=fixed_cost,
-            poster_url=poster,
-            buttons=buttons,
-            economy=economy,
-        )
         cards = await self.notification_service.emit_sync(
-            submit_payload,
+            await self._build_review_payload(req, poster_url=poster),
             server_id=arr_id,
             session=self.request_repo.session,
         )
@@ -436,8 +449,9 @@ class RequestService:
             )
 
         await self.request_repo.record_review_cards(req_id, cards)
-        # 多张卡片陆续送达期间可能已有管理员处理，此时记录的卡片还显示待审核
-        await self.refresh_review_cards(req_id)
+        # 多张卡片陆续送达期间可能已有管理员处理或成员登记想看，此时卡片内容已过时
+        if not await self.refresh_review_cards(req_id):
+            await self.refresh_pending_cards(req_id, only_if_followed=True)
 
         logger.info(
             "求片提交成功: request_id={}, user_id={}, arr_id={}, media={}:{}, reserved_cost={}",
@@ -457,6 +471,84 @@ class RequestService:
             True,
             f"✅ 请求已成功提交！（请求编号 #{req_id}）\n请耐心等待管理员审核。",
         )
+
+    async def _build_review_payload(
+        self, req: MediaRequest, *, wanted_count: int = 1, poster_url: str | None = None
+    ) -> RequestSubmitPayload:
+        """根据求片记录构造待审核卡片。"""
+        server_name, economy = await self._resolve_media_server_and_economy(
+            req.media_server_id
+        )
+        user_name = await resolve_request_applicant_name(
+            self.app, self.request_repo.session, req.user_id, req.media_server_id
+        )
+        return RequestSubmitPayload(
+            server_name=server_name,
+            user_id=req.user_id,
+            user_name=user_name,
+            media_title=req.title,
+            library_name=req.library_name,
+            media_year=req.media_year,
+            media_type=req.media_type.upper(),
+            media_id=req.media_id,
+            overview=req.overview,
+            request_id=req.id,
+            reserved_cost=req.reserved_cost,
+            wanted_count=wanted_count,
+            poster_url=poster_url,
+            economy=economy,
+        )
+
+    async def refresh_pending_cards(
+        self, request_id: int, *, only_if_followed: bool = False
+    ) -> None:
+        """更新待审核卡片上的想看人数，保留审批按钮。"""
+        req = await self.request_repo.get_by_id(request_id)
+        if req is None or req.status != "pending":
+            return
+        cards = self.request_repo.parse_review_cards(req.review_cards_json)
+        followers = len(await self.request_repo.get_follower_ids(request_id))
+        if not cards or (only_if_followed and not followers):
+            return
+        rendered = NotificationRenderer.render(
+            await self._build_review_payload(req, wanted_count=followers + 1)
+        )
+        await self.notification_service.edit_messages(
+            cards, rendered.telegram_html, buttons=rendered.buttons
+        )
+        # 更新期间管理员可能已处理完，此时上面的更新会把结果盖回待审核
+        await self.refresh_review_cards(request_id)
+
+    async def follow_request(
+        self, request_id: int, user_id: int, media_server_id: int
+    ) -> Result:
+        """登记“我也想看”：不扣积分，入库或求片关闭时一并通知。
+
+        Args:
+            request_id: 求片记录 ID。
+            user_id: 登记的成员。
+            media_server_id: 成员发起操作的媒体服务器，须与该求片使用同一 Arr 实例。
+        """
+        req = await self.request_repo.get_by_id(request_id)
+        bindings = await self.binding_repo.get_by_media_id(media_server_id)
+        if req is None or req.arr_id not in {binding.arr_id for binding in bindings}:
+            return Result(False, "求片记录不存在。")
+        if req.user_id == user_id:
+            return Result(False, "这是您自己提交的求片，入库后会通知您。")
+        is_pending = req.status == "pending"
+        await self.telegram_repo.get_or_create(user_id)
+        if not await self.request_repo.add_follower(request_id, user_id):
+            return Result(False, "该求片已经结束，请重新搜索查看最新状态。")
+        if is_pending:
+            schedule_pending_card_refresh(self.app, request_id)
+        return Result(True, "已登记，入库后会通知您。")
+
+    async def unfollow_request(self, request_id: int, user_id: int) -> Result:
+        """取消“我也想看”。"""
+        if not await self.request_repo.remove_follower(request_id, user_id):
+            return Result(False, "您没有登记过这部影片。")
+        schedule_pending_card_refresh(self.app, request_id)
+        return Result(True, "已取消，入库后不再通知您。")
 
     async def _add_media_to_arr(
         self, media_server_id: int, library_name: str, media_id: int
@@ -662,6 +754,26 @@ class RequestService:
                 **payload_fields,
             ),
             server_id=req.media_server_id,
+        )
+        if stage != "approved":
+            await self._notify_followers_closed(req, server_name, economy)
+
+    async def _notify_followers_closed(
+        self, req: MediaRequest, server_name: str, economy: EffectiveEconomyContext
+    ) -> None:
+        """告知跟随者该求片已关闭，不会入库。"""
+        await notify_request_followers(
+            self.app,
+            self.request_repo.session,
+            req,
+            RequestFollowClosedPayload(
+                server_name=server_name,
+                media_title=req.title or str(req.media_id),
+                library_name=req.library_name,
+                media_year=req.media_year,
+                reason=req.fail_reason or "求片已关闭",
+                economy=economy,
+            ),
         )
 
     async def _expire_request(
@@ -913,6 +1025,7 @@ class RequestService:
             economy=economy,
             detail_text="申请人主动撤销",
         )
+        await self._notify_followers_closed(updated, server_name, economy)
         if updated.reserved_cost > 0:
             logger.info(
                 "申请人已撤销求片并释放积分: request_id={}, user_id={}, released_cost={}",
@@ -945,46 +1058,47 @@ class RequestService:
 
     async def get_user_requests(
         self, user_id: int, limit: int = 50
-    ) -> list[dict[str, Any]]:
-        """获取用户的求片申请及预留/结算状态列表；0 分免费求片隐藏积分标签。"""
+    ) -> list[MyRequestDto]:
+        """返回本人提交与跟随的求片，按提交时间倒序；跟随的求片不含申请人与积分信息。"""
         cost_labels = {
             "reserved": "已预留",
             "settled": "已结算",
             "released": "已释放",
         }
-        items = await self.request_repo.get_by_user(user_id, limit=limit)
-        return [
-            {
-                "id": item.id,
-                "user_id": item.user_id,
-                "media_server_id": item.media_server_id,
-                "arr_id": item.arr_id,
-                "library_name": item.library_name,
-                "media_type": item.media_type,
-                "media_id": item.media_id,
-                "title": item.title,
-                "reserved_cost": item.reserved_cost,
-                "is_free": int(item.reserved_cost or 0) <= 0,
-                "cost_label": (
-                    ""
-                    if int(item.reserved_cost or 0) <= 0
-                    else f"积分：{item.reserved_cost} ({cost_labels.get(item.cost_status, item.cost_status)})"
-                ),
-                "status": item.status,
-                "cost_status": item.cost_status,
-                "approver_name": item.approver_name,
-                "fail_reason": item.fail_reason,
-                "created_at": item.created_at.isoformat() if item.created_at else None,
-                "expires_at": item.expires_at.isoformat() if item.expires_at else None,
-                "resolved_at": (
-                    item.resolved_at.isoformat() if item.resolved_at else None
-                ),
-                "completed_at": (
-                    item.completed_at.isoformat() if item.completed_at else None
-                ),
-            }
-            for item in items
+        requests = [
+            *await self.request_repo.get_by_user(user_id, limit=limit),
+            *await self.request_repo.get_followed(user_id, limit=limit),
         ]
+        requests.sort(key=lambda req: (req.created_at, req.id), reverse=True)
+        requests = requests[:limit]
+        followers = await self.request_repo.count_followers([r.id for r in requests])
+        items: list[MyRequestDto] = []
+        for req in requests:
+            is_follower = req.user_id != user_id
+            cost = 0 if is_follower else int(req.reserved_cost or 0)
+            items.append(
+                MyRequestDto(
+                    id=req.id,
+                    library_name=req.library_name,
+                    media_type=req.media_type,
+                    media_id=req.media_id,
+                    title=req.title,
+                    reserved_cost=cost,
+                    is_free=cost <= 0,
+                    cost_label=(
+                        f"积分：{cost} ({cost_labels.get(req.cost_status, req.cost_status)})"
+                        if cost > 0
+                        else ""
+                    ),
+                    status=req.status,
+                    fail_reason=req.fail_reason,
+                    is_follower=is_follower,
+                    wanted_count=followers.get(req.id, 0) + 1,
+                    created_at=req.created_at,
+                    completed_at=req.completed_at,
+                )
+            )
+        return items
 
     async def get_request_cost(
         self,
@@ -1060,11 +1174,13 @@ class RequestService:
         return valid_bindings
 
     async def search_media_items(
-        self, media_server_id: int, library_name: str, query: str
+        self, media_server_id: int, library_name: str, query: str, user_id: int
     ) -> list[dict]:
-        """API: 搜索媒体"""
-        client, _ = await self._get_client_by_library(media_server_id, library_name)
-        if not client:
+        """API: 搜索媒体，并标出已有人求且尚未入库的影片"""
+        client, binding = await self._get_client_by_library(
+            media_server_id, library_name
+        )
+        if not client or not binding:
             return []
 
         results = []
@@ -1081,9 +1197,18 @@ class RequestService:
             logger.error("API Search failed: {}", e)
             return []
 
+        def media_id_of(item: Any) -> int:
+            return getattr(item, "tvdbId", getattr(item, "tmdbId", 0))
+
+        open_requests = await self._describe_open_requests(
+            binding.arr_id,
+            "tvdb" if isinstance(client, SonarrClient) else "tmdb",
+            [media_id_of(item) for item in results],
+            user_id,
+        )
         data = []
         for item in results:
-            media_id = getattr(item, "tvdbId", getattr(item, "tmdbId", 0))
+            media_id = media_id_of(item)
             poster = self._extract_poster(item)
             year = getattr(item, "year", 0)
             status = "new"
@@ -1101,9 +1226,31 @@ class RequestService:
                     "poster": poster,
                     "status": status,
                     "overview": getattr(item, "overview", ""),
+                    "request": open_requests.get(media_id),
                 }
             )
         return data
+
+    async def _describe_open_requests(
+        self, arr_id: int, media_type: str, media_ids: list[int], user_id: int
+    ) -> dict[int, OpenRequestDto]:
+        """汇总搜索结果中尚未入库的求片，键为媒体 ID。"""
+        requests = await self.request_repo.find_open_by_media(
+            arr_id, media_type, media_ids
+        )
+        request_ids = [req.id for req in requests.values()]
+        followers = await self.request_repo.count_followers(request_ids)
+        followed = {req.id for req in await self.request_repo.get_followed(user_id)}
+        return {
+            media_id: OpenRequestDto(
+                id=req.id,
+                is_approved=req.status == "approved",
+                wanted_count=followers.get(req.id, 0) + 1,
+                is_own=req.user_id == user_id,
+                is_following=req.id in followed,
+            )
+            for media_id, req in requests.items()
+        }
 
     async def submit_request_api(
         self, user_id: int, media_server_id: int, library_name: str, media_id: int

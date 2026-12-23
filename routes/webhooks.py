@@ -1,7 +1,7 @@
 import asyncio
 from collections import deque
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -118,7 +118,10 @@ from services.notification_service import (
     NotificationService,
     emit_notification_safely,
 )
-from services.request_service import sync_request_topic_card_status
+from services.request_service import (
+    notify_request_followers,
+    sync_request_topic_card_status,
+)
 from services.traffic_service import record_traffic_webhook_session
 from services.watch_time_service import (
     NormalizedPlaybackEvent,
@@ -469,21 +472,28 @@ async def _complete_matching_requests_on_arrival(
     economy = EffectiveEconomyContext.from_cache(server_instance)
     for req in claimed_requests:
         media_title = req.title or title or str(req.media_id)
+        payload = RequestCompletedPayload(
+            server_name=client.server_name,
+            media_title=media_title,
+            library_name=req.library_name,
+            media_year=year,
+            item_type=media_ctx.item_type or None,
+            reserved_cost=req.reserved_cost,
+            request_id=req.id,
+            economy=economy,
+        )
         await emit_notification_safely(
             notify_service.app,
-            RequestCompletedPayload(
-                server_name=client.server_name,
-                media_title=media_title,
-                library_name=req.library_name,
-                media_year=year,
-                item_type=media_ctx.item_type or None,
-                reserved_cost=req.reserved_cost,
-                request_id=req.id,
-                economy=economy,
-            ),
+            payload,
             user_id=req.user_id,
             server_id=req.media_server_id,
             session=session,
+        )
+        await notify_request_followers(
+            notify_service.app,
+            session,
+            req,
+            replace(payload, reserved_cost=0, is_follower=True),
         )
         await sync_request_topic_card_status(
             notify_service,

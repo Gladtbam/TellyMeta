@@ -51,9 +51,31 @@ export const router = createRouter({
       meta: { title: '求片', parent: (route) => `/account/${route.params.serverId}` },
     },
     {
+      path: '/account/:serverId(\\d+)/devices',
+      component: () => import('@/pages/DevicesPage.vue'),
+      props: (route) => ({ serverId: Number(route.params.serverId) }),
+      meta: { title: '登录设备', parent: (route) => `/account/${route.params.serverId}` },
+    },
+    {
       path: '/requests',
       component: () => import('@/pages/MyRequestsPage.vue'),
       meta: { title: '我的求片', parent: () => '/' },
+    },
+    {
+      path: '/issues',
+      component: () => import('@/pages/IssuesPage.vue'),
+      meta: { title: '片源报错', parent: () => '/' },
+    },
+    {
+      path: '/scores',
+      component: () => import('@/pages/ScoreRecordsPage.vue'),
+      props: { userId: null },
+      meta: { title: '积分明细', parent: () => '/' },
+    },
+    {
+      path: '/overview',
+      component: () => import('@/pages/OverviewPage.vue'),
+      meta: { title: '运营概览', parent: () => '/' },
     },
     {
       path: '/leaderboards/:board(points|watch_time|checkin|games)?',
@@ -72,6 +94,12 @@ export const router = createRouter({
       component: () => import('@/pages/UserPage.vue'),
       props: (route) => ({ userId: Number(route.params.userId) }),
       meta: { title: '用户卡片' },
+    },
+    {
+      path: '/user/:userId(\\d+)/scores',
+      component: () => import('@/pages/ScoreRecordsPage.vue'),
+      props: (route) => ({ userId: Number(route.params.userId) }),
+      meta: { title: '积分明细', parent: (route) => `/user/${route.params.userId}` },
     },
     {
       path: '/settings',
@@ -99,6 +127,8 @@ export const router = createRouter({
             ['admins', 'Bot 管理员', () => import('@/pages/settings/AdminsPage.vue')],
             ['security', '安全锁定', () => import('@/pages/settings/SecurityPage.vue')],
             ['accounts', '入群验证与账号期限', () => import('@/pages/settings/AccountPolicyPage.vue')],
+            ['announcement', '维护公告', () => import('@/pages/settings/AnnouncementPage.vue')],
+            ['issues', '片源报错', () => import('@/pages/settings/IssuesPage.vue')],
             ['points', '积分与签到', () => import('@/pages/settings/PointsPage.vue')],
             ['watch-time', '播放时长统计', () => import('@/pages/settings/WatchTimePage.vue')],
             ['leaderboards', '榜单', () => import('@/pages/settings/LeaderboardsPage.vue')],
@@ -122,7 +152,10 @@ export const router = createRouter({
     // 旧版静态页地址：群消息、历史通知与 BotFather 配置仍在使用
     {
       path: '/miniapp.html',
-      redirect: (to) => ({ path: to.query.tab === 'requests' ? '/requests' : '/', query: {}, hash: '' }),
+      redirect: (to) => {
+        const tab = String(to.query.tab)
+        return { path: ['requests', 'issues'].includes(tab) ? `/${tab}` : '/', query: {}, hash: '' }
+      },
     },
     ...(
       [

@@ -42,6 +42,7 @@ from models.schemas import (
     MediaAccountDto,
     MediaItemDto,
     MiniAppNotificationsResponse,
+    MyRequestsResponse,
     NotificationInboxItemDto,
     NotificationMarkReadDto,
     NotificationMarkReadResponse,
@@ -1317,7 +1318,7 @@ async def search_media(
 
     service = RequestService(request.app, session)
     try:
-        return await service.search_media_items(server_id, library, query)
+        return await service.search_media_items(server_id, library, query, user_id)
     except httpx2.HTTPStatusError as exc:
         status_code = 503 if exc.response.status_code == 503 else 502
         raise ApiError(
@@ -1353,16 +1354,50 @@ async def submit_request(
     return {"success": True, "message": result.message}
 
 
-@router.get("/tools/requests")
+@router.post(
+    "/tools/{server_id}/request/{request_id}/follow", response_model=ToggleResponse
+)
+async def follow_request(
+    request: Request,
+    server_id: int,
+    request_id: int,
+    user_id: int = Depends(require_owned_media_account),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, bool | str]:
+    """登记“我也想看”，入库或求片关闭时通知"""
+    result = await RequestService(request.app, session).follow_request(
+        request_id, user_id, server_id
+    )
+    if not result.success:
+        raise ApiError(400, "REQUEST_FOLLOW_FAILED", result.message)
+    return {"success": True, "message": result.message}
+
+
+@router.delete("/tools/requests/{request_id}/follow", response_model=ToggleResponse)
+async def unfollow_request(
+    request: Request,
+    request_id: int,
+    user_id: int = Depends(require_group_member),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, bool | str]:
+    """取消“我也想看”"""
+    result = await RequestService(request.app, session).unfollow_request(
+        request_id, user_id
+    )
+    if not result.success:
+        raise ApiError(400, "REQUEST_UNFOLLOW_FAILED", result.message)
+    return {"success": True, "message": result.message}
+
+
+@router.get("/tools/requests", response_model=MyRequestsResponse)
 async def list_my_requests(
     request: Request,
     user_id: int = Depends(require_group_member),
     session: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    """查询当前成员的求片记录及积分预留/结算/释放状态"""
+) -> MyRequestsResponse:
+    """查询本人提交与跟随的求片"""
     service = RequestService(request.app, session)
-    items = await service.get_user_requests(user_id)
-    return {"success": True, "items": items}
+    return MyRequestsResponse(items=await service.get_user_requests(user_id))
 
 
 @router.post("/tools/requests/{request_id}/cancel")

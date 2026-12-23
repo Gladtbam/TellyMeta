@@ -41,9 +41,15 @@ from services.notification_renderer.community import (
     MemberLeftCleanupAuditPayload,
     ScoreLeaderboardEntry,
     ScoreSettlementReportPayload,
+    ServiceAnnouncementPayload,
     VerificationRejectAuditPayload,
     WatchTimeLeaderboardEntry,
     WatchTimeLeaderboardPayload,
+)
+from services.notification_renderer.issues import (
+    MediaIssueHandledPayload,
+    MediaIssueSubmitPayload,
+    render_handled_issue_card,
 )
 from services.notification_renderer.library import (
     EmbyLibraryNewPayload,
@@ -95,6 +101,7 @@ from services.notification_renderer.requests import (
     RequestArrFailedPayload,
     RequestCompletedPayload,
     RequestExpiredPayload,
+    RequestFollowClosedPayload,
     RequestRejectedPayload,
     RequestSubmitPayload,
     render_request_topic_card_status,
@@ -123,6 +130,8 @@ __all__ = [
     "JellyfinLibraryNewPayload",
     "LifecycleRetryAlertPayload",
     "MediaAuthRiskPayload",
+    "MediaIssueHandledPayload",
+    "MediaIssueSubmitPayload",
     "MediaLibraryDeletedPayload",
     "MediaSubtitleFailedPayload",
     "MediaSystemTestPayload",
@@ -149,6 +158,7 @@ __all__ = [
     "RequestArrFailedPayload",
     "RequestCompletedPayload",
     "RequestExpiredPayload",
+    "RequestFollowClosedPayload",
     "RequestRejectedPayload",
     "RequestSubmitPayload",
     "ScoreLeaderboardEntry",
@@ -156,6 +166,7 @@ __all__ = [
     "SecurityLockSummaryPayload",
     "SecurityLockedPayload",
     "SelfActionReceiptPayload",
+    "ServiceAnnouncementPayload",
     "SonarrDeletePayload",
     "SonarrDownloadPayload",
     "SonarrGrabPayload",
@@ -178,5 +189,6 @@ __all__ = [
     "extract_arr_poster_url",
     "extract_emby_media_spec",
     "extract_jellyfin_extra_media_spec",
+    "render_handled_issue_card",
     "render_request_topic_card_status",
 ]

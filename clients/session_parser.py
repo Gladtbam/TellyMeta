@@ -1,15 +1,16 @@
 """Emby 与 Jellyfin `/Sessions` 结构化活跃会话解析辅助模块"""
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any, Protocol, cast
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 
 from core.media_utils import AUTH_TOKEN_RE
 from core.media_utils import clean_str as _clean_str
-from services.media_service import ActiveSession
+from services.media_service import ActiveSession, MediaDevice
 
 _SESSION_TOKEN_KEYS: tuple[str, ...] = (
     "AccessToken",
@@ -347,3 +348,75 @@ def parse_active_sessions[SessionT: _SessionLike](
         )
 
     return active_sessions
+
+
+class _PlayingItem(BaseModel):
+    Name: str | None = None
+    SeriesName: str | None = None
+    ParentIndexNumber: int | None = None
+    IndexNumber: int | None = None
+
+
+class _PlayState(BaseModel):
+    IsPaused: bool | None = None
+
+
+class _DeviceSession(BaseModel):
+    """Emby 与 Jellyfin ``/Sessions`` 中用于展示设备的公共字段"""
+
+    Id: str | None = None
+    UserId: str | None = None
+    DeviceId: str | None = None
+    InternalDeviceId: int | None = None
+    DeviceName: str | None = None
+    Client: str | None = None
+    RemoteEndPoint: str | None = None
+    LastActivityDate: datetime | None = None
+    NowPlayingItem: _PlayingItem | None = None
+    PlayState: _PlayState | None = None
+
+
+_device_sessions_adapter = TypeAdapter(list[_DeviceSession])
+
+
+def _format_playing_title(item: _PlayingItem) -> str:
+    """片名；剧集为“剧名 S01E02 单集名”。"""
+    if not item.SeriesName:
+        return item.Name or "未知影片"
+    episode = "".join(
+        f"{prefix}{number:02d}"
+        for prefix, number in (("S", item.ParentIndexNumber), ("E", item.IndexNumber))
+        if number is not None
+    )
+    return " ".join(part for part in (item.SeriesName, episode, item.Name) if part)
+
+
+def parse_user_devices(data: Any, user_id: str) -> list[MediaDevice]:
+    """从 ``/Sessions`` 响应中取出属于指定账号的设备。"""
+
+    def normalize(value: str | None) -> str:
+        return (value or "").replace("-", "").lower()
+
+    owner = normalize(user_id)
+    return [
+        MediaDevice(
+            session_id=session.Id,
+            device_id=session.DeviceId,
+            internal_device_id=session.InternalDeviceId,
+            device_name=session.DeviceName or "",
+            client=session.Client or "",
+            ip=(session.RemoteEndPoint or "").removeprefix("::ffff:"),
+            last_active_at=session.LastActivityDate,
+            now_playing=(
+                _format_playing_title(session.NowPlayingItem)
+                if session.NowPlayingItem
+                else None
+            ),
+            is_paused=bool(session.PlayState and session.PlayState.IsPaused),
+        )
+        for session in _device_sessions_adapter.validate_python(data)
+        if owner
+        and session.Id
+        and session.DeviceId
+        and normalize(session.UserId) == owner
+    ]

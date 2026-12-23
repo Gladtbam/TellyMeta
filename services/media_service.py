@@ -3,6 +3,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from httpx2 import HTTPError, HTTPStatusError
@@ -43,6 +44,24 @@ class ActiveSession(BaseModel):
     item_id: str | None = None
     is_paused: bool = False
     position_ticks: int | None = None
+
+
+class MediaDevice(BaseModel):
+    """登录了某个媒体账号的设备"""
+
+    model_config = ConfigDict(frozen=True)
+
+    session_id: str
+    device_id: str
+    # Emby 内部设备编号，移除设备时用于精确定位；Jellyfin 没有
+    internal_device_id: int | None = None
+    device_name: str = ""
+    client: str = ""
+    ip: str = ""
+    last_active_at: datetime | None = None
+    # 正在播放的片名，空闲时为 None
+    now_playing: str | None = None
+    is_paused: bool = False
 
 
 class MediaService[
@@ -130,6 +149,21 @@ class MediaService[
         Returns:
             统一规范化后的 ``ActiveSession`` 列表。
         """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def is_online(self) -> bool:
+        """探测服务器能否访问；不重试，也不触发运维告警。"""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_user_devices(self, user_id: str) -> list[MediaDevice]:
+        """返回最近使用该账号的设备，含空闲设备。"""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def sign_out_device(self, device: MediaDevice) -> bool:
+        """停止设备播放并吊销其登录凭据；服务器上找不到该设备时返回 ``False``。"""
         raise NotImplementedError
 
     @abstractmethod

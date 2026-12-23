@@ -1,14 +1,24 @@
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, or_, select, update
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.time_utils import to_utc, utc_now
-from models.orm import MediaRequest, ServerInstance, ServerType, TelegramUser
+from models.orm import (
+    MediaRequest,
+    MediaRequestFollower,
+    ScoreReason,
+    ServerInstance,
+    ServerType,
+)
 from repositories.config_repo import ConfigRepository
+from repositories.score_repo import ScoreRepository
+
+# 批准后超过此期限仍未收到入库通知的求片，视为媒体服务器没有配置通知，不再当作“等待入库”
+_ARRIVAL_WAIT_DAYS = 90
 
 
 class RequestRepository:
@@ -16,6 +26,7 @@ class RequestRepository:
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
+        self.scores = ScoreRepository(session)
 
     async def get_by_id(self, request_id: int) -> MediaRequest | None:
         """根据请求 ID 获取求片记录"""
@@ -59,6 +70,125 @@ class RequestRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none() is not None
 
+    @staticmethod
+    def _is_open() -> ColumnElement[bool]:
+        """待审核、审批中，或已批准但仍在等待入库。"""
+        return or_(
+            MediaRequest.status.in_(("pending", "processing")),
+            and_(
+                MediaRequest.status == "approved",
+                MediaRequest.completed_at.is_(None),
+                MediaRequest.resolved_at > utc_now() - timedelta(_ARRIVAL_WAIT_DAYS),
+            ),
+        )
+
+    async def find_open_by_media(
+        self, arr_id: int, media_type: str, media_ids: Collection[int]
+    ) -> dict[int, MediaRequest]:
+        """返回指定媒体尚未入库的求片，键为媒体 ID；同一媒体取最新一条。"""
+        requests = await self.session.scalars(
+            select(MediaRequest)
+            .where(
+                MediaRequest.arr_id == arr_id,
+                MediaRequest.media_type == media_type,
+                MediaRequest.media_id.in_(media_ids),
+                self._is_open(),
+            )
+            .order_by(MediaRequest.id)
+        )
+        return {request.media_id: request for request in requests}
+
+    async def add_follower(self, request_id: int, user_id: int) -> bool:
+        """登记跟随者；重复登记视为成功，求片已结束或本人就是申请人时返回 ``False``。"""
+        # 锁定求片记录：与处理结果并发时，要么赶在结束前登记并收到通知，要么登记失败
+        locked = await self.session.scalar(
+            update(MediaRequest)
+            .where(
+                MediaRequest.id == request_id,
+                MediaRequest.user_id != user_id,
+                self._is_open(),
+            )
+            .values(status=MediaRequest.status)
+            .returning(MediaRequest.id)
+            .execution_options(synchronize_session=False)
+        )
+        if locked is None:
+            await self.session.rollback()
+            return False
+        self.session.add(MediaRequestFollower(request_id=request_id, user_id=user_id))
+        try:
+            await self.session.commit()
+        except IntegrityError:
+            await self.session.rollback()
+        return True
+
+    async def remove_follower(self, request_id: int, user_id: int) -> bool:
+        """取消跟随；原本就没有跟随时返回 ``False``。"""
+        removed = await self.session.scalar(
+            delete(MediaRequestFollower)
+            .where(
+                MediaRequestFollower.request_id == request_id,
+                MediaRequestFollower.user_id == user_id,
+            )
+            .returning(MediaRequestFollower.request_id)
+        )
+        await self.session.commit()
+        return removed is not None
+
+    async def get_follower_ids(self, request_id: int) -> list[int]:
+        """按登记先后返回全部跟随者。"""
+        return list(
+            await self.session.scalars(
+                select(MediaRequestFollower.user_id)
+                .where(MediaRequestFollower.request_id == request_id)
+                .order_by(MediaRequestFollower.created_at)
+            )
+        )
+
+    async def count_followers(self, request_ids: Collection[int]) -> dict[int, int]:
+        """返回各求片的跟随人数，没有跟随者的不出现在结果中。"""
+        rows = await self.session.execute(
+            select(MediaRequestFollower.request_id, func.count())
+            .where(MediaRequestFollower.request_id.in_(request_ids))
+            .group_by(MediaRequestFollower.request_id)
+        )
+        return dict(rows.all())
+
+    async def get_followed(
+        self, user_id: int, limit: int = 50
+    ) -> Sequence[MediaRequest]:
+        """返回用户跟随的求片，按提交时间倒序排列。"""
+        return (
+            await self.session.scalars(
+                select(MediaRequest)
+                .join(MediaRequestFollower)
+                .where(MediaRequestFollower.user_id == user_id)
+                .order_by(MediaRequest.created_at.desc(), MediaRequest.id.desc())
+                .limit(limit)
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+
+    async def get_pending(self, limit: int) -> Sequence[MediaRequest]:
+        """返回等待审核的求片，最早提交的在前。"""
+        return (
+            await self.session.scalars(
+                select(MediaRequest)
+                .where(MediaRequest.status == "pending")
+                .order_by(MediaRequest.created_at, MediaRequest.id)
+                .limit(limit)
+            )
+        ).all()
+
+    async def count_pending(self) -> int:
+        """返回等待审核的求片数量。"""
+        return (
+            await self.session.scalar(
+                select(func.count()).where(MediaRequest.status == "pending")
+            )
+            or 0
+        )
+
     async def create_request(
         self,
         *,
@@ -70,6 +200,8 @@ class RequestRepository:
         media_id: int,
         title: str,
         reserved_cost: int,
+        media_year: int | None = None,
+        overview: str | None = None,
         now: datetime | None = None,
     ) -> MediaRequest | None:
         """在同一事务内预留积分并创建待审核求片记录。
@@ -92,6 +224,8 @@ class RequestRepository:
             media_type=media_type,
             media_id=media_id,
             title=title,
+            media_year=media_year,
+            overview=overview,
             reserved_cost=reserved_cost,
             status="pending",
             cost_status="reserved",
@@ -99,20 +233,11 @@ class RequestRepository:
             expires_at=created_at + timedelta(days=expire_days),
         )
         try:
-            if reserved_cost > 0:
-                charged = await self.session.scalar(
-                    update(TelegramUser)
-                    .where(
-                        TelegramUser.id == user_id,
-                        TelegramUser.score >= reserved_cost,
-                    )
-                    .values(score=TelegramUser.score - reserved_cost)
-                    .returning(TelegramUser.id)
-                    .execution_options(synchronize_session="fetch")
-                )
-                if charged is None:
-                    await self.session.rollback()
-                    return None
+            if reserved_cost > 0 and not await self.scores.charge(
+                user_id, reserved_cost, reason=ScoreReason.REQUEST, detail=title
+            ):
+                await self.session.rollback()
+                return None
             self.session.add(req)
             await self.session.commit()
         except SQLAlchemyError:
@@ -199,27 +324,19 @@ class RequestRepository:
             update(MediaRequest)
             .where(*conditions)
             .values(**values)
-            .returning(MediaRequest.id)
+            .returning(
+                MediaRequest.user_id, MediaRequest.reserved_cost, MediaRequest.title
+            )
             .execution_options(synchronize_session="fetch")
         )
-        result = await self.session.execute(stmt)
-        if result.scalar_one_or_none() is None:
+        moved = (await self.session.execute(stmt)).one_or_none()
+        if moved is None:
             await self.session.rollback()
             return None
-        if cost_status == "released":
-            reserved = (
-                select(MediaRequest.user_id, MediaRequest.reserved_cost)
-                .where(MediaRequest.id == request_id, MediaRequest.reserved_cost > 0)
-                .cte("reserved")
-            )
-            await self.session.execute(
-                update(TelegramUser)
-                .where(TelegramUser.id == select(reserved.c.user_id).scalar_subquery())
-                .values(
-                    score=TelegramUser.score
-                    + select(reserved.c.reserved_cost).scalar_subquery()
-                )
-                .execution_options(synchronize_session="fetch")
+        requester_id, reserved_cost, title = moved
+        if cost_status == "released" and reserved_cost > 0:
+            await self.scores.change(
+                requester_id, reserved_cost, reason=ScoreReason.REQUEST, detail=title
             )
         await self.session.commit()
         return await self.get_by_id(request_id)

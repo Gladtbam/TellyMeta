@@ -1,3 +1,4 @@
+import contextlib
 import secrets
 import string
 from collections.abc import AsyncGenerator
@@ -8,13 +9,14 @@ from loguru import logger
 from pydantic import BaseModel, TypeAdapter
 
 from clients.api_key_client import ApiKeyClient
-from clients.session_parser import parse_active_sessions
+from clients.session_parser import parse_active_sessions, parse_user_devices
 from models.protocols import BaseItem, DeviceInfo, Library, User
-from services.media_service import ActiveSession, MediaService
+from services.media_service import ActiveSession, MediaDevice, MediaService
 
 _PASSWORD_ALPHABET = string.ascii_letters + string.digits
 _PASSWORD_LENGTH = 12
 _ITEM_PAGE_SIZE = 200
+_PROBE_TIMEOUT_SECONDS = 5.0
 
 
 def generate_password() -> str:
@@ -40,6 +42,7 @@ class MediaServerClient[
     _sessions_adapter: ClassVar[TypeAdapter[Any]]
     # 分页查询参数名：(递归, 起始下标, 每页数量)
     _page_params: ClassVar[tuple[str, str, str]]
+    _device_id_param: ClassVar[str]
 
     def __init__(
         self,
@@ -179,6 +182,42 @@ class MediaServerClient[
             parser=lambda data: parse_active_sessions(data, self._sessions_adapter),
         )
         return response or []
+
+    @override
+    async def is_online(self) -> bool:
+        """探测服务器能否访问；不经过统一请求流程，因此不重试也不触发告警。"""
+        try:
+            response = await self._client.get(
+                "/System/Info/Public", timeout=_PROBE_TIMEOUT_SECONDS
+            )
+        except httpx2.HTTPError:
+            return False
+        return response.status_code < 500
+
+    @override
+    async def get_user_devices(self, user_id: str) -> list[MediaDevice]:
+        """返回最近使用该账号的设备，含空闲设备。"""
+        devices = await self.get(
+            "/Sessions", parser=lambda data: parse_user_devices(data, user_id)
+        )
+        return devices or []
+
+    @override
+    async def sign_out_device(self, device: MediaDevice) -> bool:
+        """停止设备播放并吊销其登录凭据；服务器上找不到该设备时返回 ``False``。"""
+        device_key = await self._find_device_key(device)
+        if device_key is None:
+            return False
+        if device.now_playing is not None:
+            # 部分客户端不支持远程停止，吊销凭据后播放同样会中断
+            with contextlib.suppress(httpx2.HTTPError):
+                await self.post(f"/Sessions/{device.session_id}/Playing/Stop")
+        await self.delete("/Devices", params={self._device_id_param: device_key})
+        return True
+
+    async def _find_device_key(self, device: MediaDevice) -> str | None:
+        """返回移除设备接口使用的设备标识。"""
+        return device.device_id
 
     @override
     async def get_all_items(self) -> AsyncGenerator[ItemT]:

@@ -16,6 +16,7 @@ import main
 from core.database import async_session
 from core.static_files import mount_miniapp
 from models.orm import ServerInstance
+from routes.member_services_api import router as member_services_router
 from routes.miniapp_api import router as miniapp_router
 from routes.settings_api import router as settings_router
 from tests.support import AppEnv, login, sign_init_data
@@ -33,7 +34,10 @@ def endpoints(router: Any) -> Iterator[tuple[str, str]]:
 
 
 SETTINGS_ENDPOINTS = list(endpoints(settings_router))
-MINIAPP_ENDPOINTS = list(endpoints(miniapp_router))
+MINIAPP_ENDPOINTS = [
+    *endpoints(miniapp_router),
+    *endpoints(member_services_router),
+]
 
 
 @pytest.fixture

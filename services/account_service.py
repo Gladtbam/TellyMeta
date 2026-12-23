@@ -10,6 +10,7 @@ from core.media_utils import get_account_lock
 from core.scheduler_jobs import remove_account_lifecycle_jobs
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local
+from models.orm import ScoreReason
 from repositories.config_repo import ConfigRepository
 from services.accounts.lifecycle import AccountLifecycle
 from services.accounts.registration import AccountRegistration
@@ -158,7 +159,7 @@ class AccountService(AccountRegistration, AccountLifecycle):
 
         server_name = server.name
         if score > 0 and not await self.telegram_repo.deduct_score_if_sufficient(
-            user_id, score
+            user_id, score, reason=ScoreReason.GENERATE_CODE, detail=server_name
         ):
             return Result(
                 False, f"生成失败，您的积分不足，生成码需要 **{score}** 积分。"
@@ -167,7 +168,9 @@ class AccountService(AccountRegistration, AccountLifecycle):
             code = await self.code_repo.create(code_type, expires, server_id)
         except SQLAlchemyError:
             await self.code_repo.session.rollback()
-            await self.telegram_repo.update_score(user_id, score)
+            await self.telegram_repo.update_score(
+                user_id, score, reason=ScoreReason.GENERATE_CODE, detail=server_name
+            )
             raise
 
         type_cn = "注册码" if code_type == "signup" else "续期码"

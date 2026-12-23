@@ -3,6 +3,7 @@ from datetime import date, datetime
 from typing import Literal
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -26,7 +27,7 @@ from models.events import (
     NotificationTargetType,
     get_optional_events_for_category,
 )
-from models.orm import RegistrationMode
+from models.orm import RegistrationMode, ScoreReason
 from repositories.config_repo import DEFAULT_TRAFFIC_PACK_UNIT_BYTES
 
 DefaultUserPolicyDto = DefaultUserPolicySpec
@@ -520,6 +521,43 @@ class RequestLibraryDto(BaseModel):
     type: str  # sonarr / radarr
 
 
+class OpenRequestDto(BaseModel):
+    """搜索结果中已有人求且尚未入库的求片"""
+
+    id: int
+    is_approved: bool
+    # 申请人与跟随者的总人数
+    wanted_count: int
+    is_own: bool
+    is_following: bool
+
+
+class MyRequestDto(BaseModel):
+    """本人提交或跟随的求片"""
+
+    id: int
+    library_name: str
+    media_type: str
+    media_id: int
+    title: str
+    reserved_cost: int
+    is_free: bool
+    cost_label: str
+    status: str
+    fail_reason: str | None
+    # 点了“我也想看”，而不是申请人
+    is_follower: bool
+    wanted_count: int
+    created_at: datetime
+    completed_at: datetime | None
+
+
+class MyRequestsResponse(BaseModel):
+    """我的求片列表"""
+
+    items: list[MyRequestDto]
+
+
 class MediaItemDto(BaseModel):
     """搜索结果单项"""
 
@@ -529,6 +567,7 @@ class MediaItemDto(BaseModel):
     poster: str | None = None
     overview: str | None = None
     status: str = "new"  # new, existing, processing
+    request: OpenRequestDto | None = None
 
 
 class RequestSubmitDto(BaseModel):
@@ -536,6 +575,170 @@ class RequestSubmitDto(BaseModel):
 
     library_name: str
     media_id: int
+
+
+# --- Member Service Models (成员服务) ---
+
+
+class ScoreRecordDto(BaseModel):
+    """一条积分明细"""
+
+    id: int
+    delta: int
+    balance: int
+    reason: ScoreReason
+    detail: str
+    created_at: datetime
+
+
+class ScoreRecordsResponse(BaseModel):
+    """按时间倒序的积分明细"""
+
+    items: list[ScoreRecordDto]
+    has_more: bool
+
+
+type MediaIssueKind = Literal[
+    "subtitle", "av_sync", "video", "audio", "missing", "other"
+]
+type MediaIssueStatus = Literal["open", "resolved", "declined"]
+
+
+class MediaIssueCreateDto(BaseModel):
+    """提交片源报错"""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    server_id: int
+    kind: MediaIssueKind
+    title: str = Field(min_length=1, max_length=200)
+    detail: str = Field(default="", max_length=500)
+
+
+class MediaIssueHandleDto(BaseModel):
+    """管理员处理片源报错"""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    status: Literal["resolved", "declined"]
+    reply: str = Field(default="", max_length=300)
+
+
+class MediaIssueDto(BaseModel):
+    """片源报错"""
+
+    id: int
+    server_name: str
+    kind: MediaIssueKind
+    title: str
+    detail: str
+    status: MediaIssueStatus
+    reply: str
+    created_at: datetime
+    handled_at: datetime | None
+
+
+class AdminMediaIssueDto(MediaIssueDto):
+    """管理员视角的片源报错"""
+
+    user_id: int
+    user_name: str
+    handler_name: str | None
+
+
+class AnnouncementDto(BaseModel):
+    """当前公告"""
+
+    text: str
+    published_at: datetime
+    # 到时自动隐藏；为空则一直显示到管理员结束公告
+    ends_at: datetime | None
+
+
+class AnnouncementPublishDto(BaseModel):
+    """发布公告"""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    text: str = Field(min_length=1, max_length=500)
+    ends_at: AwareDatetime | None = None
+    notify_group: bool = False
+
+
+class ServerStatusDto(BaseModel):
+    """媒体服务器在线状态"""
+
+    id: int
+    name: str
+    is_online: bool
+
+
+class ServiceStatusDto(BaseModel):
+    """成员可见的服务状态"""
+
+    servers: list[ServerStatusDto]
+    announcement: AnnouncementDto | None
+
+
+class MediaDeviceDto(BaseModel):
+    """登录了某个媒体账号的设备"""
+
+    session_id: str
+    device_name: str
+    client: str
+    ip: str
+    last_active_at: datetime | None
+    now_playing: str | None
+    is_paused: bool
+
+
+class OverviewServerDto(ServerStatusDto):
+    """运营概览中的媒体服务器"""
+
+    account_count: int
+    cycle_traffic_bytes: int
+
+
+class ExpiringAccountDto(BaseModel):
+    """即将到期的账号"""
+
+    user_id: int
+    media_name: str
+    server_name: str
+    expires_at: datetime
+    auto_renew: bool
+
+
+class PendingRequestDto(BaseModel):
+    """待审核的求片"""
+
+    id: int
+    title: str
+    library_name: str
+    wanted_count: int
+    created_at: datetime
+
+
+class AccountCountsDto(BaseModel):
+    """按状态统计的媒体账号；同一账号只计入一种状态"""
+
+    total: int
+    active: int
+    expired: int
+    traffic_suspended: int
+    security_locked: int
+
+
+class OverviewDto(BaseModel):
+    """管理员运营概览"""
+
+    accounts: AccountCountsDto
+    expiring_count: int
+    expiring: list[ExpiringAccountDto]
+    pending_request_count: int
+    pending_requests: list[PendingRequestDto]
+    open_issue_count: int
+    servers: list[OverviewServerDto]
 
 
 # --- User Models (用户相关) ---

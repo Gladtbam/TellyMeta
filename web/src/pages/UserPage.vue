@@ -178,7 +178,7 @@ const submitTraffic = () =>
 
       <AppSection title="用户数据">
         <template v-if="visible">
-          <AppCell v-if="visible.points" title="当前积分" :value="user.score" />
+          <AppCell v-if="visible.points" :to="`/user/${userId}/scores`" title="当前积分" :value="user.score" />
           <template v-if="visible.checkin">
             <AppCell title="连续签到" :value="`${user.consecutive_checkin_count} 天`" />
             <AppCell title="累计签到" :value="`${user.checkin_count} 天`" />

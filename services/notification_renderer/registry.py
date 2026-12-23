@@ -64,12 +64,20 @@ from services.notification_renderer.base import RenderedNotification
 from services.notification_renderer.community import (
     MemberLeftCleanupAuditPayload,
     ScoreSettlementReportPayload,
+    ServiceAnnouncementPayload,
     VerificationRejectAuditPayload,
     WatchTimeLeaderboardPayload,
     _render_member_left_cleanup_audit,
     _render_score_settlement_report,
+    _render_service_announcement,
     _render_verification_reject_audit,
     _render_watch_time_leaderboard,
+)
+from services.notification_renderer.issues import (
+    MediaIssueHandledPayload,
+    MediaIssueSubmitPayload,
+    _render_media_issue_handled,
+    _render_media_issue_submit,
 )
 from services.notification_renderer.library import (
     EmbyLibraryNewPayload,
@@ -140,12 +148,14 @@ from services.notification_renderer.requests import (
     RequestArrFailedPayload,
     RequestCompletedPayload,
     RequestExpiredPayload,
+    RequestFollowClosedPayload,
     RequestRejectedPayload,
     RequestSubmitPayload,
     _render_request_approved,
     _render_request_arr_failed,
     _render_request_completed,
     _render_request_expired,
+    _render_request_follow_closed,
     _render_request_rejected,
     _render_request_submit,
 )
@@ -170,6 +180,9 @@ NotificationPayload = (
     | RequestCompletedPayload
     | RequestArrFailedPayload
     | RequestExpiredPayload
+    | RequestFollowClosedPayload
+    | MediaIssueSubmitPayload
+    | MediaIssueHandledPayload
     | PreExpiryReminderPayload
     | AutoRenewSuccessPayload
     | AutoRenewFailedPayload
@@ -213,6 +226,7 @@ NotificationPayload = (
     | TelegramDeliveryDegradedPayload
     | ScoreSettlementReportPayload
     | WatchTimeLeaderboardPayload
+    | ServiceAnnouncementPayload
     | VerificationRejectAuditPayload
     | MemberLeftCleanupAuditPayload
     | SystemTestPayload
@@ -239,6 +253,9 @@ _RENDERERS: dict[NotificationEvent, Callable[[Any], RenderedNotification]] = {
     NotificationEvent.REQUEST_COMPLETED: _render_request_completed,
     NotificationEvent.REQUEST_ARR_FAILED: _render_request_arr_failed,
     NotificationEvent.REQUEST_EXPIRED: _render_request_expired,
+    NotificationEvent.REQUEST_FOLLOW_CLOSED: _render_request_follow_closed,
+    NotificationEvent.MEDIA_ISSUE_SUBMIT: _render_media_issue_submit,
+    NotificationEvent.MEDIA_ISSUE_HANDLED: _render_media_issue_handled,
     NotificationEvent.PRE_EXPIRY_REMINDER: _render_pre_expiry_reminder,
     NotificationEvent.AUTO_RENEW_SUCCESS: _render_auto_renew_success,
     NotificationEvent.AUTO_RENEW_FAILED: _render_auto_renew_failed,
@@ -282,6 +299,7 @@ _RENDERERS: dict[NotificationEvent, Callable[[Any], RenderedNotification]] = {
     NotificationEvent.TELEGRAM_DELIVERY_DEGRADED: _render_telegram_delivery_degraded,
     NotificationEvent.SCORE_SETTLEMENT_REPORT: _render_score_settlement_report,
     NotificationEvent.WATCH_TIME_LEADERBOARD: _render_watch_time_leaderboard,
+    NotificationEvent.SERVICE_ANNOUNCEMENT: _render_service_announcement,
     NotificationEvent.VERIFICATION_REJECT_AUDIT: _render_verification_reject_audit,
     NotificationEvent.MEMBER_LEFT_CLEANUP_AUDIT: _render_member_left_cleanup_audit,
     NotificationEvent.SYSTEM_TEST: _render_system_test,

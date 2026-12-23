@@ -148,6 +148,8 @@ class FakeMediaServer:
         self.down = False
         self.fail_policy = False
         self.failing_users: set[str] = set()
+        self.sessions: list[dict[str, Any]] = []
+        self.probes = 0
         self.delay = 0.0
         self.in_flight = 0
         self.peak_requests = 0
@@ -179,6 +181,25 @@ class FakeMediaServer:
             },
         }
         return media_id
+
+    def add_session(self, media_id: str, device: str, **fields: Any) -> str:
+        """登记一台在线设备，返回会话 ID。"""
+        session_id = f"session-{device}"
+        internal = {"InternalDeviceId": len(self.sessions) + 1}
+        self.sessions.append(
+            {
+                "Id": session_id,
+                "UserId": self.user(media_id)["Id"],
+                "DeviceId": device,
+                "DeviceName": f"name-{device}",
+                "Client": "Web",
+                "RemoteEndPoint": "192.0.2.1",
+                "LastActivityDate": "2026-12-01T00:00:00.0000000Z",
+                **(internal if self.kind == "emby" else {}),
+                **fields,
+            }
+        )
+        return session_id
 
     def user(self, media_id: str) -> dict[str, Any]:
         return self.users[self._key(media_id)]
@@ -226,9 +247,44 @@ class FakeMediaServer:
             return httpx2.Response(500)
         return self._route_user(key, request)
 
+    def _route_devices(self, request: httpx2.Request) -> httpx2.Response:
+        """Emby 按服务器分配的编号移除设备，Jellyfin 按客户端上报的设备 ID 移除。"""
+
+        def device_key(session: dict[str, Any]) -> str:
+            if self.kind == "emby":
+                return f"device-{session['InternalDeviceId']}"
+            return session["DeviceId"]
+
+        if request.method == "GET":
+            items = [
+                {
+                    "Id": device_key(session),
+                    "InternalId": session.get("InternalDeviceId"),
+                    "ReportedDeviceId": session["DeviceId"],
+                    "IpAddress": session["RemoteEndPoint"],
+                }
+                for session in self.sessions
+            ]
+            return _json({"Items": items, "TotalRecordCount": len(items)})
+        key = request.url.params["Id" if self.kind == "emby" else "id"]
+        remaining = [item for item in self.sessions if device_key(item) != key]
+        if len(remaining) == len(self.sessions):
+            return httpx2.Response(404)
+        self.sessions = remaining
+        return httpx2.Response(204)
+
     def _route_collection(self, request: httpx2.Request) -> httpx2.Response | None:
         method, path = request.method, request.url.path
         is_jellyfin = self.kind == "jellyfin"
+        if path == "/System/Info/Public":
+            self.probes += 1
+            return _json({"ServerName": self.kind})
+        if path == "/Sessions":
+            return _json(self.sessions)
+        if path.endswith("/Playing/Stop"):
+            return httpx2.Response(204)
+        if path == "/Devices":
+            return self._route_devices(request)
         if method == "POST" and path == "/Users/New":
             created = self.add_user(json.loads(request.content)["Name"])
             return _json(self._dto(self.user(created)))

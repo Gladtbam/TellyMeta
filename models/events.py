@@ -17,6 +17,8 @@ class NotificationRouteCategory(StrEnum):
     COMMUNITY_WATCH_TIME = "community_watch_time"
     COMMUNITY_VERIFICATION = "community_verification"
     COMMUNITY_LEAVE_AUDIT = "community_leave_audit"
+    COMMUNITY_ANNOUNCEMENT = "community_announcement"
+    MEDIA_ISSUE = "media_issue"
 
 
 class NotificationAudience(StrEnum):
@@ -78,6 +80,11 @@ class NotificationEvent(StrEnum):
     REQUEST_COMPLETED = "request_completed"
     REQUEST_ARR_FAILED = "request_arr_failed"
     REQUEST_EXPIRED = "request_expired"
+    REQUEST_FOLLOW_CLOSED = "request_follow_closed"
+
+    # --- 片源报错事件 (media_issue) ---
+    MEDIA_ISSUE_SUBMIT = "media_issue_submit"
+    MEDIA_ISSUE_HANDLED = "media_issue_handled"
 
     # --- 媒体账号生命周期与管理回执 (account_lifecycle) ---
     PRE_EXPIRY_REMINDER = "pre_expiry_reminder"
@@ -127,6 +134,7 @@ class NotificationEvent(StrEnum):
     # --- 社区积分与群组治理事件 (community) ---
     SCORE_SETTLEMENT_REPORT = "score_settlement_report"
     WATCH_TIME_LEADERBOARD = "watch_time_leaderboard"
+    SERVICE_ANNOUNCEMENT = "service_announcement"
     VERIFICATION_REJECT_AUDIT = "verification_reject_audit"
     MEMBER_LEFT_CLEANUP_AUDIT = "member_left_cleanup_audit"
 
@@ -290,6 +298,24 @@ NOTIFICATION_EVENT_SPECS: dict[NotificationEvent, NotificationEventSpec] = dict(
             NotificationRouteCategory.MEDIA_REQUEST,
             NotificationAudience.USER_DM,
             NotificationSeverity.WARNING,
+            is_mandatory=True,
+        ),
+        _spec(
+            NotificationEvent.REQUEST_FOLLOW_CLOSED,
+            NotificationRouteCategory.MEDIA_REQUEST,
+            NotificationAudience.USER_DM,
+            is_mandatory=True,
+        ),
+        # 片源报错
+        _spec(
+            NotificationEvent.MEDIA_ISSUE_SUBMIT,
+            NotificationRouteCategory.MEDIA_ISSUE,
+            NotificationAudience.TOPIC,
+        ),
+        _spec(
+            NotificationEvent.MEDIA_ISSUE_HANDLED,
+            NotificationRouteCategory.MEDIA_ISSUE,
+            NotificationAudience.USER_DM,
             is_mandatory=True,
         ),
         # 账号生命周期（用户侧事件默认投递私聊；ADMIN_USER_ACTION 双发用户回执与管理审计）
@@ -587,6 +613,11 @@ NOTIFICATION_EVENT_SPECS: dict[NotificationEvent, NotificationEventSpec] = dict(
             NotificationRouteCategory.COMMUNITY_LEAVE_AUDIT,
             NotificationAudience.TOPIC,
         ),
+        _spec(
+            NotificationEvent.SERVICE_ANNOUNCEMENT,
+            NotificationRouteCategory.COMMUNITY_ANNOUNCEMENT,
+            NotificationAudience.TOPIC,
+        ),
         # 系统路由实测事件（默认归属 ops_alert，测试特定类别路由时按目标路由覆盖）
         _spec(
             NotificationEvent.SYSTEM_TEST,
@@ -608,6 +639,8 @@ USER_PREFERENCE_KEYS: tuple[str, ...] = (
 GLOBAL_ROUTE_CATEGORIES: tuple[NotificationRouteCategory, ...] = (
     NotificationRouteCategory.ACCOUNT_LIFECYCLE,
     NotificationRouteCategory.OPS_ALERT,
+    NotificationRouteCategory.MEDIA_ISSUE,
+    NotificationRouteCategory.COMMUNITY_ANNOUNCEMENT,
     NotificationRouteCategory.COMMUNITY_SCORE,
     NotificationRouteCategory.COMMUNITY_WATCH_TIME,
     NotificationRouteCategory.COMMUNITY_VERIFICATION,
@@ -668,6 +701,8 @@ DEFAULT_GLOBAL_ROUTE_TARGETS: dict[
 ] = {
     NotificationRouteCategory.ACCOUNT_LIFECYCLE: NotificationTargetType.DISABLED,
     NotificationRouteCategory.OPS_ALERT: NotificationTargetType.ADMIN_DM_GROUP,
+    NotificationRouteCategory.MEDIA_ISSUE: NotificationTargetType.ADMIN_DM_GROUP,
+    NotificationRouteCategory.COMMUNITY_ANNOUNCEMENT: NotificationTargetType.MAIN_CHAT,
     NotificationRouteCategory.COMMUNITY_SCORE: NotificationTargetType.MAIN_CHAT,
     NotificationRouteCategory.COMMUNITY_WATCH_TIME: NotificationTargetType.MAIN_CHAT,
     NotificationRouteCategory.COMMUNITY_VERIFICATION: NotificationTargetType.ADMIN_DM_GROUP,
@@ -737,6 +772,14 @@ ROUTE_CATEGORY_LABELS: dict[NotificationRouteCategory, tuple[str, str]] = {
     NotificationRouteCategory.OPS_ALERT: (
         "系统全局运维告警",
         "DB 备份失败、退群清理/启动校准/孤立会话摘要与投递降级（媒体服/Arr/qB 告警请在各服务器「通知」页签单独配置）",
+    ),
+    NotificationRouteCategory.MEDIA_ISSUE: (
+        "片源报错",
+        "成员提交的字幕缺失、音画不同步等问题，可在卡片上直接处理",
+    ),
+    NotificationRouteCategory.COMMUNITY_ANNOUNCEMENT: (
+        "维护公告",
+        "管理员在小程序发布公告并选择同时通知群组时发送",
     ),
     NotificationRouteCategory.COMMUNITY_SCORE: (
         "每日发言积分结算榜单",
@@ -882,6 +925,7 @@ OPTIONAL_EVENT_SERVER_TYPES: dict[NotificationEvent, tuple[str, ...]] = {
 ADMIN_DM_ALLOWED_CATEGORIES: frozenset[NotificationRouteCategory] = frozenset(
     {
         NotificationRouteCategory.MEDIA_REQUEST,
+        NotificationRouteCategory.MEDIA_ISSUE,
         NotificationRouteCategory.OPS_ALERT,
         NotificationRouteCategory.ACCOUNT_LIFECYCLE,
         NotificationRouteCategory.COMMUNITY_VERIFICATION,

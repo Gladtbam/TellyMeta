@@ -17,6 +17,7 @@ from core.config import get_settings
 from core.database import async_session
 from core.telegram_manager import TelethonClientWarper
 from core.telegram_message import TelegramMessage
+from services.media_issue_service import MediaIssueService
 from services.notification_service import NotificationService
 from services.request_service import RequestService
 from services.subtitle_service import SubtitleService
@@ -30,6 +31,22 @@ async def request_cancel_handler(
 ) -> None:
     """求片-取消处理器"""
     await safe_delete(event)
+
+
+@TelethonClientWarper.handler(events.CallbackQuery(pattern=b"^issue_(ok|no)_(\\d+)$"))
+@provide_db_session
+@require_admin
+async def media_issue_handler(
+    app: FastAPI, event: events.CallbackQuery.Event, session: AsyncSession
+) -> None:
+    """片源报错-处理按钮：已修复或不处理"""
+    action, issue_id = event.pattern_match.groups()  # type: ignore
+    result = await MediaIssueService(app, session).handle(
+        int(issue_id),
+        status="resolved" if action == b"ok" else "declined",
+        operator_id=event.sender_id,  # type: ignore
+    )
+    await event.answer(result.message, alert=not result.success)
 
 
 @TelethonClientWarper.handler(events.CallbackQuery(pattern=b"^req_ap_(\\d+)$"))

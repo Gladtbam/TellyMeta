@@ -9,6 +9,8 @@ import {
   Gamepad2,
   Gauge,
   Languages,
+  Megaphone,
+  MessageSquareWarning,
   ShieldAlert,
   Siren,
   Trophy,
@@ -131,6 +133,8 @@ const onOff = (enabled: boolean) => (enabled ? '已开启' : '已关闭')
   </AppSection>
 
   <AppSection title="运营">
+    <AppCell to="/settings/announcement" :icon="Megaphone" title="维护公告" />
+    <AppCell to="/settings/issues" :icon="MessageSquareWarning" title="片源报错" />
     <AppCell
       to="/settings/points"
       :icon="Coins"

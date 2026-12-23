@@ -13,7 +13,7 @@ from core.user_policy import (
     merge_user_policy,
     parse_server_default_user_policy,
 )
-from models.orm import RegistrationMode
+from models.orm import RegistrationMode, ScoreReason
 from repositories.config_repo import ConfigRepository
 from services.accounts.external_verification import ExternalVerification
 from services.accounts.permissions import AccountPermissions
@@ -75,6 +75,7 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
             return Result(False, "服务器连接实例未找到，请联系管理员。")
 
         mode = server.registration_mode
+        server_name = server.name
         reserved_score = 0
         reserved_count = False
         reserved_verification: str | None = None
@@ -104,7 +105,10 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
                 0, int(await self.telegram_repo.get_renew_score(scope="register"))
             )
             if not await self.telegram_repo.deduct_score_if_sufficient(
-                user_id, register_score
+                user_id,
+                register_score,
+                reason=ScoreReason.REGISTER,
+                detail=server_name,
             ):
                 return Result(
                     False, f"您的积分不足，注册该服务器需要 **{register_score}** 积分。"
@@ -129,6 +133,7 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
                 await self._rollback_registration_cost(
                     user_id,
                     server_id,
+                    server_name,
                     reserved_score,
                     reserved_count,
                     reserved_verification,
@@ -181,6 +186,7 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
             await self._rollback_registration_cost(
                 user_id,
                 server_id,
+                server_name,
                 reserved_score,
                 reserved_count,
                 reserved_verification,
@@ -284,6 +290,7 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
         self,
         user_id: int,
         server_id: int,
+        server_name: str,
         reserved_score: int,
         reserved_count: bool,
         reserved_verification: str | None,
@@ -293,12 +300,18 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
         Args:
             user_id (int): 用户的 Telegram ID
             server_id (int): 服务器 ID
+            server_name (str): 服务器名称，记入积分明细
             reserved_score (int): 本次扣减的积分数
             reserved_count (bool): 本次是否扣减了名额
             reserved_verification (str | None): 本次占用的外部验证指纹
         """
         if reserved_score > 0:
-            await self.telegram_repo.update_score(user_id, reserved_score)
+            await self.telegram_repo.update_score(
+                user_id,
+                reserved_score,
+                reason=ScoreReason.REGISTER,
+                detail=server_name,
+            )
         if reserved_count:
             await self.server_repo.return_registration_slot(server_id)
         if reserved_verification is not None:

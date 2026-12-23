@@ -29,21 +29,14 @@ export type GamesConfig = Schemas['ChatDropGamesConfigUpdateDto']
 export type MediaAdminAccount = Schemas['MediaAdminAccountDto']
 export type Library = Schemas['LibraryDto']
 
-/** 以下两个接口在后端返回未声明模型的字典，类型在此手工维护。 */
-export interface MediaRequest {
-  id: number
-  library_name: string
-  media_type: string
-  media_id: number
-  title: string | null
-  reserved_cost: number
-  is_free: boolean
-  cost_label: string
-  status: string
-  fail_reason: string | null
-  created_at: string | null
-}
+export type MyRequest = Schemas['MyRequestDto']
+export type ScoreReason = Schemas['ScoreRecordDto']['reason']
+export type MediaIssue = Schemas['MediaIssueDto']
+export type AdminMediaIssue = Schemas['AdminMediaIssueDto']
+export type MediaIssueKind = MediaIssue['kind']
+export type MediaDevice = Schemas['MediaDeviceDto']
 
+/** 该接口在后端返回未声明模型的字典，类型在此手工维护。 */
 export interface ArrResources {
   profiles: { id: number; name: string }[]
   folders: { path: string }[]

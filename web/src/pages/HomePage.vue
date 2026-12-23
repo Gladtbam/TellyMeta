@@ -1,5 +1,16 @@
 <script setup lang="ts">
-import { Bell, CircleAlert, ClipboardList, Settings, Trophy, UserRound } from '@lucide/vue'
+import {
+  Bell,
+  CircleAlert,
+  ClipboardList,
+  LayoutDashboard,
+  Megaphone,
+  MessageSquareWarning,
+  ReceiptText,
+  Settings,
+  Trophy,
+  UserRound,
+} from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { call } from '@/api/client'
@@ -8,17 +19,27 @@ import AppCell from '@/components/AppCell.vue'
 import AppSection from '@/components/AppSection.vue'
 import PriceTag from '@/components/PriceTag.vue'
 import SignupSheet from '@/components/SignupSheet.vue'
+import StatGrid from '@/components/StatGrid.vue'
 import StateView from '@/components/StateView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { accountExpiry, accountStatus, accountTone, visibleStats } from '@/lib/account'
 import { useAction } from '@/lib/action'
 import { showResult, showToast } from '@/lib/feedback'
 import { formatShortDateTime } from '@/lib/format'
+import { createResource } from '@/lib/resource'
 import { telegramUser } from '@/lib/telegram'
 import { activeDiscount, me } from '@/stores/me'
 
 const { data: user, error, loading, load } = me
 void load()
+
+// 服务状态只是辅助信息，加载较慢或失败时不影响其他内容
+const status = createResource(() => call('get', '/api/miniapp/service_status'))
+void status.load()
+const announcement = computed(() => status.data.value?.announcement)
+const offlineServers = computed(
+  () => new Set(status.data.value?.servers.filter((server) => !server.is_online).map(({ id }) => id)),
+)
 
 const displayName = [telegramUser?.first_name, telegramUser?.last_name].filter(Boolean).join(' ')
 const avatarFailed = ref(false)
@@ -100,6 +121,22 @@ function redeem() {
       </RouterLink>
     </header>
 
+    <AppSection v-if="announcement">
+      <div class="notice notice--info">
+        <Megaphone :size="20" aria-hidden="true" />
+        <div>
+          <p class="prewrap">{{ announcement.text }}</p>
+          <p class="announcement__time">
+            {{
+              announcement.ends_at
+                ? `预计 ${formatShortDateTime(announcement.ends_at)} 结束`
+                : `${formatShortDateTime(announcement.published_at)} 发布`
+            }}
+          </p>
+        </div>
+      </div>
+    </AppSection>
+
     <StateView v-if="!user" :loading="loading" :error="error" @retry="load" />
     <template v-else>
       <AppSection v-if="unread">
@@ -117,14 +154,7 @@ function redeem() {
       </AppSection>
 
       <AppSection>
-        <dl class="stats">
-          <div v-for="stat in stats" :key="stat.label" class="stats__item">
-            <dt>{{ stat.label }}</dt>
-            <dd>
-              {{ stat.value }}<small v-if="stat.unit">{{ stat.unit }}</small>
-            </dd>
-          </div>
-        </dl>
+        <StatGrid :stats="stats" />
         <AppCell v-if="visible?.renewCost" title="续期与注册所需">
           <template v-if="renewDiscount?.end_at" #subtitle>
             限时优惠至 {{ formatShortDateTime(renewDiscount.end_at) }}
@@ -137,10 +167,16 @@ function redeem() {
             />
           </template>
         </AppCell>
+        <AppCell v-if="visible?.points" to="/scores" :icon="ReceiptText" title="积分明细" />
         <AppCell v-if="user.leaderboards?.length" to="/leaderboards" :icon="Trophy" title="榜单" />
+        <AppCell v-if="user.is_admin" to="/overview" :icon="LayoutDashboard" title="运营概览" />
       </AppSection>
 
-      <AppSection v-if="user.media_accounts.length" title="我的媒体账号">
+      <AppSection
+        v-if="user.media_accounts.length"
+        title="我的媒体账号"
+        :footer="offlineServers.size ? '离线的服务器暂时无法播放，请等待恢复。' : undefined"
+      >
         <AppCell
           v-for="account in user.media_accounts"
           :key="account.server_id"
@@ -149,10 +185,12 @@ function redeem() {
           :subtitle="`${account.media_name} · ${account.is_admin_bound ? '' : '到期 '}${accountExpiry(account)}`"
         >
           <template #value>
-            <StatusBadge :tone="accountTone(account)">{{ accountStatus(account) }}</StatusBadge>
+            <StatusBadge v-if="offlineServers.has(account.server_id)" tone="danger">服务器离线</StatusBadge>
+            <StatusBadge v-else :tone="accountTone(account)">{{ accountStatus(account) }}</StatusBadge>
           </template>
         </AppCell>
         <AppCell v-if="canRequest" to="/requests" tone="accent" :icon="ClipboardList" title="我的求片" />
+        <AppCell to="/issues" tone="accent" :icon="MessageSquareWarning" title="片源报错" />
       </AppSection>
 
       <AppSection v-if="user.available_servers.length" title="可注册的媒体服务">
@@ -272,41 +310,14 @@ function redeem() {
   text-align: center;
 }
 
+.announcement__time {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
 .profile ~ .section {
   margin-top: var(--gap-section);
-}
-
-.stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 14px 8px;
-  margin: 0;
-  padding: 14px var(--cell-x);
-}
-
-.stats__item {
-  display: flex;
-  flex-direction: column;
-}
-
-.stats dt {
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-
-.stats dd {
-  margin: 2px 0 0;
-  font-size: 1.375rem;
-  font-weight: 650;
-  line-height: 1.2;
-  font-variant-numeric: tabular-nums;
-}
-
-.stats small {
-  margin-left: 2px;
-  color: var(--muted);
-  font-size: 0.8125rem;
-  font-weight: 400;
 }
 
 .redeem {

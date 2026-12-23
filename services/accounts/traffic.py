@@ -27,7 +27,7 @@ from core.scheduler_jobs import (
 )
 from core.time_utils import format_local
 from models.nginx import format_traffic_bytes
-from models.orm import MediaUser, ServerInstance
+from models.orm import MediaUser, ScoreReason, ServerInstance
 from repositories.config_repo import ConfigRepository
 from services.accounts.base import (
     ADMIN_BOUND_REJECTION,
@@ -146,7 +146,10 @@ class AccountTraffic(AccountBase):
             media_name = media_user.media_name
 
             deducted = await self.telegram_repo.deduct_score_if_sufficient(
-                user_id, total_cost
+                user_id,
+                total_cost,
+                reason=ScoreReason.TRAFFIC_PACK,
+                detail=server_name,
             )
             if not deducted:
                 return Result(
@@ -154,12 +157,20 @@ class AccountTraffic(AccountBase):
                     f"兑换失败，您的积分不足，兑换需要 {total_cost} 积分。",
                 )
 
+            async def refund() -> None:
+                await self.telegram_repo.update_score(
+                    user_id,
+                    total_cost,
+                    reason=ScoreReason.TRAFFIC_PACK,
+                    detail=server_name,
+                )
+
             try:
                 fresh_mu = await self.media_repo.get_by_id(
                     user_id, server_id, fresh=True
                 )
                 if fresh_mu is None:
-                    await self.telegram_repo.update_score(user_id, total_cost)
+                    await refund()
                     return Result(False, "媒体账号状态已变更，已退回积分。")
 
                 still_banned = bool(fresh_mu.is_banned)
@@ -170,7 +181,7 @@ class AccountTraffic(AccountBase):
                     treat_404_as_synced=False,
                 )
                 if release.status == SuspensionStatus.RETRYABLE_ERROR:
-                    await self.telegram_repo.update_score(user_id, total_cost)
+                    await refund()
                     if release.external is not None and release.external.missing_client:
                         return Result(
                             False,
@@ -219,7 +230,7 @@ class AccountTraffic(AccountBase):
                     exc,
                 )
                 await self.media_repo.session.rollback()
-                await self.telegram_repo.update_score(user_id, total_cost)
+                await refund()
                 return Result(
                     False, "兑换过程中发生数据库异常，积分已退回，请稍后重试。"
                 )

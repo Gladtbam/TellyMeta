@@ -17,6 +17,7 @@ from core.database import async_session
 from models.orm import LibraryBinding, MediaRequest, TelegramUser
 from repositories.config_repo import ConfigRepository
 from repositories.request_repo import RequestRepository
+from services import request_service
 from services.notification_renderer import EffectiveEconomyContext
 from services.notification_service import NotificationService
 from services.request_service import RequestService, sync_request_topic_card_status
@@ -39,8 +40,8 @@ class RequestDesk:
         self.added: list[Any] = []
 
     async def setup(self) -> None:
-        self.media_id = await self.env.add_server(
-            name="media", allow_request=True, request_points_mode="fixed"
+        self.media_id, _ = await self.env.add_media_server(
+            "emby", name="media", allow_request=True, request_points_mode="fixed"
         )
         self.arr_id = await self.env.add_server(name="radarr", server_type="radarr")
         self.env.app.state.radarr_clients[self.arr_id] = RadarrClient(
@@ -134,14 +135,69 @@ class RequestDesk:
             if name == "send_message" and kwargs["buttons"]
         }
 
-    def edits(self) -> dict[tuple[int, int], str]:
-        """每张卡片最后一次更新的内容，并确认按钮已移除。"""
+    def edits(self, *, pending: bool = False) -> dict[tuple[int, int], str]:
+        """每张卡片最后一次更新的内容：默认为显示结果并移除按钮的更新。
+
+        ``pending`` 为真时返回仍待审核、保留按钮的更新。
+        """
         edits = {}
         for name, args, kwargs in self.env.telegram.calls:
-            if name == "edit_message":
-                assert kwargs["clear_buttons"]
+            if name == "edit_message" and kwargs["clear_buttons"] is not pending:
+                assert bool(kwargs["buttons"]) is pending
                 edits[args[:2]] = args[2]
         return edits
+
+    async def wait_for_refresh(self) -> None:
+        """等待想看人数的后台更新完成。"""
+        await asyncio.sleep(0.05)
+        await self.env.settle()
+
+    async def follow(self, user_id: int, request_id: int = 1) -> httpx2.Response:
+        url = f"/api/miniapp/tools/{self.media_id}/request/{request_id}/follow"
+        return await self.http.post(url, headers=login(user_id))
+
+    async def unfollow(self, user_id: int, request_id: int = 1) -> httpx2.Response:
+        url = f"/api/miniapp/tools/requests/{request_id}/follow"
+        return await self.http.delete(url, headers=login(user_id))
+
+    async def list_requests(self, user_id: int) -> list[dict[str, Any]]:
+        url = "/api/miniapp/tools/requests"
+        response = await self.http.get(url, headers=login(user_id))
+        assert response.status_code == 200, response.text
+        return response.json()["items"]
+
+    async def arrive(self) -> None:
+        """媒体服务器通知影片已入库。"""
+        response = await self.http.post(
+            "/webhook/emby",
+            params={"token": "media-token"},
+            json={
+                "Title": "New movie",
+                "Date": "2026-12-01T00:00:00Z",
+                "Event": "library.new",
+                "Severity": "Info",
+                "Server": {"Name": "media", "Id": "s", "Version": "4.9"},
+                "Item": {
+                    "Id": "77",
+                    "ServerId": "s",
+                    "Name": "Dune",
+                    "Type": "Movie",
+                    "ProviderIds": {"Tmdb": "5"},
+                },
+            },
+        )
+        assert response.status_code < 300, response.text
+        await self.env.settle()
+
+    async def private_messages(self) -> dict[int, list[str]]:
+        """按收件人汇总 Bot 发出的私聊，不含管理员的审核卡片。"""
+        await NotificationService(self.env.app).runtime.drain(10)
+        messages: dict[int, list[str]] = {}
+        for name, args, kwargs in self.env.telegram.calls:
+            if name == "send_message" and not kwargs.get("buttons"):
+                text = str(args or kwargs)
+                messages.setdefault(kwargs["chat_id"], []).append(text)
+        return messages
 
 
 @pytest.fixture
@@ -352,3 +408,164 @@ async def test_old_message_id_is_never_used_in_private_chats(desk: RequestDesk):
     await desk.press("deny", 1)
     assert desk.edits() == {}
     assert (await desk.request()).status == "rejected"
+
+
+FAN, OTHER_FAN = 20, 21
+
+
+@pytest.fixture
+async def fans(desk: RequestDesk, monkeypatch: pytest.MonkeyPatch) -> RequestDesk:
+    """两名在同一服务器有账号的成员，可以登记想看。"""
+    monkeypatch.setattr(request_service, "CARD_REFRESH_DELAY_SECONDS", 0)
+    for user_id in (APPLICANT, FAN, OTHER_FAN):
+        await desk.env.add_account(user_id, desk.media_id, f"m{user_id}")
+    await desk.route("admin_dm_group", 2, 3)
+    assert (await desk.submit()).success
+    return desk
+
+
+async def test_followers_are_counted_on_cards(fans: RequestDesk):
+    cards = fans.cards()
+    responses = await asyncio.gather(
+        fans.follow(FAN), fans.follow(OTHER_FAN), fans.follow(FAN)
+    )
+    assert [r.status_code for r in responses] == [200] * 3
+    await fans.wait_for_refresh()
+    edits = fans.edits(pending=True)
+    assert edits.keys() == cards.items()
+    assert all("<b>3</b> 人" in content for content in edits.values())
+    assert await fans.score() == 90, "登记想看不影响申请人的积分"
+
+    assert (await fans.unfollow(FAN)).status_code == 200
+    await fans.wait_for_refresh()
+    assert all("<b>2</b> 人" in c for c in fans.edits(pending=True).values())
+    assert (await fans.unfollow(FAN)).status_code == 400
+
+    await fans.press("deny", 2)
+    assert fans.edits().keys() == cards.items()
+
+
+async def test_follower_sees_request_without_private_details(fans: RequestDesk):
+    await fans.follow(FAN)
+    [followed] = await fans.list_requests(FAN)
+    assert followed["is_follower"]
+    assert followed["wanted_count"] == 2
+    assert followed["reserved_cost"] == 0
+    assert f"user{APPLICANT}" not in json.dumps(followed)
+    assert "user_id" not in followed
+    [own] = await fans.list_requests(APPLICANT)
+    assert not own["is_follower"]
+    assert own["reserved_cost"] == 10
+    assert await fans.list_requests(OTHER_FAN) == []
+
+
+async def test_search_marks_open_requests(fans: RequestDesk):
+    async def search(user_id: int) -> dict[str, Any]:
+        response = await fans.http.get(
+            f"/api/miniapp/tools/{fans.media_id}/request/search",
+            params={"library": "Movies", "query": "dune"},
+            headers=login(user_id),
+        )
+        [item] = response.json()
+        return item["request"]
+
+    await fans.follow(FAN)
+    assert await search(FAN) == {
+        "id": 1,
+        "is_approved": False,
+        "wanted_count": 2,
+        "is_own": False,
+        "is_following": True,
+    }
+    assert (await search(APPLICANT))["is_own"]
+    assert not (await search(OTHER_FAN))["is_following"]
+    await fans.press("deny", 2)
+    assert await search(OTHER_FAN) is None
+
+
+async def test_follow_is_refused_when_not_applicable(fans: RequestDesk):
+    assert (await fans.follow(APPLICANT)).status_code == 400
+    assert (await fans.follow(FAN, request_id=99)).status_code == 400
+    outsider = 30
+    await fans.env.add_user(outsider)
+    assert (await fans.follow(outsider)).status_code in (403, 404)
+
+    other_server = await fans.env.add_server(name="other", allow_request=True)
+    await fans.env.add_account(outsider, other_server, "m30")
+    url = f"/api/miniapp/tools/{other_server}/request/1/follow"
+    response = await fans.http.post(url, headers=login(outsider))
+    assert response.status_code == 400, "不能登记其他服务器上的求片"
+
+    await fans.press("deny", 2)
+    assert (await fans.follow(FAN)).status_code == 400
+
+
+async def test_everyone_is_told_when_the_movie_arrives(fans: RequestDesk):
+    await fans.follow(FAN)
+    await fans.press("approve", 2)
+    assert FAN not in await fans.private_messages(), "批准时只通知申请人"
+    assert (await fans.follow(OTHER_FAN)).status_code == 200, "批准后仍可登记"
+
+    fans.env.telegram.calls.clear()
+    await fans.arrive()
+    messages = await fans.private_messages()
+    assert messages.keys() == {APPLICANT, FAN, OTHER_FAN}
+    assert "求片影片已入库" in messages[APPLICANT][0]
+    assert "想看的影片已入库" in messages[FAN][0]
+    assert (await fans.list_requests(FAN))[0]["completed_at"]
+    assert (await fans.follow(OTHER_FAN)).status_code == 400
+
+    fans.env.telegram.calls.clear()
+    await fans.arrive()
+    assert await fans.private_messages() == {}, "重复的入库通知不再打扰"
+
+
+@pytest.mark.parametrize("ending", ["deny", "cancel", "expire", "failure"])
+async def test_followers_are_told_when_request_closes(fans: RequestDesk, ending: str):
+    await fans.follow(FAN)
+    await fans.wait_for_refresh()
+    fans.env.telegram.calls.clear()
+    if ending == "deny":
+        await fans.press("deny", 2)
+    elif ending == "cancel":
+        await fans.call("cancel_request", 1, APPLICANT)
+    elif ending == "failure":
+        fans.radarr_down = True
+        await fans.press("approve", 2)
+    else:
+        async with async_session() as session:
+            await session.execute(
+                update(MediaRequest).values(expires_at=MediaRequest.created_at)
+            )
+            await session.commit()
+        await fans.call("expire_pending_requests")
+    [message] = (await fans.private_messages())[FAN]
+    assert "想看的影片暂不会入库" in message
+    assert f"user{APPLICANT}" not in message
+
+
+async def test_refresh_does_not_reopen_a_decided_card(
+    fans: RequestDesk, monkeypatch: pytest.MonkeyPatch
+):
+    """更新人数期间管理员刚好处理完，卡片最终要显示处理结果。"""
+    original = NotificationService.edit_messages
+    decided = False
+
+    async def decide_first(self: NotificationService, *args: Any, **kw: Any) -> None:
+        nonlocal decided
+        if kw.get("buttons") and not decided:
+            decided = True
+            await fans.press("deny", 2)
+        await original(self, *args, **kw)
+
+    monkeypatch.setattr(NotificationService, "edit_messages", decide_first)
+    await fans.follow(FAN)
+    await fans.wait_for_refresh()
+    assert decided
+    last_edit = {
+        args[:2]: kwargs["clear_buttons"]
+        for name, args, kwargs in fans.env.telegram.calls
+        if name == "edit_message"
+    }
+    assert last_edit.keys() == fans.cards().items()
+    assert all(last_edit.values())

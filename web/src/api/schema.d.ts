@@ -1238,6 +1238,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/miniapp/tools/{server_id}/request/{request_id}/follow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Follow Request
+         * @description 登记“我也想看”，入库或求片关闭时通知
+         */
+        post: operations["follow_request_api_miniapp_tools__server_id__request__request_id__follow_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/tools/requests/{request_id}/follow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Unfollow Request
+         * @description 取消“我也想看”
+         */
+        delete: operations["unfollow_request_api_miniapp_tools_requests__request_id__follow_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/miniapp/tools/requests": {
         parameters: {
             query?: never;
@@ -1247,7 +1287,7 @@ export interface paths {
         };
         /**
          * List My Requests
-         * @description 查询当前成员的求片记录及积分预留/结算/释放状态
+         * @description 查询本人提交与跟随的求片
          */
         get: operations["list_my_requests_api_miniapp_tools_requests_get"];
         put?: never;
@@ -1338,10 +1378,234 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/miniapp/score_records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List My Score Records
+         * @description 查询本人的积分明细
+         */
+        get: operations["list_my_score_records_api_miniapp_score_records_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/admin/user/{target_user_id}/score_records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List User Score Records
+         * @description 管理员查询指定用户的积分明细
+         */
+        get: operations["list_user_score_records_api_miniapp_admin_user__target_user_id__score_records_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/issues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List My Issues
+         * @description 查询本人提交的片源报错
+         */
+        get: operations["list_my_issues_api_miniapp_issues_get"];
+        put?: never;
+        /**
+         * Submit Issue
+         * @description 提交片源报错；只能针对自己有账号的服务器
+         */
+        post: operations["submit_issue_api_miniapp_issues_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/admin/issues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Issues For Admin
+         * @description 管理员查询待处理或最近处理的片源报错
+         */
+        get: operations["list_issues_for_admin_api_miniapp_admin_issues_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/admin/issues/{issue_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Handle Issue
+         * @description 管理员处理片源报错并通知提交人
+         */
+        post: operations["handle_issue_api_miniapp_admin_issues__issue_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/service_status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Service Status
+         * @description 查询当前公告，以及本人所在媒体服务器是否在线
+         */
+        get: operations["get_service_status_api_miniapp_service_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/admin/announcement": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Publish Announcement
+         * @description 发布公告，替换现有公告
+         */
+        put: operations["publish_announcement_api_miniapp_admin_announcement_put"];
+        post?: never;
+        /**
+         * End Announcement
+         * @description 结束当前公告
+         */
+        delete: operations["end_announcement_api_miniapp_admin_announcement_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/accounts/{server_id}/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Devices
+         * @description 查询最近使用本人媒体账号的设备
+         */
+        get: operations["list_devices_api_miniapp_accounts__server_id__devices_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/accounts/{server_id}/devices/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Sign Out Device
+         * @description 停止设备播放并使其退出登录
+         */
+        delete: operations["sign_out_device_api_miniapp_accounts__server_id__devices__session_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/admin/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Overview
+         * @description 管理员运营概览
+         */
+        get: operations["get_overview_api_miniapp_admin_overview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AccountCountsDto
+         * @description 按状态统计的媒体账号；同一账号只计入一种状态
+         */
+        AccountCountsDto: {
+            /** Total */
+            total: number;
+            /** Active */
+            active: number;
+            /** Expired */
+            expired: number;
+            /** Traffic Suspended */
+            traffic_suspended: number;
+            /** Security Locked */
+            security_locked: number;
+        };
         /**
          * AdminActionResponse
          * @description 管理员操作响应
@@ -1394,6 +1658,37 @@ export interface components {
             is_group_admin: boolean;
         };
         /**
+         * AdminMediaIssueDto
+         * @description 管理员视角的片源报错
+         */
+        AdminMediaIssueDto: {
+            /** Id */
+            id: number;
+            /** Server Name */
+            server_name: string;
+            kind: components["schemas"]["MediaIssueKind"];
+            /** Title */
+            title: string;
+            /** Detail */
+            detail: string;
+            status: components["schemas"]["MediaIssueStatus"];
+            /** Reply */
+            reply: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Handled At */
+            handled_at: string | null;
+            /** User Id */
+            user_id: number;
+            /** User Name */
+            user_name: string;
+            /** Handler Name */
+            handler_name: string | null;
+        };
+        /**
          * AdminTrafficAdjustDto
          * @description 管理员单账号当期流量临时调额与当期已用清零请求
          */
@@ -1408,6 +1703,36 @@ export interface components {
              * @default false
              */
             reset_cycle_usage: boolean;
+        };
+        /**
+         * AnnouncementDto
+         * @description 当前公告
+         */
+        AnnouncementDto: {
+            /** Text */
+            text: string;
+            /**
+             * Published At
+             * Format: date-time
+             */
+            published_at: string;
+            /** Ends At */
+            ends_at: string | null;
+        };
+        /**
+         * AnnouncementPublishDto
+         * @description 发布公告
+         */
+        AnnouncementPublishDto: {
+            /** Text */
+            text: string;
+            /** Ends At */
+            ends_at?: string | null;
+            /**
+             * Notify Group
+             * @default false
+             */
+            notify_group: boolean;
         };
         /**
          * ArrServerDto
@@ -2085,6 +2410,25 @@ export interface components {
              */
             failed_count: number;
         };
+        /**
+         * ExpiringAccountDto
+         * @description 即将到期的账号
+         */
+        ExpiringAccountDto: {
+            /** User Id */
+            user_id: number;
+            /** Media Name */
+            media_name: string;
+            /** Server Name */
+            server_name: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Auto Renew */
+            auto_renew: boolean;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -2440,6 +2784,87 @@ export interface components {
             media_id: string;
         };
         /**
+         * MediaDeviceDto
+         * @description 登录了某个媒体账号的设备
+         */
+        MediaDeviceDto: {
+            /** Session Id */
+            session_id: string;
+            /** Device Name */
+            device_name: string;
+            /** Client */
+            client: string;
+            /** Ip */
+            ip: string;
+            /** Last Active At */
+            last_active_at: string | null;
+            /** Now Playing */
+            now_playing: string | null;
+            /** Is Paused */
+            is_paused: boolean;
+        };
+        /**
+         * MediaIssueCreateDto
+         * @description 提交片源报错
+         */
+        MediaIssueCreateDto: {
+            /** Server Id */
+            server_id: number;
+            kind: components["schemas"]["MediaIssueKind"];
+            /** Title */
+            title: string;
+            /**
+             * Detail
+             * @default
+             */
+            detail: string;
+        };
+        /**
+         * MediaIssueDto
+         * @description 片源报错
+         */
+        MediaIssueDto: {
+            /** Id */
+            id: number;
+            /** Server Name */
+            server_name: string;
+            kind: components["schemas"]["MediaIssueKind"];
+            /** Title */
+            title: string;
+            /** Detail */
+            detail: string;
+            status: components["schemas"]["MediaIssueStatus"];
+            /** Reply */
+            reply: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Handled At */
+            handled_at: string | null;
+        };
+        /**
+         * MediaIssueHandleDto
+         * @description 管理员处理片源报错
+         */
+        MediaIssueHandleDto: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "resolved" | "declined";
+            /**
+             * Reply
+             * @default
+             */
+            reply: string;
+        };
+        /** @enum {string} */
+        MediaIssueKind: "subtitle" | "av_sync" | "video" | "audio" | "missing" | "other";
+        /** @enum {string} */
+        MediaIssueStatus: "open" | "resolved" | "declined";
+        /**
          * MediaItemDto
          * @description 搜索结果单项
          */
@@ -2459,6 +2884,7 @@ export interface components {
              * @default new
              */
             status: string;
+            request?: components["schemas"]["OpenRequestDto"] | null;
         };
         /**
          * MetadataConfigUpdateDto
@@ -2503,6 +2929,51 @@ export interface components {
         MkvConfigUpdateDto: {
             /** Mkv Exclude Keywords */
             mkv_exclude_keywords: string;
+        };
+        /**
+         * MyRequestDto
+         * @description 本人提交或跟随的求片
+         */
+        MyRequestDto: {
+            /** Id */
+            id: number;
+            /** Library Name */
+            library_name: string;
+            /** Media Type */
+            media_type: string;
+            /** Media Id */
+            media_id: number;
+            /** Title */
+            title: string;
+            /** Reserved Cost */
+            reserved_cost: number;
+            /** Is Free */
+            is_free: boolean;
+            /** Cost Label */
+            cost_label: string;
+            /** Status */
+            status: string;
+            /** Fail Reason */
+            fail_reason: string | null;
+            /** Is Follower */
+            is_follower: boolean;
+            /** Wanted Count */
+            wanted_count: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Completed At */
+            completed_at: string | null;
+        };
+        /**
+         * MyRequestsResponse
+         * @description 我的求片列表
+         */
+        MyRequestsResponse: {
+            /** Items */
+            items: components["schemas"]["MyRequestDto"][];
         };
         /**
          * NotificationInboxItemDto
@@ -2579,7 +3050,7 @@ export interface components {
          * @description 通知路由所属业务大类
          * @enum {string}
          */
-        NotificationRouteCategory: "media_library" | "media_request" | "account_lifecycle" | "ops_alert" | "community_score" | "community_watch_time" | "community_verification" | "community_leave_audit";
+        NotificationRouteCategory: "media_library" | "media_request" | "account_lifecycle" | "ops_alert" | "community_score" | "community_watch_time" | "community_verification" | "community_leave_audit" | "community_announcement" | "media_issue";
         /**
          * NotificationRouteDeleteResponse
          * @description 删除单服覆盖路由响应
@@ -2752,6 +3223,22 @@ export interface components {
             is_nsfw: boolean;
         };
         /**
+         * OpenRequestDto
+         * @description 搜索结果中已有人求且尚未入库的求片
+         */
+        OpenRequestDto: {
+            /** Id */
+            id: number;
+            /** Is Approved */
+            is_approved: boolean;
+            /** Wanted Count */
+            wanted_count: number;
+            /** Is Own */
+            is_own: boolean;
+            /** Is Following */
+            is_following: boolean;
+        };
+        /**
          * OpsAlertLogDto
          * @description 近 30 天系统运维告警日志条目 DTO
          */
@@ -2894,6 +3381,41 @@ export interface components {
             server_types?: string[];
         };
         /**
+         * OverviewDto
+         * @description 管理员运营概览
+         */
+        OverviewDto: {
+            accounts: components["schemas"]["AccountCountsDto"];
+            /** Expiring Count */
+            expiring_count: number;
+            /** Expiring */
+            expiring: components["schemas"]["ExpiringAccountDto"][];
+            /** Pending Request Count */
+            pending_request_count: number;
+            /** Pending Requests */
+            pending_requests: components["schemas"]["PendingRequestDto"][];
+            /** Open Issue Count */
+            open_issue_count: number;
+            /** Servers */
+            servers: components["schemas"]["OverviewServerDto"][];
+        };
+        /**
+         * OverviewServerDto
+         * @description 运营概览中的媒体服务器
+         */
+        OverviewServerDto: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Is Online */
+            is_online: boolean;
+            /** Account Count */
+            account_count: number;
+            /** Cycle Traffic Bytes */
+            cycle_traffic_bytes: number;
+        };
+        /**
          * PathMapping
          * @description 路径映射模型
          */
@@ -2902,6 +3424,25 @@ export interface components {
             remote: string;
             /** Local */
             local: string;
+        };
+        /**
+         * PendingRequestDto
+         * @description 待审核的求片
+         */
+        PendingRequestDto: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string;
+            /** Library Name */
+            library_name: string;
+            /** Wanted Count */
+            wanted_count: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /**
          * PointsConfigUpdateDto
@@ -3159,6 +3700,42 @@ export interface components {
             server_type_labels?: {
                 [key: string]: components["schemas"]["RouteCategoryLabelOverrideDto"];
             };
+        };
+        /**
+         * ScoreReason
+         * @description 积分变动原因；退回的积分沿用扣除时的原因，变动量为正
+         * @enum {string}
+         */
+        ScoreReason: "checkin" | "lucky_checkin" | "chat" | "game" | "admin" | "warning" | "register" | "renew" | "generate_code" | "traffic_pack" | "request";
+        /**
+         * ScoreRecordDto
+         * @description 一条积分明细
+         */
+        ScoreRecordDto: {
+            /** Id */
+            id: number;
+            /** Delta */
+            delta: number;
+            /** Balance */
+            balance: number;
+            reason: components["schemas"]["ScoreReason"];
+            /** Detail */
+            detail: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /**
+         * ScoreRecordsResponse
+         * @description 按时间倒序的积分明细
+         */
+        ScoreRecordsResponse: {
+            /** Items */
+            items: components["schemas"]["ScoreRecordDto"][];
+            /** Has More */
+            has_more: boolean;
         };
         /**
          * SecurityLockStatusDto
@@ -3566,6 +4143,18 @@ export interface components {
             };
         };
         /**
+         * ServerStatusDto
+         * @description 媒体服务器在线状态
+         */
+        ServerStatusDto: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Is Online */
+            is_online: boolean;
+        };
+        /**
          * ServerUpdate
          * @description 用于更新服务器的请求体
          */
@@ -3654,6 +4243,15 @@ export interface components {
             qb_torrent_limit?: number | null;
             /** Qb Server Id */
             qb_server_id?: number | null;
+        };
+        /**
+         * ServiceStatusDto
+         * @description 成员可见的服务状态
+         */
+        ServiceStatusDto: {
+            /** Servers */
+            servers: components["schemas"]["ServerStatusDto"][];
+            announcement: components["schemas"]["AnnouncementDto"] | null;
         };
         /**
          * SudokuRoundViewDto
@@ -6739,6 +7337,73 @@ export interface operations {
             };
         };
     };
+    follow_request_api_miniapp_tools__server_id__request__request_id__follow_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                server_id: number;
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unfollow_request_api_miniapp_tools_requests__request_id__follow_delete: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_my_requests_api_miniapp_tools_requests_get: {
         parameters: {
             query?: never;
@@ -6756,9 +7421,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["MyRequestsResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6895,6 +7558,407 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SudokuSubmitResponseDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_my_score_records_api_miniapp_score_records_get: {
+        parameters: {
+            query?: {
+                before_id?: number | null;
+            };
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScoreRecordsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_user_score_records_api_miniapp_admin_user__target_user_id__score_records_get: {
+        parameters: {
+            query?: {
+                before_id?: number | null;
+            };
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                target_user_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScoreRecordsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_my_issues_api_miniapp_issues_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaIssueDto"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_issue_api_miniapp_issues_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MediaIssueCreateDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_issues_for_admin_api_miniapp_admin_issues_get: {
+        parameters: {
+            query?: {
+                is_open?: boolean;
+            };
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminMediaIssueDto"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    handle_issue_api_miniapp_admin_issues__issue_id__post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                issue_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MediaIssueHandleDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_service_status_api_miniapp_service_status_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceStatusDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    publish_announcement_api_miniapp_admin_announcement_put: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnnouncementPublishDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    end_announcement_api_miniapp_admin_announcement_delete: {
+        parameters: {
+            query?: {
+                notify_group?: boolean;
+            };
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_devices_api_miniapp_accounts__server_id__devices_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                server_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaDeviceDto"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sign_out_device_api_miniapp_accounts__server_id__devices__session_id__delete: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                server_id: number;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_overview_api_miniapp_admin_overview_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OverviewDto"];
                 };
             };
             /** @description Validation Error */

@@ -36,6 +36,7 @@ from models.orm import (
     MEDIA_SERVER_TYPES,
     MediaUser,
     RegistrationMode,
+    ScoreReason,
     ServerInstance,
 )
 from repositories.code_repo import CodeRepository
@@ -367,10 +368,12 @@ class CommunityRewardService:
         *,
         label: str = "积分奖励",
     ) -> GrantedReward | None:
-        """为目标 Telegram 用户直接增加社区积分（仅在全局积分启用且分值 > 0 时生效）。"""
+        """为小游戏获奖者增加社区积分（仅在全局积分启用且分值 > 0 时生效）。"""
         if amount <= 0 or not await self.config_repo.is_points_enabled():
             return None
-        await self.telegram_repo.update_score(user_id, int(amount))
+        await self.telegram_repo.update_score(
+            user_id, int(amount), reason=ScoreReason.GAME, detail=label
+        )
         return GrantedReward(
             granted=True,
             category=LuckyRewardCategory.POINTS,

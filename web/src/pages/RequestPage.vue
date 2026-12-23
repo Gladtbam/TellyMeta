@@ -65,7 +65,15 @@ const STATUS = {
   existing: { label: '已入库', tone: 'ok' },
   processing: { label: '已提交', tone: 'info' },
 } as const
-const statusOf = (item: MediaItem) => STATUS[item.status as keyof typeof STATUS]
+function statusOf(item: MediaItem) {
+  const { request } = item
+  if (item.status === 'existing' || !request) return STATUS[item.status as keyof typeof STATUS]
+  if (request.is_own) return { label: '我已求片', tone: 'info' } as const
+  if (request.is_following) return { label: '已登记想看', tone: 'info' } as const
+  return { label: `${request.wanted_count} 人想看`, tone: 'neutral' } as const
+}
+/** 别人已求且尚未入库，可以登记想看。 */
+const canFollow = (item: MediaItem) => Boolean(item.request && !item.request.is_own && item.status !== 'existing')
 
 const brokenPosters = ref(new Set<string>())
 const posterOf = (item: MediaItem) =>
@@ -91,6 +99,23 @@ const submit = () =>
     detailOpen.value = false
     void me.load()
     showResult(result.message, '求片已提交')
+  })
+
+const toggleFollow = () =>
+  run('follow', async () => {
+    const request = selected.value?.request
+    if (!request) return
+    const result = request.is_following
+      ? await call('delete', '/api/miniapp/tools/requests/{request_id}/follow', {
+          path: { request_id: request.id },
+        })
+      : await call('post', '/api/miniapp/tools/{server_id}/request/{request_id}/follow', {
+          path: { ...path, request_id: request.id },
+        })
+    request.is_following = !request.is_following
+    request.wanted_count += request.is_following ? 1 : -1
+    detailOpen.value = false
+    showResult(result.message, '已更新')
   })
 </script>
 
@@ -174,10 +199,24 @@ const submit = () =>
           <StatusBadge v-if="statusOf(selected)" :tone="statusOf(selected).tone">
             {{ statusOf(selected).label }}
           </StatusBadge>
+          <p v-if="canFollow(selected)" class="detail__meta">
+            {{ selected.request?.is_approved ? '已批准，正在等待入库。' : '已有人求片，正在等待审核。' }}登记想看不消耗积分，入库后会通知您。
+          </p>
           <p>{{ selected.overview || '暂无简介' }}</p>
         </div>
       </div>
-      <template v-if="selected?.status === 'new'" #footer>
+      <template v-if="selected && canFollow(selected)" #footer>
+        <button
+          type="button"
+          class="button"
+          :class="{ 'button--plain': selected.request?.is_following }"
+          :disabled="busy !== null"
+          @click="toggleFollow"
+        >
+          {{ selected.request?.is_following ? '取消登记' : '我也想看' }}
+        </button>
+      </template>
+      <template v-else-if="selected?.status === 'new' && !selected.request" #footer>
         <button type="button" class="button" :disabled="busy !== null" @click="submit">
           {{ busy ? '正在提交…' : cost > 0 ? `提交求片（预留 ${cost} 积分）` : '提交求片' }}
         </button>

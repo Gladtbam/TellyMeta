@@ -35,6 +35,8 @@ class RequestSubmitPayload:
     overview: str | None = None
     request_id: int | None = None
     reserved_cost: int = 0
+    # 申请人与跟随者的总人数
+    wanted_count: int = 1
     image: Any = None
     poster_url: str | None = None
     buttons: list[Any] | None = None
@@ -90,6 +92,23 @@ class RequestCompletedPayload:
     item_type: str | None = None
     reserved_cost: int = 0
     request_id: int | None = None
+    # 收件人是点了“我也想看”的成员，而不是申请人
+    is_follower: bool = False
+    economy: EffectiveEconomyContext = field(default_factory=EffectiveEconomyContext)
+    action_url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RequestFollowClosedPayload:
+    """跟随的求片未能入库通知载荷（REQUEST_FOLLOW_CLOSED）。"""
+
+    event: ClassVar[NotificationEvent] = NotificationEvent.REQUEST_FOLLOW_CLOSED
+
+    server_name: str
+    media_title: str
+    library_name: str | None = None
+    media_year: int | str | None = None
+    reason: str = ""
     economy: EffectiveEconomyContext = field(default_factory=EffectiveEconomyContext)
     action_url: str | None = None
 
@@ -338,6 +357,11 @@ def _render_request_submit(payload: RequestSubmitPayload) -> RenderedNotificatio
         else ""
     )
     id_line = _format_media_id_line(payload.media_type, payload.media_id)
+    wanted_line = (
+        TelegramMessage.render_html(t"🙋 <b>想看</b>: <b>{payload.wanted_count}</b> 人")
+        if payload.wanted_count > 1
+        else ""
+    )
     cost_line = _format_request_cost_line(
         "预留",
         payload.reserved_cost,
@@ -361,6 +385,7 @@ def _render_request_submit(payload: RequestSubmitPayload) -> RenderedNotificatio
         🎬 <b>收到新的求片请求</b>
 
         👤 <b>申请人</b>: <a href="tg://user?id={payload.user_id}">{payload.user_name}</a>
+        {wanted_line:raw}
         🎬 <b>标题</b>: <b>{payload.media_title}</b>{year_part}
         🖥️ <b>服务器</b>: <code>{payload.server_name}</code>
         {library_line:raw}
@@ -493,8 +518,8 @@ def _render_request_completed(payload: RequestCompletedPayload) -> RenderedNotif
     return _render_request_dm_card(
         NotificationEvent.REQUEST_COMPLETED,
         emoji="🎉",
-        header="求片影片已入库",
-        summary_title="求片已入库",
+        header="想看的影片已入库" if payload.is_follower else "求片影片已入库",
+        summary_title="想看的影片已入库" if payload.is_follower else "求片已入库",
         media_title=payload.media_title,
         media_year=payload.media_year,
         server_name=payload.server_name,
@@ -504,8 +529,33 @@ def _render_request_completed(payload: RequestCompletedPayload) -> RenderedNotif
         cost_label="已结算",
         reserved_cost=payload.reserved_cost,
         economy=payload.economy,
-        footer="所求影片已在目标媒体服务器就绪，祝您观影愉快！",
+        footer=(
+            "您标记想看的影片已可播放，祝您观影愉快！"
+            if payload.is_follower
+            else "所求影片已在目标媒体服务器就绪，祝您观影愉快！"
+        ),
         request_id=payload.request_id,
+        action_url=payload.action_url,
+    )
+
+
+def _render_request_follow_closed(
+    payload: RequestFollowClosedPayload,
+) -> RenderedNotification:
+    """渲染 REQUEST_FOLLOW_CLOSED 跟随的求片未能入库通知。"""
+    return _render_request_dm_card(
+        NotificationEvent.REQUEST_FOLLOW_CLOSED,
+        emoji="🙋",
+        header="想看的影片暂不会入库",
+        summary_title="想看的影片暂不会入库",
+        media_title=payload.media_title,
+        media_year=payload.media_year,
+        server_name=payload.server_name,
+        library_name=payload.library_name,
+        detail_label="原因",
+        detail_text=payload.reason,
+        economy=payload.economy,
+        footer="如仍想看，可以在小程序中自己提交求片。",
         action_url=payload.action_url,
     )
 

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio.session import AsyncSession
 from telethon import errors
 
 from core.telegram_message import TelegramMessage
+from models.orm import ScoreReason
 from repositories.config_repo import ConfigRepository
 from repositories.telegram_repo import TelegramRepository
 from services.notification_renderer import (
@@ -83,7 +84,9 @@ class ScoreService:
                 ConfigRepository.KEY_ENABLE_POINTS_SPAM
             )
             if spam_penalty_enabled:
-                updated_user = await self.telegram_repo.update_warn_and_score(user_id)
+                updated_user = await self.telegram_repo.update_warn_and_score(
+                    user_id, detail="刷屏"
+                )
             else:
                 updated_user = await self.telegram_repo.update_warn_only(user_id)
             if updated_user:
@@ -140,7 +143,9 @@ class ScoreService:
             score_deltas = self._calculate_distribution(counts)
             if not score_deltas:
                 return None
-            await self.telegram_repo.batch_update_scores(score_deltas)
+            await self.telegram_repo.batch_update_scores(
+                score_deltas, reason=ScoreReason.CHAT
+            )
         except BaseException:
             for user_id, count in counts.items():
                 self.state.message_counts[user_id] = (

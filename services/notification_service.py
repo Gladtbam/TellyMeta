@@ -842,11 +842,15 @@ class NotificationService:
         return bool(targets)
 
     async def edit_messages(
-        self, messages: Iterable[tuple[int, int]], new_content: str
+        self,
+        messages: Iterable[tuple[int, int]],
+        new_content: str,
+        *,
+        buttons: list[Any] | None = None,
     ) -> None:
-        """将已发出的 ``(会话 ID, 消息 ID)`` 全部更新为指定 HTML 并移除按钮。
+        """将已发出的 ``(会话 ID, 消息 ID)`` 全部更新为指定 HTML。
 
-        单条失败只记录日志，不影响其余消息与调用方事务。
+        未传入 ``buttons`` 时移除原有按钮。单条失败只记录日志，不影响其余消息与调用方事务。
         """
         client = self.runtime.get_telethon_client()
         if client is None:
@@ -858,7 +862,8 @@ class NotificationService:
                     chat_id,
                     message_id,
                     new_content,
-                    clear_buttons=True,
+                    buttons=buttons,
+                    clear_buttons=buttons is None,
                     parse_mode="html",
                 )
             except MessageNotModifiedError:

@@ -27,6 +27,7 @@ class JellyfinClient(
     _item_page_model = BaseItemDtoQueryResult
     _sessions_adapter = TypeAdapter(list[SessionInfoDto])
     _page_params = ("recursive", "startIndex", "limit")
+    _device_id_param = "id"
 
     @override
     async def _apply_auth(self):

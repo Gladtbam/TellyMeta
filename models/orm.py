@@ -35,6 +35,22 @@ class ServerType(StrEnum):
 MEDIA_SERVER_TYPES: frozenset[str] = frozenset({ServerType.EMBY, ServerType.JELLYFIN})
 
 
+class ScoreReason(StrEnum):
+    """积分变动原因；退回的积分沿用扣除时的原因，变动量为正"""
+
+    CHECKIN = "checkin"
+    LUCKY_CHECKIN = "lucky_checkin"
+    CHAT = "chat"
+    GAME = "game"
+    ADMIN = "admin"
+    WARNING = "warning"
+    REGISTER = "register"
+    RENEW = "renew"
+    GENERATE_CODE = "generate_code"
+    TRAFFIC_PACK = "traffic_pack"
+    REQUEST = "request"
+
+
 class RegistrationMode(StrEnum):
     """注册模式枚举"""
 
@@ -458,6 +474,9 @@ class MediaRequest(Base):
     media_type: Mapped[str] = mapped_column(String(16), nullable=False)
     media_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     title: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    # 审核卡片上的年份与简介，供人数变化时重新渲染卡片；升级前的记录为空
+    media_year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    overview: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 提交时锁定的预留积分，后续动态改价不追补或改扣
     reserved_cost: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # 请求状态：pending / approved / rejected / canceled / expired / failed
@@ -496,6 +515,82 @@ class MediaRequest(Base):
             postgresql_where=text("status = 'pending'"),
         ),
     )
+
+
+class MediaRequestFollower(Base):
+    """跟随他人求片的成员：入库或关闭时一并通知，不预留积分"""
+
+    __tablename__ = "media_request_followers"
+
+    request_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("media_requests.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("telegram_users.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utc_now, nullable=False
+    )
+
+
+class ScoreRecord(Base):
+    """积分明细，与余额变动在同一事务内写入"""
+
+    __tablename__ = "score_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("telegram_users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    delta: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 变动后的余额
+    balance: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    detail: Mapped[str] = mapped_column(String(256), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utc_now, nullable=False, index=True
+    )
+
+    __table_args__ = (Index("ix_score_records_user_id_id", "user_id", "id"),)
+
+
+class MediaIssue(Base):
+    """成员提交的片源报错"""
+
+    __tablename__ = "media_issues"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("telegram_users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    server_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("server_instances.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    detail: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    # 处理状态：open / resolved / declined
+    status: Mapped[str] = mapped_column(
+        String(16), default="open", nullable=False, index=True
+    )
+    reply: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    handler_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # 全部管理员卡片的 [会话 ID, 消息 ID] JSON 列表
+    cards_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utc_now, nullable=False
+    )
+    handled_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
 
 class MediaWatchDaily(Base):

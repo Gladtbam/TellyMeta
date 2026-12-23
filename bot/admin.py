@@ -369,7 +369,7 @@ async def ban_handler(
         return
 
 
-_BIND_GLOBAL_CATEGORIES = "account_lifecycle|ops_alert|community_score|community_watch_time|community_verification|community_leave_audit"
+_BIND_GLOBAL_CATEGORIES = "account_lifecycle|ops_alert|media_issue|community_announcement|community_score|community_watch_time|community_verification|community_leave_audit"
 
 
 @TelethonClientWarper.handler(
@@ -390,7 +390,7 @@ async def bind_handler(
 
     支持格式：
     - ``/bind <server_id> <notify|request|ops|lifecycle>``：写入单服通知路由（``notify``/``request`` 同步更新遗留话题字段）
-    - ``/bind global <account_lifecycle|ops_alert|community_score|community_watch_time|community_verification|community_leave_audit>``：
+    - ``/bind global <account_lifecycle|ops_alert|media_issue|community_announcement|community_score|community_watch_time|community_verification|community_leave_audit>``：
       写入全局话题路由并保留既有高危抄送与可选事件开关
     """
     match = getattr(event, "pattern_match", None)

@@ -129,6 +129,8 @@ class ConfigRepository:
     KEY_DB_BACKUP_RETENTION_DAYS = "ops:db_backup_retention_days"
 
     # 榜单配置键
+    # 当前公告（JSON），空字符串表示没有公告
+    KEY_ANNOUNCEMENT = "community:announcement"
     KEY_ENABLE_LEADERBOARDS = "leaderboard:enable"
     KEY_ENABLE_WATCH_TIME_LEADERBOARD = "leaderboard:enable_watch_time"
     KEY_SCHEDULE_WATCH_TIME_LEADERBOARD_WEEKDAY = (

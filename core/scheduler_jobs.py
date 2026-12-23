@@ -17,6 +17,7 @@ from core.telegram_manager import TelethonClientWarper
 from core.time_utils import ensure_utc, to_utc, utc_now
 from repositories.config_repo import ConfigRepository
 from repositories.media_repo import MediaRepository
+from repositories.score_repo import ScoreRepository
 from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
 from services.notification_renderer import (
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
 
 settings = get_settings()
 
+SCORE_RECORD_RETENTION = timedelta(days=365)
 PRE_EXPIRY_WINDOW = timedelta(hours=24)
 GRACE_DELETE_REMINDER_WINDOW = timedelta(hours=24)
 TRAFFIC_RESET_JOB_PREFIX = "traffic_reset_"
@@ -1100,6 +1102,19 @@ async def cleanup_notification_records() -> None:
             await session.rollback()
         finally:
             await session.close()
+
+
+@scheduled_job(
+    "cron", hour=3, minute=45, id="cleanup_score_records", replace_existing=True
+)
+async def cleanup_score_records() -> None:
+    """每日清理超过一年的积分明细。"""
+    async with async_session() as session:
+        deleted = await ScoreRepository(session).delete_before(
+            utc_now() - SCORE_RECORD_RETENTION
+        )
+    if deleted:
+        logger.info("已清理超过一年的积分明细 {} 条", deleted)
 
 
 @scheduled_job("cron", hour=4, minute=0, id="auto_backup_db", replace_existing=True)

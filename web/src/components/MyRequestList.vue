@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { call } from '@/api/client'
-import type { MediaRequest } from '@/api/types'
+import type { MyRequest } from '@/api/types'
 import type { Tone } from '@/lib/account'
 import { useAction } from '@/lib/action'
 import { confirmDialog, showResult } from '@/lib/feedback'
@@ -20,14 +20,27 @@ const STATUS: Record<string, { label: string; tone: Tone }> = {
   failed: { label: '添加失败', tone: 'danger' },
 }
 
-const { data, error, loading, load } = createResource(async () => {
-  const result = (await call('get', '/api/miniapp/tools/requests')) as unknown as { items: MediaRequest[] }
-  return result.items
-})
+const ARRIVED: { label: string; tone: Tone } = { label: '已入库', tone: 'ok' }
+const statusOf = (item: MyRequest) =>
+  item.completed_at ? ARRIVED : (STATUS[item.status] ?? { label: item.status, tone: 'neutral' as const })
+const canUnfollow = (item: MyRequest) =>
+  item.is_follower && !item.completed_at && ['pending', 'processing', 'approved'].includes(item.status)
+
+const { data, error, loading, load } = createResource(
+  async () => (await call('get', '/api/miniapp/tools/requests')).items,
+)
 void load()
 
 const { busy, run } = useAction()
-const cancel = (item: MediaRequest) =>
+const unfollow = (item: MyRequest) =>
+  run(String(item.id), async () => {
+    const result = await call('delete', '/api/miniapp/tools/requests/{request_id}/follow', {
+      path: { request_id: item.id },
+    })
+    void load()
+    showResult(result.message, '已取消登记')
+  })
+const cancel = (item: MyRequest) =>
   run(String(item.id), async () => {
     const confirmed = await confirmDialog({
       title: '撤销求片申请？',
@@ -50,17 +63,27 @@ const cancel = (item: MediaRequest) =>
     <article v-for="item in data" :key="item.id" class="request">
       <header class="request__head">
         <h3 class="request__title">{{ item.title || `${item.media_type.toUpperCase()}:${item.media_id}` }}</h3>
-        <StatusBadge :tone="STATUS[item.status]?.tone ?? 'neutral'">
-          {{ STATUS[item.status]?.label ?? item.status }}
-        </StatusBadge>
+        <StatusBadge :tone="statusOf(item).tone">{{ statusOf(item).label }}</StatusBadge>
       </header>
       <p class="request__meta">
         #{{ item.id }} · {{ item.library_name }} · {{ formatDateTime(item.created_at) }}
       </p>
+      <p v-if="item.is_follower || item.wanted_count > 1" class="request__meta">
+        {{ item.is_follower ? '我也想看 · ' : '' }}共 {{ item.wanted_count }} 人想看
+      </p>
       <p v-if="!item.is_free && item.cost_label" class="request__meta">{{ item.cost_label }}</p>
       <p v-if="item.fail_reason" class="request__reason">{{ item.fail_reason }}</p>
       <button
-        v-if="item.status === 'pending'"
+        v-if="canUnfollow(item)"
+        type="button"
+        class="text-button request__cancel"
+        :disabled="busy !== null"
+        @click="unfollow(item)"
+      >
+        取消登记
+      </button>
+      <button
+        v-else-if="item.status === 'pending' && !item.is_follower"
         type="button"
         class="text-button request__cancel"
         :disabled="busy !== null"

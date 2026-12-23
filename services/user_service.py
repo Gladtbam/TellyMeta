@@ -48,6 +48,7 @@ from models.nginx import format_traffic_bytes
 from models.orm import (
     MEDIA_SERVER_TYPES,
     RegistrationMode,
+    ScoreReason,
     ServerInstance,
     TelegramUser,
 )
@@ -199,7 +200,9 @@ class UserService:
             base_score = randint(checkin_min, checkin_max)
             final_score = base_score + bonus
 
-            await self.telegram_repo.update_score(user_id, final_score)
+            await self.telegram_repo.update_score(
+                user_id, final_score, reason=ScoreReason.CHECKIN
+            )
             msg = TelegramMessage.render_markdown(
                 t"✅ 签到成功！[{username}](tg://user?id={user_id})获得了 **{final_score}** 积分。"
             )
@@ -262,7 +265,9 @@ class UserService:
             is_consecutive=ctx.is_consecutive,
             randint_fn=randint,
         )
-        await self.telegram_repo.update_score(ctx.user_id, breakdown.total)
+        await self.telegram_repo.update_score(
+            ctx.user_id, breakdown.total, reason=ScoreReason.LUCKY_CHECKIN
+        )
         header_map = {
             LuckyRewardKind.POINTS_DOUBLE: "🎉 **幸运签到·积分翻倍！**",
             LuckyRewardKind.POINTS_TRIPLE: "🔥 **幸运签到·三倍暴击！**",
@@ -1048,7 +1053,7 @@ class UserService:
         )
         if warn_penalty_enabled:
             user = await self.telegram_repo.update_warn_and_score(
-                target_user_id, increment=increment
+                target_user_id, increment=increment, detail=reason
             )
         else:
             user = await self.telegram_repo.update_warn_only(
@@ -1093,7 +1098,12 @@ class UserService:
         """
         if not await self.config_repo.is_points_enabled():
             return Result(False, "全局积分总开关已关闭，无法修改积分。")
-        user = await self.telegram_repo.update_score(target_user_id, score_change)
+        user = await self.telegram_repo.update_score(
+            target_user_id,
+            score_change,
+            reason=ScoreReason.ADMIN,
+            detail=reason.strip() or operator_name.strip(),
+        )
 
         from services.notification_renderer import (
             AdminUserActionPayload,

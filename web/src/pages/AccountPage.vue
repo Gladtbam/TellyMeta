@@ -4,6 +4,8 @@ import {
   EyeOff,
   Film,
   KeyRound,
+  MessageSquareWarning,
+  MonitorSmartphone,
   Package,
   ShieldAlert,
   Subtitles,
@@ -328,10 +330,7 @@ const removeAccount = () =>
         </AppCell>
       </AppSection>
 
-      <AppSection
-        v-if="account.request_open || account.allow_subtitle_upload || account.can_generate_code"
-        title="服务"
-      >
+      <AppSection title="服务">
         <AppCell v-if="account.request_open" :to="`/request/${serverId}`" :icon="Film" title="求片">
           <template #value>
             <PriceTag
@@ -352,6 +351,11 @@ const removeAccount = () =>
           @click="uploadSubtitle"
         />
         <AppCell
+          :to="{ path: '/issues', query: { server: serverId } }"
+          :icon="MessageSquareWarning"
+          title="报告片源问题"
+        />
+        <AppCell
           v-if="account.can_generate_code"
           action
           :icon="Ticket"
@@ -370,6 +374,7 @@ const removeAccount = () =>
       </AppSection>
 
       <AppSection title="账号管理">
+        <AppCell :to="`/account/${serverId}/devices`" :icon="MonitorSmartphone" title="登录设备" />
         <AppCell action :icon="KeyRound" title="重置密码" :busy="busy === 'password'" @click="resetPassword" />
         <AppCell
           v-if="!account.is_admin_bound"

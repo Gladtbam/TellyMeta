@@ -43,6 +43,7 @@ const severityOf = (item: InboxItem) =>
 function linkOf(item: InboxItem): { to: string; label: string } | null {
   const url = item.action_url?.trim() ?? ''
   if (url.includes('tab=requests')) return { to: '/requests', label: '查看求片' }
+  if (url.includes('tab=issues')) return { to: '/issues', label: '查看报错' }
   if (item.server_id && findAccount(item.server_id)) {
     return { to: `/account/${item.server_id}`, label: '查看账号' }
   }

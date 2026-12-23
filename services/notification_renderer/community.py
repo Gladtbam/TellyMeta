@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from typing import Any, ClassVar, Literal
 
 from core.telegram_message import TelegramMessage
+from core.time_utils import to_local
 from models.events import NotificationEvent
 from services.notification_renderer.base import (
     EffectiveEconomyContext,
@@ -62,6 +63,18 @@ class WatchTimeLeaderboardPayload:
     entries: Sequence[WatchTimeLeaderboardEntry]
     participant_count: int
     buttons: list[Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ServiceAnnouncementPayload:
+    """维护公告载荷（SERVICE_ANNOUNCEMENT）。"""
+
+    event: ClassVar[NotificationEvent] = NotificationEvent.SERVICE_ANNOUNCEMENT
+
+    text: str
+    ends_at: datetime | None = None
+    # 公告已结束，``text`` 为原公告内容
+    is_finished: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +204,30 @@ def _render_watch_time_leaderboard(
         title=f"一周观看时长榜（{period}）",
         telegram_html=html_text,
         buttons=payload.buttons,
+    )
+
+
+def _render_service_announcement(
+    payload: ServiceAnnouncementPayload,
+) -> RenderedNotification:
+    """渲染 SERVICE_ANNOUNCEMENT 维护公告。"""
+    header = "✅ <b>维护已结束</b>" if payload.is_finished else "📢 <b>公告</b>"
+    ends_line = (
+        TelegramMessage.render_html(
+            t"预计结束: <code>{to_local(payload.ends_at):%m-%d %H:%M}</code>"
+        )
+        if payload.ends_at is not None and not payload.is_finished
+        else ""
+    )
+    body = (
+        TelegramMessage.render_html(t"<blockquote>{payload.text}</blockquote>")
+        if payload.is_finished
+        else TelegramMessage.render_html(t"{payload.text}")
+    )
+    return _make_rendered(
+        NotificationEvent.SERVICE_ANNOUNCEMENT,
+        title="维护已结束" if payload.is_finished else "公告",
+        telegram_html="\n\n".join(part for part in (header, body, ends_line) if part),
     )
 
 

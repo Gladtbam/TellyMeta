@@ -14,7 +14,7 @@ from core.scheduler_jobs import (
 )
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local
-from models.orm import MediaUser, ServerInstance
+from models.orm import MediaUser, ScoreReason, ServerInstance
 from models.protocols import User
 from repositories.config_repo import ConfigRepository
 from services.accounts.base import ADMIN_BOUND_REJECTION, PendingNotification
@@ -578,6 +578,7 @@ class AccountRenewal(AccountTraffic):
         """
         user_id, server_id = media_user.id, media_user.server_id
         expiry_months = self._get_server_expiry_months(server)
+        server_name = server.name
         server_enabled = bool(server.is_enabled)
         was_suspended_only = (
             bool(media_user.is_traffic_suspended) and not media_user.is_banned
@@ -597,7 +598,7 @@ class AccountRenewal(AccountTraffic):
         already_restored = was_suspended_only and not media_user.is_traffic_suspended
 
         if cost > 0 and not await self.telegram_repo.deduct_score_if_sufficient(
-            user_id, cost
+            user_id, cost, reason=ScoreReason.RENEW, detail=server_name
         ):
             return RenewalFailure.INSUFFICIENT_SCORE
 
@@ -624,11 +625,15 @@ class AccountRenewal(AccountTraffic):
         except Exception:
             await self.media_repo.session.rollback()
             if cost > 0:
-                await self.telegram_repo.update_score(user_id, cost)
+                await self.telegram_repo.update_score(
+                    user_id, cost, reason=ScoreReason.RENEW, detail=server_name
+                )
             raise
         if failure is not None:
             if cost > 0:
-                await self.telegram_repo.update_score(user_id, cost)
+                await self.telegram_repo.update_score(
+                    user_id, cost, reason=ScoreReason.RENEW, detail=server_name
+                )
             return failure
 
         scheduler = self._get_scheduler()

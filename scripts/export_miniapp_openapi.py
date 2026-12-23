@@ -9,6 +9,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from routes.member_services_api import router as member_services_router
 from routes.miniapp_api import router as miniapp_router
 from routes.settings_api import router as settings_router
 
@@ -18,6 +19,7 @@ def main() -> None:
     app = FastAPI(title="TellyMeta Mini App")
     app.include_router(settings_router)
     app.include_router(miniapp_router)
+    app.include_router(member_services_router)
     Path(sys.argv[1]).write_text(
         json.dumps(app.openapi(), ensure_ascii=False, indent=2), encoding="utf-8"
     )

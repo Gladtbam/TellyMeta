@@ -2,7 +2,7 @@ from typing import override
 
 import httpx2
 from loguru import logger
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 
 from clients.base_client import list_parser
 from clients.media_server_client import MediaServerClient, generate_password
@@ -18,6 +18,13 @@ from models.emby import (
     UserPolicy,
     VirtualFolderInfo,
 )
+from services.media_service import MediaDevice
+
+
+class _DevicePage(BaseModel):
+    """``/Devices`` 响应"""
+
+    Items: list[DeviceInfo] = []
 
 
 class EmbyClient(
@@ -31,6 +38,7 @@ class EmbyClient(
     _item_page_model = QueryResultBaseItemDto
     _sessions_adapter = TypeAdapter(list[SessionInfo])
     _page_params = ("Recursive", "StartIndex", "Limit")
+    _device_id_param = "Id"
 
     @override
     async def _apply_auth(self):
@@ -158,6 +166,19 @@ class EmbyClient(
             url,
             parser=list_parser(MediaFolder),
         )
+
+    @override
+    async def _find_device_key(self, device: MediaDevice) -> str | None:
+        """Emby 移除设备时使用服务器分配的标识，需要从设备列表中查出。"""
+        page = await self.get("/Devices", response_model=_DevicePage)
+        for item in page.Items if page else []:
+            if (
+                item.InternalId == device.internal_device_id
+                if device.internal_device_id is not None and item.InternalId is not None
+                else item.ReportedDeviceId == device.device_id
+            ):
+                return item.Id
+        return None
 
     @override
     async def get_user_id_by_device_id(self, device_id: str) -> DeviceInfo | None:
