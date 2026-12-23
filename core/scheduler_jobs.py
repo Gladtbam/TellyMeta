@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -9,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.triggers.date import DateTrigger
 from loguru import logger
+from telethon.errors import FloodWaitError, RPCError
 
 from core.config import get_settings
 from core.database import async_session, backup_database
@@ -64,16 +64,12 @@ def schedule_points_discount_start_job(
     run_date: datetime,
 ) -> None:
     """调度积分限时折扣到点自动生效并同步主群置顶公告的单次任务。"""
-    if scheduler is None:
-        return
-    _ = DateTrigger
-    scheduler.add_job(
+    _add_or_replace_date_job(
+        scheduler,
         run_points_discount_start,
-        "date",
-        run_date=to_utc(run_date),
-        id=POINTS_DISCOUNT_START_JOB_ID,
-        replace_existing=True,
-        misfire_grace_time=None,
+        run_date=run_date,
+        args=[],
+        job_id=POINTS_DISCOUNT_START_JOB_ID,
     )
 
 
@@ -83,16 +79,12 @@ def schedule_points_discount_end_job(
     run_date: datetime,
 ) -> None:
     """调度积分限时折扣到期自动关闭并取消主群置顶公告的单次任务。"""
-    if scheduler is None:
-        return
-    _ = DateTrigger
-    scheduler.add_job(
+    _add_or_replace_date_job(
+        scheduler,
         run_points_discount_end,
-        "date",
-        run_date=to_utc(run_date),
-        id=POINTS_DISCOUNT_END_JOB_ID,
-        replace_existing=True,
-        misfire_grace_time=None,
+        run_date=run_date,
+        args=[],
+        job_id=POINTS_DISCOUNT_END_JOB_ID,
     )
 
 
@@ -122,17 +114,12 @@ def schedule_registration_close_job(
         server_id: 目标媒体服务器 ID。
         run_date: 截止时间（将统一规范为 UTC）。
     """
-    if scheduler is None:
-        return
-    _ = DateTrigger
-    scheduler.add_job(
+    _add_or_replace_date_job(
+        scheduler,
         run_registration_close,
-        "date",
-        run_date=to_utc(run_date),
+        run_date=run_date,
         args=[int(server_id)],
-        id=registration_close_job_id(server_id),
-        replace_existing=True,
-        misfire_grace_time=None,
+        job_id=registration_close_job_id(server_id),
     )
 
 
@@ -192,12 +179,15 @@ def parse_lifecycle_job_account(job_id: str) -> tuple[int, int] | None:
 def _remove_job_if_exists(
     scheduler: AsyncIOScheduler | Any | None, job_id: str
 ) -> None:
-    """安全移除调度器中的指定任务，任务不存在时静默忽略。"""
+    """安全移除调度器中的指定任务；任务不存在时忽略，JobStore 异常仅记录日志。"""
     if scheduler is None:
         return
-    with contextlib.suppress(JobLookupError, Exception):
-        if scheduler.get_job(job_id) is not None:
-            scheduler.remove_job(job_id)
+    try:
+        scheduler.remove_job(job_id)
+    except JobLookupError:
+        pass
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.warning("移除定时任务 {} 失败: {}", job_id, exc)
 
 
 def clear_traffic_unsuspend_job(
@@ -217,14 +207,11 @@ def schedule_traffic_unsuspend_retry(
     run_date: datetime,
 ) -> None:
     """在指定时间节点调度一次超流停用延迟解封重试任务。"""
-    if scheduler is None:
-        return
     _add_or_replace_date_job(
         scheduler,
         run_account_traffic_unsuspend,
         run_date=run_date,
-        user_id=user_id,
-        server_id=server_id,
+        args=[user_id, server_id],
         job_id=traffic_unsuspend_job_id(user_id, server_id),
     )
 
@@ -276,26 +263,34 @@ def remove_server_lifecycle_jobs(
 
 
 def _add_or_replace_date_job(
-    scheduler: AsyncIOScheduler | Any,
-    func: Callable[[int, int], Any],
+    scheduler: AsyncIOScheduler | Any | None,
+    func: Callable[..., Any],
     *,
     run_date: datetime,
-    user_id: int,
-    server_id: int,
+    args: list[int],
     job_id: str,
 ) -> None:
-    """注册或覆盖持久化单次定时任务，仅传递可序列化顶层函数与纯标量参数。"""
+    """注册或覆盖持久化单次定时任务，仅传递可序列化顶层函数与纯标量参数。
+
+    调用时业务数据均已提交，写入 JobStore 失败只记录日志：抛出会让上层把已生效的注册或续期
+    误判为失败而退款；遗漏的账号任务由每日巡检与启动校准补登。
+    """
+    if scheduler is None:
+        return
     # 确保 DateTrigger 在模块加载阶段常驻 sys.modules，避免测试局部 mock sys.modules 后类对象漂移导致 Pickle 失败
     _ = DateTrigger
-    scheduler.add_job(
-        func,
-        "date",
-        run_date=to_utc(run_date),
-        args=[int(user_id), int(server_id)],
-        id=job_id,
-        replace_existing=True,
-        misfire_grace_time=None,
-    )
+    try:
+        scheduler.add_job(
+            func,
+            "date",
+            run_date=to_utc(run_date),
+            args=args,
+            id=job_id,
+            replace_existing=True,
+            misfire_grace_time=None,
+        )
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.exception("登记定时任务 {} 失败: {}", job_id, exc)
 
 
 def schedule_account_lifecycle_jobs(
@@ -331,8 +326,7 @@ def schedule_account_lifecycle_jobs(
             scheduler,
             run_account_traffic_reset,
             run_date=next_reset_utc,
-            user_id=uid,
-            server_id=sid,
+            args=[uid, sid],
             job_id=traffic_reset_job_id(uid, sid),
         )
 
@@ -345,8 +339,7 @@ def schedule_account_lifecycle_jobs(
                 scheduler,
                 run_account_grace_delete,
                 run_date=delete_utc,
-                user_id=uid,
-                server_id=sid,
+                args=[uid, sid],
                 job_id=grace_delete_job_id(uid, sid),
             )
             reminder_at = delete_utc - GRACE_DELETE_REMINDER_WINDOW
@@ -358,8 +351,7 @@ def schedule_account_lifecycle_jobs(
                     scheduler,
                     run_account_grace_delete_reminder,
                     run_date=reminder_at,
-                    user_id=uid,
-                    server_id=sid,
+                    args=[uid, sid],
                     job_id=reminder_id,
                 )
             elif reminder_sent or delete_utc <= current_now:
@@ -375,8 +367,7 @@ def schedule_account_lifecycle_jobs(
         scheduler,
         run_account_expiry_ban,
         run_date=expires_utc,
-        user_id=uid,
-        server_id=sid,
+        args=[uid, sid],
         job_id=expiry_ban_job_id(uid, sid),
     )
 
@@ -387,8 +378,7 @@ def schedule_account_lifecycle_jobs(
             scheduler,
             run_account_pre_expiry_check,
             run_date=pre_expiry_at,
-            user_id=uid,
-            server_id=sid,
+            args=[uid, sid],
             job_id=pre_id,
         )
     elif expires_utc <= current_now:
@@ -438,8 +428,7 @@ def _schedule_transient_retry(
         scheduler,
         func,
         run_date=utc_now() + timedelta(minutes=delay_minutes),
-        user_id=user_id,
-        server_id=server_id,
+        args=[user_id, server_id],
         job_id=job_id,
     )
 
@@ -996,18 +985,24 @@ async def cleanup_inactive_users() -> None:
 
             users = await telegram_repo.get_all_users()
             logger.info("开始检查非群组成员清理任务，当前总用户数: {}", len(users))
+            # 循环内的删号可能回滚会话并使 ORM 对象过期，提前取出标量
+            member_ids = [int(user.id) for user in users if not user.is_admin]
 
             checked_count = 0
             cleaned_users: list[str] = []
             failed_users: list[str] = []
 
-            for user in users:
-                if user.is_admin:
-                    continue
+            for uid in member_ids:
                 checked_count += 1
-                uid = int(user.id)
-
-                participant = await client.get_participant(uid)
+                try:
+                    participant = await client.get_participant(uid)
+                except FloodWaitError:
+                    raise
+                except (RPCError, ValueError) as exc:
+                    # 单个无法解析的用户不应中断整批巡检
+                    logger.warning("无法核验用户 {} 的群成员身份，已跳过: {}", uid, exc)
+                    failed_users.append(f"{uid}: 无法核验成员身份")
+                    continue
                 if not participant:
                     logger.info("用户 {} 不在群组中，开始清理...", uid)
                     result = await user_service.delete_account(uid, "both")

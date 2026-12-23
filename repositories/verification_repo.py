@@ -29,10 +29,15 @@ class VerificationRepository:
         """获取待验证用户记录"""
         return await self.session.get(PendingVerification, user_id)
 
-    async def delete(self, user_id: int) -> None:
-        stmt = delete(PendingVerification).where(PendingVerification.id == user_id)
-        await self.session.execute(stmt)
+    async def delete(self, user_id: int) -> bool:
+        """删除待验证记录，返回本次调用是否确实删除了记录。"""
+        deleted = await self.session.scalar(
+            delete(PendingVerification)
+            .where(PendingVerification.id == user_id)
+            .returning(PendingVerification.id)
+        )
         await self.session.commit()
+        return deleted is not None
 
     async def update_answer(self, user_id: int, answer: str) -> bool:
         """更新用户的验证码答案"""

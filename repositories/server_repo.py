@@ -2,7 +2,7 @@ import secrets
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import core.database as _db_module
@@ -163,6 +163,35 @@ class ServerRepository:
         await self.session.commit()
         await self.session.refresh(server)
         return server
+
+    async def take_registration_slot(self, server_id: int) -> bool:
+        """原子占用一个限量注册名额，名额不足时返回 ``False``。"""
+        taken = await self.session.scalar(
+            update(ServerInstance)
+            .where(
+                ServerInstance.id == server_id,
+                ServerInstance.registration_count_limit > 0,
+            )
+            .values(
+                registration_count_limit=ServerInstance.registration_count_limit - 1
+            )
+            .returning(ServerInstance.id)
+            .execution_options(synchronize_session="fetch")
+        )
+        await self.session.commit()
+        return taken is not None
+
+    async def return_registration_slot(self, server_id: int) -> None:
+        """归还一个因注册失败而占用的限量名额。"""
+        await self.session.execute(
+            update(ServerInstance)
+            .where(ServerInstance.id == server_id)
+            .values(
+                registration_count_limit=ServerInstance.registration_count_limit + 1
+            )
+            .execution_options(synchronize_session="fetch")
+        )
+        await self.session.commit()
 
     async def toggle_enabled(self, server_id: int) -> ServerInstance | None:
         """切换启用/禁用状态"""

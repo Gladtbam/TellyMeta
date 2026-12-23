@@ -5,7 +5,7 @@ from random import choice, choices, randint
 from typing import Any, Literal
 
 from fastapi import FastAPI
-from httpx2 import HTTPError, HTTPStatusError
+from httpx2 import HTTPError
 from loguru import logger
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,11 +32,18 @@ from core.economy_policy import (
     is_traffic_effective,
     is_watch_time_effective,
 )
+from core.media_utils import get_account_lock
 from core.scheduler_jobs import (
     remove_account_lifecycle_jobs,
 )
 from core.telegram_message import TelegramMessage
-from core.time_utils import format_local, local_today, to_local, utc_now
+from core.time_utils import (
+    format_local,
+    local_day_start_utc,
+    local_today,
+    to_local,
+    utc_now,
+)
 from models.nginx import format_traffic_bytes
 from models.orm import (
     MEDIA_SERVER_TYPES,
@@ -54,6 +61,7 @@ from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
 from services.media_service import (
     MediaService,
+    delete_external_account,
 )
 from services.reward_service import CommunityRewardService, UserRewardEligibility
 from services.watch_time_service import evaluate_watch_time_renewal
@@ -83,7 +91,7 @@ class _LuckyCheckinContext:
     eligibility: UserRewardEligibility
 
     @property
-    def signup_servers(self) -> list[ServerInstance]:
+    def signup_servers(self) -> list[int]:
         """兼容代理：可发放注册码的目标服务器列表。"""
         return self.eligibility.signup_servers
 
@@ -159,10 +167,7 @@ class UserService:
 
         if user.last_checkin:
             if last_date == today:
-                return Result(
-                    success=False,
-                    message=f"[您](tg://user?id={user_id})今天已经签到过了，请明天再来！",
-                )
+                return self._already_checked_in(user_id)
 
             is_consecutive = last_date == (today - timedelta(days=1))
         else:
@@ -180,25 +185,36 @@ class UserService:
             lucky_interval > 0 and consecutive_checkin_count % lucky_interval == 0
         )
 
+        # 先占用当日资格再发奖：发奖含外部调用，若事后才记录签到，连续发送的签到会各得一份奖励
+        if not await self.telegram_repo.claim_checkin(
+            user_id,
+            day_start=local_day_start_utc(),
+            is_consecutive=is_consecutive,
+        ):
+            return self._already_checked_in(user_id)
+
         if not is_lucky:
             checkin_min = int(points_cfg["points_checkin_min"])
             checkin_max = max(checkin_min, int(points_cfg["points_checkin_max"]))
             base_score = randint(checkin_min, checkin_max)
             final_score = base_score + bonus
 
-            update_user = await self.telegram_repo.update_checkin(
-                user_id, final_score, is_consecutive=is_consecutive
+            await self.telegram_repo.update_score(user_id, final_score)
+            msg = TelegramMessage.render_markdown(
+                t"✅ 签到成功！[{username}](tg://user?id={user_id})获得了 **{final_score}** 积分。"
             )
-            if update_user:
-                msg = TelegramMessage.render_markdown(
-                    t"✅ 签到成功！[{username}](tg://user?id={user_id})获得了 **{final_score}** 积分。"
-                )
-                if is_consecutive:
-                    msg += f"\n(基础 {base_score} + 连签 {bonus})"
-                return Result(success=True, message=msg)
-            return Result(success=False, message="签到失败，请稍后再试。")
+            if is_consecutive:
+                msg += f"\n(基础 {base_score} + 连签 {bonus})"
+            return Result(success=True, message=msg)
         return await self._perform_lucky_checkin(
             user, username, is_consecutive, points_cfg=points_cfg
+        )
+
+    @staticmethod
+    def _already_checked_in(user_id: int) -> Result:
+        return Result(
+            success=False,
+            message=f"[您](tg://user?id={user_id})今天已经签到过了，请明天再来！",
         )
 
     async def _collect_lucky_checkin_context(
@@ -246,9 +262,7 @@ class UserService:
             is_consecutive=ctx.is_consecutive,
             randint_fn=randint,
         )
-        await self.telegram_repo.update_checkin(
-            ctx.user_id, breakdown.total, is_consecutive=ctx.is_consecutive
-        )
+        await self.telegram_repo.update_score(ctx.user_id, breakdown.total)
         header_map = {
             LuckyRewardKind.POINTS_DOUBLE: "🎉 **幸运签到·积分翻倍！**",
             LuckyRewardKind.POINTS_TRIPLE: "🔥 **幸运签到·三倍暴击！**",
@@ -288,9 +302,6 @@ class UserService:
         if granted is None or not granted.code_value or granted.code_expires_at is None:
             return None
 
-        await self.telegram_repo.update_checkin(
-            ctx.user_id, 0, is_consecutive=ctx.is_consecutive
-        )
         uid = ctx.user_id
         uname = ctx.username
         server_name = granted.server_name
@@ -324,9 +335,6 @@ class UserService:
         if granted is None or granted.new_expires_at is None:
             return None
 
-        await self.telegram_repo.update_checkin(
-            ctx.user_id, 0, is_consecutive=ctx.is_consecutive
-        )
         uid = ctx.user_id
         uname = ctx.username
         server_name = granted.server_name
@@ -355,9 +363,6 @@ class UserService:
             return None
 
         scheduler = getattr(getattr(self.app, "state", None), "scheduler", None)
-        await self.telegram_repo.update_checkin(
-            ctx.user_id, 0, is_consecutive=ctx.is_consecutive
-        )
         uid = ctx.user_id
         uname = ctx.username
         server_name = granted.server_name
@@ -1154,51 +1159,42 @@ class UserService:
         has_media_failure = False
         try:
             if account_type in ["media", "both"] and user.media_users:
-                for mu in list(user.media_users):
-                    client = self.media_clients.get(mu.server_id)
-                    server_name = f"Server {mu.server_id}"
-
-                    server = await self.server_repo.get_by_id(mu.server_id)
-                    if server:
-                        server_name = server.name
-
+                for uid, sid in [(mu.id, mu.server_id) for mu in user.media_users]:
+                    server = await self.server_repo.get_by_id(sid)
+                    server_name = server.name if server else f"Server {sid}"
+                    client = self.media_clients.get(sid)
                     if not client:
                         has_media_failure = True
                         logs.append(f"{server_name} 实例未连接，保留本地记录以便重试。")
                         continue
 
-                    try:
-                        await client.delete_user(mu.media_id)
-                        logs.append(f"已删除 {server_name} 上的账户。")
-                    except HTTPStatusError as e:
-                        if e.response.status_code == 404:
-                            logs.append(
-                                f"{server_name} 上的账户已不存在，已清理本地记录。"
-                            )
-                        else:
+                    async with get_account_lock(uid, sid):
+                        # 以提交结束读快照：回滚会使外层仍在使用的 ORM 对象过期
+                        await self.media_repo.session.commit()
+                        mu = await self.media_repo.get_by_id(uid, sid, fresh=True)
+                        if mu is None:
+                            continue
+                        outcome = await delete_external_account(
+                            client, media_id=mu.media_id, user_id=uid, server_id=sid
+                        )
+                        if outcome is None:
                             has_media_failure = True
-                            logger.error(t"删除 {server_name} 上的用户失败: {e}")
                             logs.append(
                                 f"删除 {server_name} 账户失败 (API错误)，保留本地记录以便重试。"
                             )
                             continue
-                    except (HTTPError, ValueError) as e:
-                        has_media_failure = True
-                        logger.error(t"删除 {server_name} 上的用户失败: {e}")
                         logs.append(
-                            f"删除 {server_name} 账户失败 (API错误)，保留本地记录以便重试。"
+                            f"已删除 {server_name} 上的账户。"
+                            if outcome == "deleted"
+                            else f"{server_name} 上的账户已不存在，已清理本地记录。"
                         )
-                        continue
-
-                    mu_uid = int(mu.id)
-                    mu_sid = int(mu.server_id)
-                    deleted_media.append((server_name, mu.media_name))
-                    last_deleted_server = server
-                    await self.media_repo.delete(mu)
+                        deleted_media.append((server_name, mu.media_name))
+                        last_deleted_server = server
+                        await self.media_repo.delete(mu)
                     remove_account_lifecycle_jobs(
                         getattr(getattr(self.app, "state", None), "scheduler", None),
-                        mu_uid,
-                        mu_sid,
+                        uid,
+                        sid,
                     )
 
             if account_type in ["tg", "both"]:

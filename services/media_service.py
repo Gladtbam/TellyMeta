@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from httpx2 import HTTPError, HTTPStatusError
 from loguru import logger
@@ -153,6 +153,41 @@ def compute_external_disabled_state(
         外部服务器 ``IsDisabled`` 应保持的目标布尔状态。
     """
     return bool(is_banned or is_traffic_suspended)
+
+
+async def delete_external_account(
+    client: MediaService[Any, Any, Any, Any],
+    *,
+    media_id: str,
+    user_id: int,
+    server_id: int,
+) -> Literal["deleted", "not_found"] | None:
+    """删除外部媒体账号，各删号入口共用同一套 404 与异常处理。
+
+    Returns:
+        ``"deleted"`` 表示已删除，``"not_found"`` 表示外部账号本就不存在，两者均可继续清理本地记录；
+        返回 ``None`` 表示删除失败，调用方须保留本地记录以便重试。
+    """
+    try:
+        await client.delete_user(media_id)
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        if isinstance(exc, HTTPStatusError) and exc.response.status_code == 404:
+            logger.info(
+                "外部媒体账号已不存在(404)，继续清理本地记录: user_id={}, server_id={}, media_id={}",
+                user_id,
+                server_id,
+                media_id,
+            )
+            return "not_found"
+        logger.error(
+            "删除外部媒体账号失败: user_id={}, server_id={}, media_id={}, err={}",
+            user_id,
+            server_id,
+            media_id,
+            exc,
+        )
+        return None
+    return "deleted"
 
 
 @dataclass(frozen=True, slots=True)

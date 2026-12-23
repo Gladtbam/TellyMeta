@@ -21,7 +21,9 @@ from telethon.hints import MarkupLike
 from telethon.tl import functions
 from telethon.tl.types import (
     Channel,
+    ChannelParticipantBanned,
     ChannelParticipantCreator,
+    ChannelParticipantLeft,
     ChannelParticipantsAdmins,
     Chat,
     ChatBannedRights,
@@ -251,17 +253,17 @@ class TelethonClientWarper:
             mapping[self.chat_id] = "💬 当前群组"
         return {"is_forum": is_forum, "topics": mapping}
 
-    async def get_participant(self, user_id: int) -> User | None:
-        """获取指定用户在频道/群组中的参与者信息
+    async def get_participant(self, user_id: int) -> Any | None:
+        """获取指定用户在主群中的成员信息
         Args:
             user_id (int): 用户ID
         Returns:
-            User | None: 返回参与者信息，如果不存在则返回None
+            成员信息；用户不在群内（含被限制后已离开）时返回 ``None``
         """
         if not self.client.is_connected():
             await self.connect()
         try:
-            return await self.client(
+            result = await self.client(
                 functions.channels.GetParticipantRequest(
                     channel=self.chat_id,  # type: ignore
                     participant=await self.client.get_input_entity(user_id),
@@ -270,6 +272,13 @@ class TelethonClientWarper:
         except UserNotParticipantError:
             logger.warning("用户 {} 不是频道/群组 {} 的成员。", user_id, self.chat_id)
             return None
+        # 曾被限制或封禁的用户离群后，Telegram 仍会返回带 left 标记的记录而非抛出异常
+        member = getattr(result, "participant", None)
+        if isinstance(member, ChannelParticipantLeft) or (
+            isinstance(member, ChannelParticipantBanned) and member.left
+        ):
+            return None
+        return result
 
     async def send_message(
         self,
@@ -426,73 +435,69 @@ class TelethonClientWarper:
             await self.connect()
         await self.client.unpin_message(chat_id, message_id)
 
-    async def ban_user(self, user_id: int, until_date: datetime | None = None) -> None:
-        """封禁用户
-        Args:
-            user_id (int): 要封禁的用户ID
-            until_date (int): 封禁截止时间的Unix时间戳
-        """
-        rights = ChatBannedRights(
-            until_date=until_date,
-            send_messages=True,
-            send_media=True,
-            send_stickers=True,
-            send_gifs=True,
-            send_games=True,
-            send_inline=True,
-            embed_links=True,
-            send_polls=True,
-            change_info=True,
-            invite_users=True,
-            pin_messages=True,
-            manage_topics=True,
-            send_photos=True,
-            send_videos=True,
-            send_roundvideos=True,
-            send_audios=True,
-            send_voices=True,
-            send_docs=True,
-            send_plain=True,
-        )
+    async def _edit_banned_rights(
+        self, user_id: int, rights: ChatBannedRights, action: str
+    ) -> None:
+        """更新用户在主群中的受限权限。"""
         if not self.client.is_connected():
             await self.connect()
         try:
-            channel = await self.client.get_input_entity(self.chat_id)
-            participant = await self.client.get_input_entity(user_id)
-
             await self.client(
                 functions.channels.EditBannedRequest(
-                    channel=channel,  # type: ignore
-                    participant=participant,
+                    channel=await self.client.get_input_entity(self.chat_id),  # type: ignore
+                    participant=await self.client.get_input_entity(user_id),
                     banned_rights=rights,
                 )
             )
         except (ChannelInvalidError, UserIdInvalidError) as e:
-            logger.error("未能禁止用户 {}：{}", user_id, e)
+            logger.error("无法{}用户 {}：{}", action, user_id, e)
             raise
 
+    async def ban_user(self, user_id: int, until_date: datetime | None = None) -> None:
+        """禁止用户在群内发言与操作，但保留其成员身份
+
+        若需将用户移出并禁止再次加入，请使用 :meth:`kick_and_ban_participant`；移出群组会触发
+        退群清理并删除其媒体账号。
+
+        Args:
+            user_id (int): 要封禁的用户ID
+            until_date: 封禁截止时间，缺省为永久
+        """
+        await self._edit_banned_rights(
+            user_id,
+            ChatBannedRights(
+                until_date=until_date,
+                send_messages=True,
+                send_media=True,
+                send_stickers=True,
+                send_gifs=True,
+                send_games=True,
+                send_inline=True,
+                embed_links=True,
+                send_polls=True,
+                change_info=True,
+                invite_users=True,
+                pin_messages=True,
+                manage_topics=True,
+                send_photos=True,
+                send_videos=True,
+                send_roundvideos=True,
+                send_audios=True,
+                send_voices=True,
+                send_docs=True,
+                send_plain=True,
+            ),
+            "封禁",
+        )
+
     async def unban_user(self, user_id: int) -> None:
-        """解封用户
+        """解除用户在群内的全部限制
         Args:
             user_id (int): 要解封的用户ID
         """
-        rights = ChatBannedRights(until_date=None)
-        if not self.client.is_connected():
-            await self.connect()
-        try:
-            channel = await self.client.get_input_entity(self.chat_id)
-            participant = await self.client.get_input_entity(user_id)
-
-            await self.client(
-                functions.channels.EditBannedRequest(
-                    channel=channel,  # type: ignore
-                    participant=participant,
-                    banned_rights=rights,
-                )
-            )
-        except (ChannelInvalidError, UserIdInvalidError) as e:
-            logger.error("无法取消禁止用户 {}：{}", user_id, e)
-            raise
+        await self._edit_banned_rights(
+            user_id, ChatBannedRights(until_date=None), "解封"
+        )
 
     async def kick_participant(self, user_id: int) -> None:
         """将用户移出频道/群组
@@ -508,13 +513,12 @@ class TelethonClientWarper:
             raise
 
     async def kick_and_ban_participant(self, user_id: int) -> None:
-        """将用户移出频道/群组并封禁
+        """将用户移出群组并禁止其再次加入
         Args:
             user_id (int): 要移出的用户ID
-            until_date (int): 封禁截止时间的Unix时间戳
         """
-        if not self.client.is_connected():
-            await self.connect()
-
-        await self.kick_participant(user_id)
-        await self.ban_user(user_id, None)
+        await self._edit_banned_rights(
+            user_id,
+            ChatBannedRights(until_date=None, view_messages=True),
+            "移出并封禁",
+        )

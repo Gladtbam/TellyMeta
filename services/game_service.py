@@ -21,7 +21,7 @@ from core.config import get_settings
 from core.database import async_session
 from core.economy_policy import LuckyRewardCategory
 from core.telegram_message import TelegramMessage
-from core.time_utils import format_local, to_local, to_utc, utc_now
+from core.time_utils import format_local, local_day_start_utc, to_utc, utc_now
 from models.orm import (
     ActiveCode,
     GameAwardClaimStatus,
@@ -189,12 +189,6 @@ def remove_game_round_jobs(scheduler: Any, round_id: int) -> None:
             # 指定 memory 避免对持久化 JobStore 做同步 SQL 查询
             if scheduler.get_job(jid, jobstore="memory") is not None:
                 scheduler.remove_job(jid, jobstore="memory")
-
-
-def _business_day_start_utc(now: datetime) -> datetime:
-    """计算指定时刻在配置业务时区下自然日 00:00:00 对应的 UTC 时间。"""
-    local_midnight = to_local(now).replace(hour=0, minute=0, second=0, microsecond=0)
-    return to_utc(local_midnight)
 
 
 def _parse_json_dict(raw: str | None) -> dict[str, Any]:
@@ -1794,7 +1788,7 @@ class GameService:
             return False, "你已经领取过本局奖励啦！"
 
         daily_limit = max(1, int(cfg.get("daily_award_limit", 5)))
-        today_start_utc = _business_day_start_utc(self.clock())
+        today_start_utc = local_day_start_utc(self.clock())
         today_count = await self.game_repo.count_user_awards_since(
             user_id, today_start_utc
         )

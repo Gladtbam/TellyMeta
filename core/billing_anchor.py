@@ -130,6 +130,17 @@ def resolve_anchored_cycle_window(
     return _shift_anchored_months(candidate, anchor_day, -1), candidate
 
 
+def _expiry_day(anchor_day: int, expires_at: datetime) -> int:
+    """返回顺推到期日所用的日号。
+
+    正常到期日总是落在锚定日（或短月的月末）；若因按天延寿而偏离，则按到期日自身日号顺推，
+    否则续期会把日期拉回锚定日，吞掉或凭空多出延寿天数。流量账期的锚定日不受影响。
+    """
+    local = to_local(expires_at)
+    month_days = calendar.monthrange(local.year, local.month)[1]
+    return anchor_day if local.day == min(anchor_day, month_days) else local.day
+
+
 def calculate_registration_cycle(
     *, months: int = 1, now: datetime | None = None
 ) -> BillingCycleResult:
@@ -190,7 +201,9 @@ def calculate_renewal_cycle(
         return calculate_registration_cycle(months=months, now=current_now)
 
     resolved_anchor_day = _resolve_anchor_day(anchor_day, expires_utc)
-    new_expires_at = advance_anchored_months(expires_utc, resolved_anchor_day, months)
+    new_expires_at = advance_anchored_months(
+        expires_utc, _expiry_day(resolved_anchor_day, expires_utc), months
+    )
 
     # 未过期续期时优先保留尚未到点的进行中月度重置窗口，避免误吞或跳过当前账期重置
     if (

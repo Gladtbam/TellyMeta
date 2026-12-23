@@ -1,7 +1,8 @@
 from collections.abc import Sequence
+from datetime import datetime
 from statistics import median
 
-from sqlalchemy import ColumnElement, bindparam, case, select, update
+from sqlalchemy import ColumnElement, bindparam, case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.economy_policy import PointsDiscountScope, evaluate_points_discount
@@ -93,23 +94,36 @@ class TelegramRepository:
         await self.session.refresh(user)
         return user
 
-    async def update_checkin(
-        self, user_id: int, score_reward: int, is_consecutive: bool = False
-    ) -> TelegramUser:
-        """处理用户签到逻辑"""
-        user = await self.get_or_create(user_id)
+    async def claim_checkin(
+        self, user_id: int, *, day_start: datetime, is_consecutive: bool
+    ) -> bool:
+        """原子占用当日签到资格并累计签到天数，奖励由调用方在占用成功后发放。
 
-        user.checkin_count += 1
-        if is_consecutive:
-            user.consecutive_checkin_count = (user.consecutive_checkin_count or 0) + 1
-        else:
-            user.consecutive_checkin_count = 1
-        user.score = TelegramUser.score + score_reward
-        user.last_checkin = utc_now()
+        Args:
+            user_id: Telegram 用户 ID（记录须已存在）。
+            day_start: 业务时区当日零点对应的 UTC 时间。
+            is_consecutive: 昨日是否已签到。
 
+        Returns:
+            占用成功返回 ``True``；当日已签到（含并发的另一次签到）返回 ``False``。
+        """
+        claimed = await self.session.scalar(
+            update(TelegramUser)
+            .where(TelegramUser.id == user_id, TelegramUser.last_checkin < day_start)
+            .values(
+                last_checkin=utc_now(),
+                checkin_count=TelegramUser.checkin_count + 1,
+                consecutive_checkin_count=(
+                    func.coalesce(TelegramUser.consecutive_checkin_count, 0) + 1
+                    if is_consecutive
+                    else 1
+                ),
+            )
+            .returning(TelegramUser.id)
+            .execution_options(synchronize_session="fetch")
+        )
         await self.session.commit()
-        await self.session.refresh(user)
-        return user
+        return claimed is not None
 
     async def _apply_warning_update(
         self, user_id: int, increment: int = 1, *, deduct_score: bool

@@ -4,9 +4,6 @@ from collections.abc import Awaitable
 from contextlib import asynccontextmanager
 
 import httpx2
-from apscheduler.jobstores.memory import MemoryJobStore
-from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 from loguru import logger
 
@@ -15,7 +12,6 @@ from core.database import (
     IS_SQLITE,
     async_engine,
     async_session,
-    get_sync_database_url,
 )
 from core.initialization import (
     check_mkvtoolnix,
@@ -23,6 +19,7 @@ from core.initialization import (
     check_sqlite_version,
     initialize_admin,
 )
+from core.job_store import create_scheduler
 from core.scheduler_jobs import (
     SCHEDULER_JOBS_REGISTRY,
     get_ops_schedule_overrides,
@@ -31,7 +28,7 @@ from core.scheduler_jobs import (
     recover_registration_announcements_and_schedules,
 )
 from core.telegram_manager import TelethonClientWarper
-from core.time_utils import apply_process_timezone, get_configured_timezone
+from core.time_utils import apply_process_timezone
 from repositories.config_repo import ConfigRepository
 from repositories.server_repo import ServerRepository
 from services.game_service import ChatDropState, recover_active_game_rounds
@@ -88,14 +85,7 @@ async def _load_persisted_config(app: FastAPI) -> None:
 
 def _start_scheduler(app: FastAPI) -> None:
     """创建调度器、注册系统任务（应用运维面板的时间覆盖）并启动。"""
-    scheduler = AsyncIOScheduler(
-        jobstores={
-            "default": SQLAlchemyJobStore(url=get_sync_database_url(DATABASE_URL)),
-            # Emby 播放态按需心跳仅作用于运行期进程，使用内存 JobStore 避免重启残留无效持久化任务
-            "memory": MemoryJobStore(),
-        },
-        timezone=get_configured_timezone(),
-    )
+    scheduler = create_scheduler(DATABASE_URL)
     app.state.scheduler = scheduler
 
     overrides = get_ops_schedule_overrides()

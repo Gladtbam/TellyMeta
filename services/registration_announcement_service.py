@@ -24,7 +24,6 @@ OPEN_ANNOUNCEMENT_MODES: frozenset[str] = frozenset(
     }
 )
 
-# 支持开放注册公告的媒体服务器类型
 
 CloseReason = Literal[
     "manual",

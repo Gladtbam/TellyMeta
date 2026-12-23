@@ -132,6 +132,7 @@ class VerificationService:
             args=[user_id],
             id=f"kick_{user_id}",
             replace_existing=True,
+            misfire_grace_time=None,
         )
 
         await self.verification_repo.create(user_id=user_id, job_id=job.id)
@@ -207,23 +208,38 @@ class VerificationService:
                 _verification_reject_reason_var.reset(token)
             return Result(success=False, message="验证码错误，请重新加入群组重试。")
 
-        # 删除定时任务
+        group_message_id = challenge.message_id
+        job_id = challenge.scheduler_job_id
+        # 以删除记录抢占处理权，与超时移出任务互斥
+        if not await self.verification_repo.delete(user_id):
+            return Result(success=False, message="验证已超时，请重新加入群组重试。")
+        try:
+            await self.client.unban_user(user_id)
+        except (errors.RPCError, ConnectionError, ValueError) as exc:
+            # 恢复记录并保留超时任务，用户可再次点选答案重试
+            logger.error("用户 {} 验证通过但解除禁言失败: {}", user_id, exc)
+            await self.verification_repo.create(user_id=user_id, job_id=job_id)
+            await self.verification_repo.update_answer(user_id, answer)
+            if group_message_id is not None:
+                await self.verification_repo.update_message_id(
+                    user_id, group_message_id
+                )
+            return Result(
+                success=False,
+                message="验证通过，但解除禁言失败，请稍后再次点击答案重试。",
+            )
         with contextlib.suppress(JobLookupError):
-            self.scheduler.remove_job(challenge.scheduler_job_id)
-
-        # 删除验证记录
-        await self.verification_repo.delete(user_id)
-        await self.client.unban_user(user_id)  # 解除用户禁言
+            self.scheduler.remove_job(job_id)
 
         welcome_message = (
             await self._build_group_welcome_message(user_id)
-            if challenge.message_id is not None
+            if group_message_id is not None
             else None
         )
         return Result(
             success=True,
             message="验证成功！您现在可以在群组中发言了。",
-            private_message=challenge.message_id,
+            private_message=group_message_id,
             extra_data=welcome_message,
         )  # type: ignore
 
@@ -266,48 +282,47 @@ async def kick_unverified_user(user_id: int, is_ban: bool = False) -> None:
     reject_reason = _verification_reject_reason_var.get() or "入群验证超时"
     display_name = await resolve_telegram_display_name(client, user_id)
 
-    async with KICK_TASK_SEMAPHORE:
+    async with KICK_TASK_SEMAPHORE, session_factory() as session:
+        # 以删除待验证记录作为执行凭据：等待期间用户可能已通过验证，此时不得再移出或删号
+        if not await VerificationRepository(session).delete(user_id):
+            logger.info("用户 {} 已无待验证记录，跳过移出。", user_id)
+            return
         try:
             if is_ban:
-                await client.ban_user(user_id)
+                await client.kick_and_ban_participant(user_id)
             else:
                 await client.kick_participant(user_id)
-        except (errors.RPCError, ValueError) as e:
+        except (errors.RPCError, ConnectionError, ValueError) as e:
             logger.warning("移出未验证用户 {} 失败: {}", user_id, e)
 
-        async with session_factory() as session:
+        try:
+            user_service = UserService(app, session)
+            (
+                cleaned_servers,
+                del_success,
+                del_detail,
+            ) = await cleanup_user_with_server_audit(session, user_id, user_service)
+            logger.info("用户 {} 未通过验证，已被移出群组。", user_id)
+
+            cleaned_summary = _format_cleaned_accounts_summary(
+                cleaned_servers, del_success, del_detail
+            )
             try:
-                user_service = UserService(app, session)
-                verification_repo = VerificationRepository(session)
-
-                (
-                    cleaned_servers,
-                    del_success,
-                    del_detail,
-                ) = await cleanup_user_with_server_audit(session, user_id, user_service)
-                logger.info("用户 {} 未通过验证，已被移出群组。", user_id)
-
-                await verification_repo.delete(user_id)
-
-                cleaned_summary = _format_cleaned_accounts_summary(
-                    cleaned_servers, del_success, del_detail
+                await NotificationService(app).emit(
+                    VerificationRejectAuditPayload(
+                        user_id=user_id,
+                        user_name=display_name,
+                        action="banned" if is_ban else "kicked",
+                        reason=reject_reason,
+                        cleaned_accounts_summary=cleaned_summary,
+                    ),
+                    source_key=f"verify_reject:{user_id}",
+                    session=session,
                 )
-                try:
-                    await NotificationService(app).emit(
-                        VerificationRejectAuditPayload(
-                            user_id=user_id,
-                            user_name=display_name,
-                            action="banned" if is_ban else "kicked",
-                            reason=reject_reason,
-                            cleaned_accounts_summary=cleaned_summary,
-                        ),
-                        source_key=f"verify_reject:{user_id}",
-                        session=session,
-                    )
-                except Exception as exc:  # pylint: disable=broad-exception-caught
-                    logger.warning("发射入群验证拒审/超时审计通知失败: {}", exc)
-            except SQLAlchemyError as e:
-                await session.rollback()
-                logger.error("移出未验证用户 {} 失败: {}", user_id, e)
-            finally:
-                await session.close()
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                logger.warning("发射入群验证拒审/超时审计通知失败: {}", exc)
+        except SQLAlchemyError as e:
+            await session.rollback()
+            logger.error("移出未验证用户 {} 失败: {}", user_id, e)
+        finally:
+            await session.close()

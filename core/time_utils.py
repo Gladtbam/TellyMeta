@@ -91,6 +91,12 @@ def local_today(now: datetime | None = None) -> date:
     return to_local(now if now is not None else utc_now()).date()
 
 
+def local_day_start_utc(now: datetime | None = None) -> datetime:
+    """返回指定时刻（默认当前时刻）所在业务时区自然日零点对应的 UTC 时间。"""
+    local_now = to_local(now if now is not None else utc_now())
+    return to_utc(local_now.replace(hour=0, minute=0, second=0, microsecond=0))
+
+
 def format_local(dt: datetime, fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
     """将任意 ``datetime`` 按配置业务时区格式化为人类可读字符串（用于 Telegram 消息等纯文本输出）。"""
     return to_local(dt).strftime(fmt)

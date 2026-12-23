@@ -1,3 +1,4 @@
+import contextlib
 import ipaddress
 import math
 import re
@@ -61,6 +62,7 @@ from repositories.telegram_repo import TelegramRepository
 from services.media_service import (
     MediaService,
     compute_external_disabled_state,
+    delete_external_account,
     sync_external_disabled_state,
 )
 from services.notification_renderer import (
@@ -80,6 +82,10 @@ from services.notification_renderer import (
     UserPolicySyncSummaryPayload,
 )
 from services.notification_service import NotificationService, resolve_tg_display_name
+from services.registration_announcement_service import (
+    parse_registration_deadline,
+    sync_registration_announcement,
+)
 from services.traffic_service import flush_app_traffic
 from services.user_service import Result
 from services.watch_time_service import evaluate_watch_time_renewal
@@ -122,6 +128,19 @@ def format_traffic_release_summary(
             return f"；已自动释放 {released_count} 个超流停用账号（历史流量已保留）"
         return f"已关闭全局流量开关，并安全释放 {released_count} 个超流停用账号（历史流量已永久保留）。"
     return ""
+
+
+def _split_ids(raw: str | None) -> list[str]:
+    """解析以 ``|`` 分隔保存的媒体库 ID 列表。"""
+    return [part for part in (raw or "").split("|") if part]
+
+
+class _RenewalFailure(StrEnum):
+    """续期扣分与延长阶段的失败原因"""
+
+    INSUFFICIENT_SCORE = "insufficient_score"
+    EXTERNAL_RESTORE = "external_restore"
+    ACCOUNT_MISSING = "account_missing"
 
 
 class _RenewChannel(StrEnum):
@@ -196,15 +215,21 @@ class AccountService:
         source_key: str | None = None,
         skip_inbox_fallback: bool = False,
     ) -> None:
-        """通过统一通知管线异步入队发射事件（绝不在账号锁内执行）。"""
-        await NotificationService(self.app).emit(
-            payload,
-            user_id=user_id,
-            server_id=server_id,
-            source_key=source_key,
-            skip_inbox_fallback=skip_inbox_fallback,
-            session=self.media_repo.session,
-        )
+        """通过统一通知管线异步入队发射事件（绝不在账号锁内执行）。
+
+        调用时业务事务均已提交，因此发射失败只记录日志，避免上层误判为业务失败而回滚或重试。
+        """
+        try:
+            await NotificationService(self.app).emit(
+                payload,
+                user_id=user_id,
+                server_id=server_id,
+                source_key=source_key,
+                skip_inbox_fallback=skip_inbox_fallback,
+                session=self.media_repo.session,
+            )
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.exception("发射账号通知失败: source_key={}, err={}", source_key, exc)
 
     async def _flush_pending_notifications(
         self, pending_notifications: list[_PendingAccountNotification]
@@ -405,43 +430,22 @@ class AccountService:
         if not media_service:
             return Result(False, "服务器连接实例未找到，请联系管理员。")
 
-        can_register = False
         mode = server.registration_mode
         reserved_score = 0
         reserved_count = False
 
-        if skip_checks:
-            can_register = True
+        if skip_checks or mode == RegistrationMode.OPEN:
+            pass
         elif mode == RegistrationMode.COUNT:
-            if server.registration_count_limit > 0:
-                can_register = True
-                await self.server_repo.update(
-                    server.id,
-                    registration_count_limit=server.registration_count_limit - 1,
-                )
-                reserved_count = True
-            else:
-                await self.server_repo.update(
-                    server.id, registration_mode=RegistrationMode.DEFAULT
-                )
-                await self._safe_sync_registration_announcement(
-                    server.id, close_reason="count_exhausted"
-                )
+            if not await self.server_repo.take_registration_slot(server_id):
+                await self._close_registration(server_id, "count_exhausted")
                 return Result(False, "该服务器注册名额已满。")
+            reserved_count = True
         elif mode == RegistrationMode.TIME:
-            limit_time = float(server.registration_time_limit)
-            if limit_time > utc_now().timestamp():
-                can_register = True
-            else:
-                await self.server_repo.update(
-                    server.id, registration_mode=RegistrationMode.DEFAULT
-                )
-                await self._safe_sync_registration_announcement(
-                    server.id, close_reason="time_expired"
-                )
+            deadline = parse_registration_deadline(server.registration_time_limit)
+            if deadline is None or deadline <= utc_now():
+                await self._close_registration(server_id, "time_expired")
                 return Result(False, "该服务器开放注册时间已截止。")
-        elif mode == RegistrationMode.OPEN:
-            can_register = True
         elif mode == RegistrationMode.DEFAULT:
             allowed, reason = await self.config_repo.check_points_feature(
                 ConfigRepository.KEY_ENABLE_POINTS_REGISTER
@@ -451,23 +455,18 @@ class AccountService:
                     False,
                     f"{reason} 当前仅支持通过激活码注册该服务器。",
                 )
-            user = await self.telegram_repo.get_or_create(user_id)
-            register_score = int(
-                await self.telegram_repo.get_renew_score(scope="register")
+            register_score = max(
+                0, int(await self.telegram_repo.get_renew_score(scope="register"))
             )
-            if user.score >= register_score:
-                can_register = True
-                await self.telegram_repo.update_score(user_id, -register_score)
-                reserved_score = register_score
-            else:
+            if not await self.telegram_repo.deduct_score_if_sufficient(
+                user_id, register_score
+            ):
                 return Result(
                     False, f"您的积分不足，注册该服务器需要 **{register_score}** 积分。"
                 )
+            reserved_score = register_score
         else:
             return Result(False, "该服务器当前未开放注册。")
-
-        if not can_register:
-            return Result(False, "注册失败，当前未开放注册或您不满足注册条件。")
 
         created_media_id: str | None = None
         try:
@@ -520,58 +519,6 @@ class AccountService:
                 expiry_months=self._get_server_expiry_months(server),
                 now=reg_now,
             )
-            schedule_account_lifecycle_jobs(
-                self._get_scheduler(),
-                media_user,
-                now=reg_now,
-            )
-
-            # 名额限制模式注册成功后：名额归零则立即切回默认模式并关闭置顶公告，否则刷新剩余名额
-            if reserved_count:
-                latest_server = await self.server_repo.get_by_id(server_id)
-                if (
-                    latest_server is not None
-                    and latest_server.registration_mode == RegistrationMode.COUNT
-                ):
-                    if int(latest_server.registration_count_limit or 0) <= 0:
-                        await self.server_repo.update(
-                            server_id, registration_mode=RegistrationMode.DEFAULT
-                        )
-                        await self._safe_sync_registration_announcement(
-                            server_id, close_reason="count_exhausted"
-                        )
-                    else:
-                        await self._safe_sync_registration_announcement(server_id)
-
-            if emit_receipt:
-                await self._emit_notification(
-                    SelfActionReceiptPayload(
-                        action_type="register",
-                        server_name=server.name,
-                        media_name=str(username),
-                        expires_at=media_user.expires_at,
-                        cost_score=reserved_score,
-                        economy=EffectiveEconomyContext.from_cache(server),
-                    ),
-                    user_id=user_id,
-                    server_id=server_id,
-                    source_key=f"self_register:{user_id}:{server_id}",
-                )
-
-            return Result(
-                True,
-                TelegramMessage.render_markdown(t"""\
-                🎉 **注册成功！**
-
-                服务器: `{server.name}`
-                地址: `{server.url}`
-                用户名: `{username}`
-                密码: `{pw}`
-
-                有效期至: {format_local(media_user.expires_at, "%Y-%m-%d")}
-                请尽快登录并修改密码，祝您观影愉快！
-            """),
-            )
         except Exception as e:  # pylint: disable=broad-exception-caught
             logger.error("{}: {} 注册失败: {}", username, user_id, e)
             await self.media_repo.session.rollback()
@@ -593,6 +540,65 @@ class AccountService:
                 )
             return Result(False, "注册失败，请联系管理员")
 
+        # 本地记录已落库，注册就此生效；以下均为附加动作，不得再触发上面的清理与退款
+        schedule_account_lifecycle_jobs(
+            self._get_scheduler(),
+            media_user,
+            now=reg_now,
+        )
+
+        if reserved_count:
+            await self._refresh_count_registration(server_id)
+
+        if emit_receipt:
+            await self._emit_notification(
+                SelfActionReceiptPayload(
+                    action_type="register",
+                    server_name=server.name,
+                    media_name=str(username),
+                    expires_at=media_user.expires_at,
+                    cost_score=reserved_score,
+                    economy=EffectiveEconomyContext.from_cache(server),
+                ),
+                user_id=user_id,
+                server_id=server_id,
+                source_key=f"self_register:{user_id}:{server_id}",
+            )
+
+        return Result(
+            True,
+            TelegramMessage.render_markdown(t"""\
+            🎉 **注册成功！**
+
+            服务器: `{server.name}`
+            地址: `{server.url}`
+            用户名: `{username}`
+            密码: `{pw}`
+
+            有效期至: {format_local(media_user.expires_at, "%Y-%m-%d")}
+            请尽快登录并修改密码，祝您观影愉快！
+        """),
+        )
+
+    async def _close_registration(
+        self, server_id: int, reason: Literal["count_exhausted", "time_expired"]
+    ) -> None:
+        """将名额用尽或已到期的服务器切回默认注册模式，并关闭其置顶公告。"""
+        await self.server_repo.update(
+            server_id, registration_mode=RegistrationMode.DEFAULT
+        )
+        await self._safe_sync_registration_announcement(server_id, close_reason=reason)
+
+    async def _refresh_count_registration(self, server_id: int) -> None:
+        """名额模式注册成功后刷新公告剩余名额；名额归零时关闭开放注册。"""
+        server = await self.server_repo.get_by_id(server_id, fresh=True)
+        if server is None or server.registration_mode != RegistrationMode.COUNT:
+            return
+        if int(server.registration_count_limit or 0) <= 0:
+            await self._close_registration(server_id, "count_exhausted")
+        else:
+            await self._safe_sync_registration_announcement(server_id)
+
     async def _safe_sync_registration_announcement(
         self,
         server_id: int,
@@ -607,10 +613,6 @@ class AccountService:
         ] = "manual",
     ) -> None:
         """非致命同步服务器开放注册主群置顶公告状态，避免 Telegram 异常影响注册主流程。"""
-        from services.registration_announcement_service import (
-            sync_registration_announcement,
-        )
-
         try:
             await sync_registration_announcement(
                 self.app,
@@ -643,12 +645,7 @@ class AccountService:
         if reserved_score > 0:
             await self.telegram_repo.update_score(user_id, reserved_score)
         if reserved_count:
-            latest_server = await self.server_repo.get_by_id(server_id)
-            if latest_server:
-                await self.server_repo.update(
-                    server_id,
-                    registration_count_limit=latest_server.registration_count_limit + 1,
-                )
+            await self.server_repo.return_registration_slot(server_id)
 
     async def _cleanup_orphan_media_user(
         self,
@@ -727,6 +724,7 @@ class AccountService:
         enable_nsfw: bool,
         current_policy: Any | None = None,
         all_libs: Sequence[Any] | None = None,
+        account: MediaUser | None = None,
     ) -> None:
         """辅助方法：应用 NSFW 策略到媒体服务器
         Args:
@@ -735,6 +733,8 @@ class AccountService:
                             - 如果传入 (Toggle场景)，基于它修改，保留其他权限。
                             - 如果不传 (Register场景)，使用空字典，底层模型会自动用默认值填充其他字段。
             all_libs: 可选，预先获取的媒体库列表，避免批量撤权时重复请求。
+            account: 可选，账号锁内的最新本地账号；策略是整体覆盖写入，传入后以本地封禁/停用状态
+                为准，避免用较早读取的外部策略撤销并发完成的封禁。
         """
         # 1. 准备基础策略字典（支持传入已合并的字典或外部 UserPolicy 模型）
         if isinstance(current_policy, dict):
@@ -743,6 +743,12 @@ class AccountService:
             policy_dict = current_policy.model_dump()
         else:
             policy_dict = {}
+
+        if account is not None:
+            policy_dict["IsDisabled"] = compute_external_disabled_state(
+                is_banned=bool(account.is_banned),
+                is_traffic_suspended=bool(account.is_traffic_suspended),
+            )
 
         # 2. 修改 NSFW 相关字段
         if enable_nsfw:
@@ -756,11 +762,7 @@ class AccountService:
             return
 
         # 禁止看 NSFW -> 计算允许的库列表 (白名单模式)
-        nsfw_ids = (
-            set(server.nsfw_library_ids.split("|"))
-            if server.nsfw_library_ids
-            else set()
-        )
+        nsfw_ids = _split_ids(server.nsfw_library_ids)
 
         if all_libs is None:
             all_libs = await client.get_libraries() or []
@@ -782,12 +784,7 @@ class AccountService:
 
         if server.server_type == ServerType.EMBY:
             # Emby 还需要处理子文件夹排除
-            nsfw_sub_ids = (
-                server.nsfw_sub_library_ids.split("|")
-                if server.nsfw_sub_library_ids
-                else []
-            )
-            policy_dict["ExcludedSubFolders"] = nsfw_sub_ids
+            policy_dict["ExcludedSubFolders"] = _split_ids(server.nsfw_sub_library_ids)
 
         await client.update_policy(media_user_id, policy_dict, is_none=True)
 
@@ -871,69 +868,31 @@ class AccountService:
             if renew_channel == _RenewChannel.SCORE:
                 user = await self.telegram_repo.get_or_create(user_id)
                 # 纯门槛不按观看时长折算；若当前开启续期积分限时折扣则按折后积分计费
-                renew_score = int(
-                    await self.telegram_repo.get_renew_score(scope="renew")
+                renew_score = max(
+                    0, int(await self.telegram_repo.get_renew_score(scope="renew"))
                 )
                 if user.score < renew_score:
-                    return Result(
-                        False, f"续期失败，您的积分不足，续期需要 {renew_score} 积分。"
-                    )
+                    return self._insufficient_renew_score(renew_score)
 
-            # 若续期时当前周期重置节点已到点或已逾期，先结清上期流量账期与超流解封，避免新周期吞掉重置
-            was_traffic_suspended = bool(media_user.is_traffic_suspended)
-            was_banned = bool(media_user.is_banned)
-            (
-                media_user,
-                retry_unsuspend,
-            ) = await self._settle_due_traffic_reset_before_renewal_locked(
-                media_user,
-                server,
+            extended = await self._charge_and_extend_locked(
+                media_user=media_user,
+                server=server,
+                client=client,
+                media_info=media_info,
+                cost=renew_score,
                 now=now,
-                effective_cycle_now=now,
+                cycle_now=now,
+                action_label="续期",
                 pending_notifications=pending_notifications,
             )
-            just_unsuspended_externally = (
-                was_traffic_suspended
-                and not was_banned
-                and not media_user.is_traffic_suspended
-            )
-
-            # 宽限期内续期时，先在媒体服务器上恢复账户，再扣减积分并更新本地周期与清零本期保活时长
-            if not just_unsuspended_externally:
-                restore_err = await self._restore_external_if_disabled(
-                    client=client,
-                    media_info=media_info,
-                    media_user=media_user,
-                    action_label="续期",
+            if extended == _RenewalFailure.INSUFFICIENT_SCORE:
+                result_obj = self._insufficient_renew_score(renew_score)
+            elif isinstance(extended, _RenewalFailure):
+                result_obj = Result(
+                    False, "续期失败，恢复媒体账号状态时出错，请联系管理员。"
                 )
-                if restore_err is not None:
-                    result_obj = Result(
-                        False, "续期失败，恢复媒体账号状态时出错，请联系管理员。"
-                    )
-
-            if result_obj is None:
-                if renew_channel == _RenewChannel.SCORE and renew_score > 0:
-                    await self.telegram_repo.update_score(user_id, -renew_score)
-
-                media_user = await self.media_repo.extend_anchored_cycle(
-                    media_user,
-                    self._get_server_expiry_months(server),
-                    now=now,
-                )
-                scheduler = self._get_scheduler()
-                schedule_account_lifecycle_jobs(
-                    scheduler,
-                    media_user,
-                    now=now,
-                )
-                if retry_unsuspend and server.is_enabled:
-                    schedule_traffic_unsuspend_retry(
-                        scheduler,
-                        user_id,
-                        server_id,
-                        run_date=now + timedelta(minutes=15),
-                    )
-
+            else:
+                media_user = extended
                 if emit_receipt:
                     pending_notifications.append(
                         _PendingAccountNotification(
@@ -1012,7 +971,7 @@ class AccountService:
         except HTTPStatusError as e:
             # 外部返回 404 说明账号已不存在，无需阻止后续过期封禁的 404 本地清理流程
             return None, e.response.status_code != 404
-        except HTTPError:
+        except HTTPError, ValueError:
             return None, True
         if not isinstance(media_info, User):
             return None, True
@@ -1102,6 +1061,109 @@ class AccountService:
             pending_notifications=pending_notifications,
         )
         return media_user, reset_res == "reset_retry_unsuspend"
+
+    @staticmethod
+    def _insufficient_renew_score(cost: int) -> Result:
+        return Result(False, f"续期失败，您的积分不足，续期需要 {cost} 积分。")
+
+    async def _charge_and_extend_locked(
+        self,
+        *,
+        media_user: MediaUser,
+        server: ServerInstance,
+        client: MediaService,
+        media_info: User,
+        cost: int,
+        now: datetime,
+        cycle_now: datetime,
+        action_label: str,
+        pending_notifications: list[_PendingAccountNotification],
+    ) -> MediaUser | _RenewalFailure:
+        """在账号锁内完成续期：结清到点重置、原子扣分、恢复外部账号、延长周期并重排调度。
+
+        先扣分再调用外部接口，扣分以数据库条件更新保证并发续期多台服务器时不会透支；
+        其后任一步失败都会全额退回积分。
+
+        Args:
+            media_user: 账号锁内的最新媒体账号。
+            server: 所属服务器实例。
+            client: 媒体服务器客户端。
+            media_info: 外部账号当前信息，用于判断是否需要解除禁用。
+            cost: 本次消耗积分，``0`` 表示免积分通道。
+            now: 当前时间，用于调度。
+            cycle_now: 续期周期基准时间（到期边界抢救时可能回齐至 ``expires_at``）。
+            action_label: 日志场景前缀。
+            pending_notifications: 收集需在锁外发射的通知。
+
+        Returns:
+            成功时返回更新后的 ``MediaUser``，否则返回失败原因；失败后会话对象可能已过期，
+            调用方不得再读取传入的 ORM 对象。
+        """
+        user_id, server_id = media_user.id, media_user.server_id
+        expiry_months = self._get_server_expiry_months(server)
+        server_enabled = bool(server.is_enabled)
+        was_suspended_only = (
+            bool(media_user.is_traffic_suspended) and not media_user.is_banned
+        )
+
+        # 先结清已到点的上期流量账期与超流解封，避免新周期吞掉重置
+        (
+            media_user,
+            retry_unsuspend,
+        ) = await self._settle_due_traffic_reset_before_renewal_locked(
+            media_user,
+            server,
+            now=now,
+            effective_cycle_now=cycle_now,
+            pending_notifications=pending_notifications,
+        )
+        already_restored = was_suspended_only and not media_user.is_traffic_suspended
+
+        if cost > 0 and not await self.telegram_repo.deduct_score_if_sufficient(
+            user_id, cost
+        ):
+            return _RenewalFailure.INSUFFICIENT_SCORE
+
+        failure: _RenewalFailure | None = None
+        try:
+            fresh = await self.media_repo.get_by_id(user_id, server_id, fresh=True)
+            if fresh is None:
+                failure = _RenewalFailure.ACCOUNT_MISSING
+            elif (
+                not already_restored
+                and await self._restore_external_if_disabled(
+                    client=client,
+                    media_info=media_info,
+                    media_user=fresh,
+                    action_label=action_label,
+                )
+                is not None
+            ):
+                failure = _RenewalFailure.EXTERNAL_RESTORE
+            else:
+                media_user = await self.media_repo.extend_anchored_cycle(
+                    fresh, expiry_months, now=cycle_now
+                )
+        except Exception:
+            await self.media_repo.session.rollback()
+            if cost > 0:
+                await self.telegram_repo.update_score(user_id, cost)
+            raise
+        if failure is not None:
+            if cost > 0:
+                await self.telegram_repo.update_score(user_id, cost)
+            return failure
+
+        scheduler = self._get_scheduler()
+        schedule_account_lifecycle_jobs(scheduler, media_user, now=now)
+        if retry_unsuspend and server_enabled:
+            schedule_traffic_unsuspend_retry(
+                scheduler,
+                user_id,
+                server_id,
+                run_date=now + timedelta(minutes=15),
+            )
+        return media_user
 
     async def try_auto_renew_account(
         self,
@@ -1220,94 +1282,42 @@ class AccountService:
                 # 保留原 anchor_day（例如 31 日）并避免误清空尚在进行中的流量周期
                 effective_cycle_now = media_user.expires_at
 
-            # 若 expires_at == next_reset_at 同刻到期自动续期，先结清当期流量重置并按需解除超流停用
-            was_traffic_suspended = bool(media_user.is_traffic_suspended)
-            was_banned = bool(media_user.is_banned)
-            (
-                media_user,
-                retry_unsuspend,
-            ) = await self._settle_due_traffic_reset_before_renewal_locked(
-                media_user,
-                server,
+            # 若 expires_at == next_reset_at 同刻到期自动续期，会先结清当期流量重置并按需解除超流停用
+            extended = await self._charge_and_extend_locked(
+                media_user=media_user,
+                server=server,
+                client=client,
+                media_info=media_info,
+                cost=renew_score,
                 now=now,
-                effective_cycle_now=effective_cycle_now,
+                cycle_now=effective_cycle_now,
+                action_label="自动续期",
                 pending_notifications=pending_notifications,
             )
-            just_unsuspended_externally = (
-                was_traffic_suspended
-                and not was_banned
-                and not media_user.is_traffic_suspended
-            )
-
-            if not just_unsuspended_externally:
-                restore_err = await self._restore_external_if_disabled(
-                    client=client,
-                    media_info=media_info,
-                    media_user=media_user,
-                    action_label="自动续期",
-                )
-                if restore_err is not None:
-                    outcome = AutoRenewOutcome(
-                        False, "自动续期恢复外部媒体账号状态失败", retryable_error=True
-                    )
-
-            # 确认外部账号正常后再原子扣除积分，防止外部 500 故障或跨服并发时出现误扣/负分
             remaining_score: int | None = None
-            if (
-                outcome is None
-                and renew_channel == _RenewChannel.SCORE
-                and renew_score > 0
-            ):
-                deducted = await self.telegram_repo.deduct_score_if_sufficient(
-                    user_id, renew_score
-                )
-                if not deducted:
-                    tg_after_fail = await self.telegram_repo.get_by_id(user_id)
-                    outcome = AutoRenewOutcome(
-                        False,
-                        f"自动续期失败，积分余额不足 {renew_score}",
-                        failure_notifiable=True,
-                        required_score=renew_score,
-                        user_score=int(tg_after_fail.score)
-                        if tg_after_fail is not None
-                        else 0,
-                        watch_status_text=wt_status.status_text
-                        if wt_status.is_open
-                        else "",
-                    )
-                else:
-                    tg_after = await self.telegram_repo.get_by_id(user_id)
-                    remaining_score = (
-                        int(tg_after.score) if tg_after is not None else None
-                    )
-                    reloaded = await self.media_repo.get_by_id(
-                        user_id, server_id, fresh=True
-                    )
-                    if reloaded is None:
-                        outcome = AutoRenewOutcome(False, "媒体账号不存在")
-                    else:
-                        media_user = reloaded
+            if renew_channel == _RenewChannel.SCORE and renew_score > 0:
+                tg_after = await self.telegram_repo.get_by_id(user_id)
+                remaining_score = int(tg_after.score) if tg_after is not None else None
 
-            if outcome is None:
-                media_user = await self.media_repo.extend_anchored_cycle(
-                    media_user,
-                    self._get_server_expiry_months(server),
-                    now=effective_cycle_now,
+            if extended == _RenewalFailure.INSUFFICIENT_SCORE:
+                outcome = AutoRenewOutcome(
+                    False,
+                    f"自动续期失败，积分余额不足 {renew_score}",
+                    failure_notifiable=True,
+                    required_score=renew_score,
+                    user_score=remaining_score or 0,
+                    watch_status_text=wt_status.status_text
+                    if wt_status.is_open
+                    else "",
                 )
-                scheduler = self._get_scheduler()
-                schedule_account_lifecycle_jobs(
-                    scheduler,
-                    media_user,
-                    now=now,
+            elif extended == _RenewalFailure.ACCOUNT_MISSING:
+                outcome = AutoRenewOutcome(False, "媒体账号不存在")
+            elif isinstance(extended, _RenewalFailure):
+                outcome = AutoRenewOutcome(
+                    False, "自动续期恢复外部媒体账号状态失败", retryable_error=True
                 )
-                if retry_unsuspend and server.is_enabled:
-                    schedule_traffic_unsuspend_retry(
-                        scheduler,
-                        user_id,
-                        server_id,
-                        run_date=now + timedelta(minutes=15),
-                    )
-
+            else:
+                media_user = extended
                 server_name = str(server.name)
                 media_name = str(media_user.media_name)
                 new_expires_at = media_user.expires_at
@@ -1817,15 +1827,23 @@ class AccountService:
             if not allowed:
                 return Result(False, reason)
             expires = server.code_expiry_days
-            score = int(await self.telegram_repo.get_renew_score(scope="generate_code"))
+            score = max(
+                0, int(await self.telegram_repo.get_renew_score(scope="generate_code"))
+            )
 
-        if user.score < score:
+        server_name = server.name
+        if score > 0 and not await self.telegram_repo.deduct_score_if_sufficient(
+            user_id, score
+        ):
             return Result(
                 False, f"生成失败，您的积分不足，生成码需要 **{score}** 积分。"
             )
-
-        code = await self.code_repo.create(code_type, expires, server_id)
-        await self.telegram_repo.update_score(user_id, -score)
+        try:
+            code = await self.code_repo.create(code_type, expires, server_id)
+        except SQLAlchemyError:
+            await self.code_repo.session.rollback()
+            await self.telegram_repo.update_score(user_id, score)
+            raise
 
         type_cn = "注册码" if code_type == "signup" else "续期码"
         return Result(
@@ -1833,7 +1851,7 @@ class AccountService:
             TelegramMessage.render_markdown(t"""\
             ✅ **{type_cn}生成成功**
 
-            服务器: `{server.name}`
+            服务器: `{server_name}`
             代码: `{code.code}`
             过期时间: {format_local(code.expires_at, "%Y-%m-%d")}
 
@@ -1846,68 +1864,64 @@ class AccountService:
         Args:
             user_id (int): 用户的 Telegram ID
         """
-        media_user = await self.media_repo.get_by_id(user_id, server_id)
-        if media_user is None:
-            return Result(False, "您尚未注册，请先注册后再设置。")
+        async with get_account_lock(user_id, server_id):
+            await self.media_repo.end_clean_read_tx()
+            media_user = await self.media_repo.get_by_id(user_id, server_id, fresh=True)
+            if media_user is None:
+                return Result(False, "您尚未注册，请先注册后再设置。")
 
-        server = await self.server_repo.get_by_id(server_id)
-        if not server or not server.is_enabled:
-            return Result(False, "该服务器不存在或已停用。")
+            server = await self.server_repo.get_by_id(server_id, fresh=True)
+            if not server or not server.is_enabled:
+                return Result(False, "该服务器不存在或已停用。")
 
-        client = self.media_clients.get(server_id)
-        if not client:
-            return Result(False, "服务器连接失败。")
+            client = self.media_clients.get(server_id)
+            if not client:
+                return Result(False, "服务器连接失败。")
 
-        media_info = await client.get_user_info(media_user.media_id)
-        if not isinstance(media_info, User):
-            return Result(False, "操作失败，无法获取您的账户信息，请联系管理员。")
+            media_info, _ = await self._fetch_external_user(client, media_user.media_id)
+            if media_info is None:
+                return Result(False, "操作失败，无法获取您的账户信息，请联系管理员。")
 
-        policy = media_info.Policy
-
-        nsfw_ids = (
-            set(server.nsfw_library_ids.split("|"))
-            if server.nsfw_library_ids
-            else set()
-        )
-
-        is_unlocked = bool(
-            policy
-            and (
-                policy.EnableAllFolders
-                or any(lid in (policy.EnabledFolders or []) for lid in nsfw_ids)
+            policy = media_info.Policy
+            nsfw_ids = _split_ids(server.nsfw_library_ids)
+            is_unlocked = bool(
+                policy
+                and (
+                    policy.EnableAllFolders
+                    or any(lid in (policy.EnabledFolders or []) for lid in nsfw_ids)
+                )
             )
-        )
+            target_enable_nsfw = not is_unlocked
 
-        target_enable_nsfw = not is_unlocked
+            # 管理员关闭服务器 NSFW 开关后，成员自助接口不得再授予 NSFW 权限
+            if not server.nsfw_enabled and target_enable_nsfw:
+                return Result(False, "该服务器当前未开放 NSFW 权限，无法开启。")
 
-        # 管理员关闭服务器 NSFW 开关后，成员自助接口不得再授予 NSFW 权限
-        if not server.nsfw_enabled and target_enable_nsfw:
-            return Result(False, "该服务器当前未开放 NSFW 权限，无法开启。")
+            try:
+                await self._apply_nsfw_policy(
+                    client=client,
+                    media_user_id=media_user.media_id,
+                    server=server,
+                    enable_nsfw=target_enable_nsfw,
+                    current_policy=policy,
+                    account=media_user,
+                )
+            except (HTTPError, ValueError) as e:
+                logger.error(
+                    "切换 NSFW 策略失败: user_id={}, server_id={}, err={}",
+                    user_id,
+                    server_id,
+                    e,
+                )
+                return Result(False, "操作失败，无法更新媒体服务器权限，请稍后重试。")
 
-        try:
-            await self._apply_nsfw_policy(
-                client=client,
-                media_user_id=media_user.media_id,
-                server=server,
-                enable_nsfw=target_enable_nsfw,
-                current_policy=policy,
+            action_text = "开启" if target_enable_nsfw else "关闭"
+            return Result(
+                True,
+                TelegramMessage.render_markdown(
+                    t"已 {action_text} 您的 NSFW 权限 (服务器: {server.name})。"
+                ),
             )
-        except HTTPError as e:
-            logger.error(
-                "切换 NSFW 策略失败: user_id={}, server_id={}, err={}",
-                user_id,
-                server_id,
-                e,
-            )
-            return Result(False, "操作失败，无法更新媒体服务器权限，请稍后重试。")
-
-        action_text = "开启" if target_enable_nsfw else "关闭"
-        return Result(
-            True,
-            TelegramMessage.render_markdown(
-                t"已 {action_text} 您的 NSFW 权限 (服务器: {server.name})。"
-            ),
-        )
 
     def _get_pending_nsfw_revokes(self) -> dict[int, set[str]]:
         """获取挂载在 app.state 上的待重试 NSFW 撤权映射 (server_id -> set[media_id])。"""
@@ -1938,11 +1952,11 @@ class AccountService:
             pending.pop(server_id, None)
             return 0, 0
 
-        if target_media_ids is not None:
-            media_ids = list(dict.fromkeys(target_media_ids))
-        else:
-            media_users = await self.media_repo.get_all_by_server_id(server_id)
-            media_ids = [mu.media_id for mu in media_users]
+        media_users = await self.media_repo.get_all_by_server_id(server_id)
+        owners = {str(mu.media_id): int(mu.id) for mu in media_users}
+        media_ids = list(
+            owners if target_media_ids is None else dict.fromkeys(target_media_ids)
+        )
 
         if not media_ids:
             pending.pop(server_id, None)
@@ -1975,39 +1989,54 @@ class AccountService:
         server_pending = pending.setdefault(server_id, set())
 
         for media_id in media_ids:
+            if await self._revoke_account_nsfw(
+                client, server, media_id, owners.get(media_id), all_libs
+            ):
+                server_pending.discard(media_id)
+                revoked_count += 1
+            else:
+                server_pending.add(media_id)
+                failed_count += 1
+
+        if not server_pending:
+            pending.pop(server_id, None)
+
+        return revoked_count, failed_count
+
+    async def _revoke_account_nsfw(
+        self,
+        client: MediaService,
+        server: ServerInstance,
+        media_id: str,
+        user_id: int | None,
+        all_libs: Sequence[Any],
+    ) -> bool:
+        """在账号锁内撤销单个外部账号的 NSFW 权限；外部账号已不存在视为成功。
+
+        Args:
+            client: 媒体服务器客户端。
+            server: 所属服务器实例。
+            media_id: 外部媒体账号 ID。
+            user_id: 本地归属用户 ID；本地记录已不存在时为 ``None``。
+            all_libs: 预先获取的媒体库列表。
+        """
+        lock = (
+            get_account_lock(user_id, server.id)
+            if user_id is not None
+            else contextlib.nullcontext()
+        )
+        async with lock:
+            account: MediaUser | None = None
+            if user_id is not None:
+                # 用提交而非回滚结束读快照，避免使外层仍在使用的 server 对象过期
+                await self.media_repo.session.commit()
+                account = await self.media_repo.get_by_id(
+                    user_id, server.id, fresh=True
+                )
             try:
                 media_info = await client.get_user_info(media_id)
-            except HTTPStatusError as e:
-                if e.response.status_code == 404:
-                    server_pending.discard(media_id)
-                    revoked_count += 1
-                    continue
-                server_pending.add(media_id)
-                failed_count += 1
-                logger.error(
-                    "撤权获取用户信息失败: server_id={}, media_id={}, status={}",
-                    server_id,
-                    media_id,
-                    e.response.status_code,
-                )
-                continue
-            except (HTTPError, ValueError, KeyError, TypeError) as e:
-                server_pending.add(media_id)
-                failed_count += 1
-                logger.error(
-                    "撤权获取用户信息失败: server_id={}, media_id={}, err={}",
-                    server_id,
-                    media_id,
-                    e,
-                )
-                continue
-
-            if not isinstance(media_info, User):
-                server_pending.add(media_id)
-                failed_count += 1
-                continue
-
-            try:
+                if not isinstance(media_info, User):
+                    raise ValueError("外部账号信息格式异常")
                 await self._apply_nsfw_policy(
                     client=client,
                     media_user_id=media_id,
@@ -2015,23 +2044,19 @@ class AccountService:
                     enable_nsfw=False,
                     current_policy=media_info.Policy,
                     all_libs=all_libs,
+                    account=account,
                 )
-                server_pending.discard(media_id)
-                revoked_count += 1
-            except (HTTPError, ValueError, KeyError, TypeError) as e:
-                server_pending.add(media_id)
-                failed_count += 1
+            except (HTTPError, ValueError, KeyError, TypeError) as exc:
+                if isinstance(exc, HTTPStatusError) and exc.response.status_code == 404:
+                    return True
                 logger.error(
                     "撤销账户 NSFW 权限失败: server_id={}, media_id={}, err={}",
-                    server_id,
+                    server.id,
                     media_id,
-                    e,
+                    exc,
                 )
-
-        if not server_pending:
-            pending.pop(server_id, None)
-
-        return revoked_count, failed_count
+                return False
+        return True
 
     async def sync_server_default_user_policy(self, server_id: int) -> Result:
         """将指定服务器配置的默认 UserPolicy 同步应用至该服全部存量媒体账号
@@ -2223,8 +2248,8 @@ class AccountService:
         if not client:
             return Result(False, "服务器连接失败。")
 
-        media_info = await client.get_user_info(media_user.media_id)
-        if not isinstance(media_info, User):
+        media_info, _ = await self._fetch_external_user(client, media_user.media_id)
+        if media_info is None:
             return Result(False, "操作失败，无法获取您的账户信息，请联系管理员。")
 
         try:
@@ -2259,37 +2284,27 @@ class AccountService:
         Args:
             user_id (int): 用户的 Telegram ID
         """
-        media_user = await self.media_repo.get_by_id(user_id, server_id)
-        if media_user is None:
-            return Result(False, "未找到该账户")
+        async with get_account_lock(user_id, server_id):
+            await self.media_repo.end_clean_read_tx()
+            media_user = await self.media_repo.get_by_id(user_id, server_id, fresh=True)
+            if media_user is None:
+                return Result(False, "未找到该账户")
 
-        client = self.media_clients.get(server_id)
-        if not client:
-            return Result(False, "服务器连接失败。")
+            client = self.media_clients.get(server_id)
+            if not client:
+                return Result(False, "服务器连接失败。")
 
-        try:
-            await client.delete_user(media_user.media_id)
-        except HTTPStatusError as e:
-            if e.response.status_code != 404:
-                logger.error(
-                    "删除账户失败: user_id={}, server_id={}, status={}",
-                    user_id,
-                    server_id,
-                    e.response.status_code,
-                )
+            if not await delete_external_account(
+                client,
+                media_id=media_user.media_id,
+                user_id=user_id,
+                server_id=server_id,
+            ):
                 return Result(False, "账户删除失败，请联系管理员。")
-            logger.info(
-                "媒体服务器账户已不存在(404)，清理本地记录: user_id={}, server_id={}",
-                user_id,
-                server_id,
-            )
-        except HTTPError:
-            logger.error("删除账户失败: user_id={}, server_id={}", user_id, server_id)
-            return Result(False, "账户删除失败，请联系管理员。")
 
-        await self.media_repo.delete(media_user)
-        remove_account_lifecycle_jobs(self._get_scheduler(), user_id, server_id)
-        return Result(True, "账户已成功删除。")
+            await self.media_repo.delete(media_user)
+            remove_account_lifecycle_jobs(self._get_scheduler(), user_id, server_id)
+            return Result(True, "账户已成功删除。")
 
     async def release_traffic_suspensions(
         self,
@@ -3452,30 +3467,12 @@ class AccountService:
                 )
                 return "retryable_error"
 
-            try:
-                await client.delete_user(fresh_user.media_id)
-            except HTTPStatusError as e:
-                if e.response.status_code == 404:
-                    logger.info(
-                        "媒体服务器账户已不存在(404)，清理已过期封禁媒体账号本地记录: {} (ID: {})",
-                        fresh_user.id,
-                        fresh_user.media_id,
-                    )
-                else:
-                    logger.error(
-                        "删除已过期封禁媒体账号失败，保留本地记录以便重试: {} (ID: {})，状态码: {}",
-                        fresh_user.id,
-                        fresh_user.media_id,
-                        e.response.status_code,
-                    )
-                    return "retryable_error"
-            except (HTTPError, Exception) as e:
-                logger.error(
-                    "删除已过期封禁媒体账号失败，保留本地记录以便重试: {} (ID: {})，错误: {}",
-                    fresh_user.id,
-                    fresh_user.media_id,
-                    e,
-                )
+            if not await delete_external_account(
+                client,
+                media_id=fresh_user.media_id,
+                user_id=user_id,
+                server_id=server_id,
+            ):
                 return "retryable_error"
 
             fresh_srv = await self.server_repo.get_by_id(server_id, fresh=True)

@@ -75,7 +75,7 @@ class UserRewardEligibility:
 
     user_id: int
     points_enabled: bool
-    signup_servers: list[ServerInstance]
+    signup_servers: list[int]
     renew_code_targets: list[tuple[int, int, datetime, bool, str]]
     extend_targets: list[tuple[int, int, datetime, bool, str]]
     traffic_targets: list[tuple[int, int, bool, TrafficBalance, str]]
@@ -295,7 +295,7 @@ class CommunityRewardService:
 
         # 注册码仅面向用户尚未注册且处于 DEFAULT（积分与激活码注册）模式的已连接媒体服务器
         signup_servers = [
-            srv
+            sid
             for sid, srv in enabled_media_servers.items()
             if sid in self.media_clients
             and srv.registration_mode == RegistrationMode.DEFAULT
@@ -395,7 +395,7 @@ class CommunityRewardService:
         if code_type == "signup":
             if not eligibility.signup_servers:
                 return None
-            target_server = choice_fn(eligibility.signup_servers)
+            chosen_sid = choice_fn(eligibility.signup_servers)
             code_name = "注册码"
             resolved_label = label or "注册码奖励"
         else:
@@ -411,13 +411,12 @@ class CommunityRewardService:
                 ),
             )
             chosen_sid = choice_fn(bucket)[1]
-            target_server = await self.server_repo.get_by_id(chosen_sid, fresh=True)
-            if target_server is None or not target_server.is_enabled:
-                return None
             code_name = "续期码"
             resolved_label = label or "续期码奖励"
 
-        if target_server.id is None:
+        # 资格快照仅保存服务器 ID：前一项奖励失败回滚后，快照中的 ORM 对象会过期而无法读取
+        target_server = await self.server_repo.get_by_id(chosen_sid, fresh=True)
+        if target_server is None or not target_server.is_enabled:
             return None
 
         server_name = str(target_server.name)
