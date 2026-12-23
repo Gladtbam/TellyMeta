@@ -13,3 +13,7 @@ updates:
     directory: "/web"
     schedule:
       interval: "weekly"
+    ignore:
+      # openapi-typescript 仅支持 TypeScript 5.x，待其支持新版后移除
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
