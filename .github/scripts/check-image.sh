@@ -38,7 +38,15 @@ if [ "$variant" = "postgres" ]; then
     database_url="postgresql+asyncpg://postgres:check@$name-db:5432/tellymeta"
 fi
 
-docker run -d --name "$name" --network "$network" -p 127.0.0.1::5080 \
+# PostgreSQL 版检查未设置 PUID 的旧部署方式，其余检查以普通用户运行
+expected_uid=0
+user_options=()
+if [ "$variant" != "postgres" ]; then
+    expected_uid=1000
+    user_options=(-e PUID=1000 -e PGID=1000)
+fi
+
+docker run -d --name "$name" "${user_options[@]}" --network "$network" -p 127.0.0.1::5080 \
     -v "$PWD/tests:/app/tests:ro" \
     -e telegram_api_id=1 \
     -e telegram_api_hash=check \
@@ -59,6 +67,9 @@ for _ in $(seq 90); do
 done
 [ "$running" = "true" ] || fail "程序启动后退出"
 [ "$health" = "healthy" ] || fail "健康检查未通过，状态为 $health"
+
+uid=$(docker exec "$name" awk '/^Uid:/ { print $2 }' /proc/1/status)
+[ "$uid" = "$expected_uid" ] || fail "程序以用户 $uid 运行，应为 $expected_uid"
 
 address=$(docker port "$name" 5080/tcp | head -n 1)
 page=$(curl -fsS "http://$address/webapp/") || fail "小程序页面无法打开"

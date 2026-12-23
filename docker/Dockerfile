@@ -35,6 +35,7 @@ FROM python:slim-trixie
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     TZ=Asia/Shanghai \
+    TELLYMETA_SYSTEM_DIRS=1 \
     PATH="/app/.venv/bin:$PATH"
 
 WORKDIR /app
@@ -51,7 +52,8 @@ COPY --from=builder /app/.venv /app/.venv
 COPY . .
 COPY --from=web /web/dist ./web/dist
 
-RUN mkdir -p /var/lib/tellymeta /var/log/tellymeta
+RUN mkdir -p /var/lib/tellymeta /var/log/tellymeta \
+    && install -m 755 docker/entrypoint.sh /usr/local/bin/tellymeta-entrypoint
 
 VOLUME ["/var/lib/tellymeta", "/var/log/tellymeta"]
 
@@ -61,4 +63,6 @@ EXPOSE 5080
 HEALTHCHECK --interval=30s --timeout=10s --start-period=2m --start-interval=5s --retries=3 \
     CMD curl -fsS --noproxy '*' --max-time 8 "http://127.0.0.1:${port:-${PORT:-5080}}/healthz"
 
+# 按 PUID / PGID 切换为普通用户后再启动
+ENTRYPOINT ["tellymeta-entrypoint"]
 CMD ["python", "main.py"]

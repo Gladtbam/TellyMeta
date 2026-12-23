@@ -22,4 +22,7 @@ services:
     
     environment:
       - TZ=Asia/Shanghai
+      # 运行程序的用户与组，应与媒体文件的所有者一致，可用 id emby 等命令查看
+      - PUID=1000
+      - PGID=1000
       # 如果不使用 .env 文件，可以在这里覆盖默认配置

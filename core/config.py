@@ -8,6 +8,13 @@ from loguru import logger
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def _uses_system_dirs() -> bool:
+    """以 root 运行或位于容器中时，使用 /var/lib 与 /var/log 下的目录"""
+    return bool(os.environ.get("TELLYMETA_SYSTEM_DIRS")) or (
+        hasattr(os, "geteuid") and os.geteuid() == 0
+    )
+
+
 def get_data_dir() -> Path:
     """获取数据目录（优先使用配置项，否则按操作系统标准路径解析）"""
     configured = (get_settings().data_dir or "").strip()
@@ -20,11 +27,7 @@ def get_data_dir() -> Path:
         return base / "TellyMeta" / "data"
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "TellyMeta"
-    if (
-        hasattr(os, "geteuid")
-        and os.geteuid() == 0
-        and not os.environ.get("XDG_DATA_HOME")
-    ):
+    if _uses_system_dirs() and not os.environ.get("XDG_DATA_HOME"):
         return Path("/var/lib/tellymeta")
     xdg_data = Path(
         os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")
@@ -44,11 +47,7 @@ def get_logs_dir() -> Path:
         return base / "TellyMeta" / "logs"
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Logs" / "TellyMeta"
-    if (
-        hasattr(os, "geteuid")
-        and os.geteuid() == 0
-        and not os.environ.get("XDG_STATE_HOME")
-    ):
+    if _uses_system_dirs() and not os.environ.get("XDG_STATE_HOME"):
         return Path("/var/log/tellymeta")
     xdg_state = Path(
         os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state")
@@ -135,6 +134,7 @@ class Settings(BaseSettings):
 
     log_level: str = "INFO"
     timezone: str = "Asia/Shanghai"
+    listen_host: str = "0.0.0.0"
     port: int = 5080
     proxy: str = ""
     telegram_api_id: int = 0

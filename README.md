@@ -74,6 +74,8 @@
           - ./logs:/var/log/tellymeta
         environment:
           - TZ=Asia/Shanghai
+          - PUID=1000 # 运行程序的用户，见下方说明
+          - PGID=1000
         env_file:
           - .env
     ```
@@ -82,7 +84,13 @@
 > **端口默认只对本机开放**：`5080` 是未加密的 HTTP 端口，请由 Nginx 提供 HTTPS 访问，不要直接暴露到公网。
 > * Emby、Sonarr 等在其他容器或机器上时，Webhook 请填写 Nginx 的 HTTPS 地址；与 TellyMeta 在同一 Docker 网络内也可填写 `http://tellymeta:5080`。
 > * 必须让其他机器直接访问时，才把端口改为 `"5080:5080"`，并用防火墙限制来源。Docker 发布的端口通常不受 `ufw` 规则限制，请在云服务器安全组或 `DOCKER-USER` 链中设置。
-> * 直接用 Python 运行时，程序会监听所有网卡，请用防火墙禁止外部访问 `5080` 与 `5140/udp`。
+> * 直接用 Python 运行时，程序默认监听所有网卡。Nginx 在同一台机器时，请在 `.env` 中设置 `listen_host=127.0.0.1`，否则用防火墙禁止外部访问 `5080` 与 `5140/udp`。
+
+> [!NOTE]
+> **运行用户**：`PUID` 与 `PGID` 应与媒体文件的所有者一致（可用 `id emby` 查看），否则无法合并 MKV、写入 NFO 与字幕。
+> * 启动时会自动把数据与日志目录的归属改为该用户，已有部署直接加上这两项再重建容器即可；`backup_copy_dir` 指定的目录需要自行授权。
+> * 需要额外的组权限时，使用 compose 的 `group_add`。
+> * 不设置 `PUID` 时仍以 root 运行，不建议。
 
 > [!WARNING]
 > **从 v1 升级到 v2**：容器内默认数据与日志挂载路径已从 `/app/data`、`/app/logs` 变更为 `/var/lib/tellymeta` 与 `/var/log/tellymeta`。升级前请务必修改 `docker-compose.yaml` 中的挂载路径，否则将无法读取旧版数据库与 Session 文件。
@@ -209,32 +217,90 @@ python main.py
 
 #### 6. systemd 服务
 
+以下以安装在 `/opt/TellyMeta`、使用 `emby` 用户运行为例。
+
+**准备运行环境**：uv 默认把 Python 装在当前用户的主目录中，服务用户可能无权读取，因此改装到公共目录。如果已有 `.venv`，请先删除再执行。
+
 ```bash
-cat << EOF | sudo tee /etc/systemd/system/tellymeta.service
+cd /opt/TellyMeta
+sudo env UV_PYTHON_INSTALL_DIR=/opt/uv-python "$(command -v uv)" sync --no-dev --extra sqlite
+sudo chown root:emby .env && sudo chmod 640 .env
+```
+
+**设置数据目录**：全新部署时在 `.env` 中填写以下几项，目录由 systemd 自动创建。
+
+```ini
+data_dir = '/var/lib/tellymeta'
+log_dir = '/var/log/tellymeta'
+# Nginx 在同一台机器时，只允许本机访问
+listen_host = '127.0.0.1'
+```
+
+> [!WARNING]
+> 已有部署不要直接修改 `data_dir`，否则程序会使用新目录中的空数据库。请保持原来的设置，或先停止服务，把原目录中的全部文件移动到新目录后再修改。
+
+**创建服务**：将 `User` 与 `Group` 改为 Emby / Jellyfin 的服务用户，程序才能读写媒体文件。
+
+```bash
+sudo tee /etc/systemd/system/tellymeta.service << 'EOF'
 [Unit]
 Description=TellyMeta
-After=syslog.target network.target
+Wants=network-online.target
+After=network-online.target postgresql.service
 
 [Service]
-WorkingDirectory=/opt/TellyMeta
-Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-User=<建议使用 Emby/Jellyfin 服务用户>
-Group=<建议使用 Emby/Jellyfin 服务用户组>
+Type=simple
+User=emby
+Group=emby
 UMask=0002
+WorkingDirectory=/opt/TellyMeta
+ExecStart=/opt/TellyMeta/.venv/bin/python main.py
 Restart=on-failure
 RestartSec=5
-Type=simple
-ExecStart=uv run main.py
 SuccessExitStatus=143
+
+# 自动创建 /var/lib/tellymeta 与 /var/log/tellymeta，归上面的用户所有
+StateDirectory=tellymeta
+StateDirectoryMode=0750
+LogsDirectory=tellymeta
+LogsDirectoryMode=0750
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
 
 [Install]
 WantedBy=multi-user.target
 EOF
-```
 
-```bash
 sudo systemctl daemon-reload
 sudo systemctl enable --now tellymeta
+```
+
+**查看状态与日志**：
+
+```bash
+systemctl status tellymeta
+journalctl -u tellymeta -f
+curl -fsS http://127.0.0.1:5080/healthz
+```
+
+**执行维护命令**：需要以服务用户的身份运行，例如立即备份：
+
+```bash
+cd /opt/TellyMeta && sudo -u emby .venv/bin/python -m scripts.backup_db
+```
+
+**更新版本**：
+
+```bash
+cd /opt/TellyMeta
+sudo -u emby .venv/bin/python -m scripts.backup_db
+sudo systemctl stop tellymeta
+sudo git pull
+sudo env UV_PYTHON_INSTALL_DIR=/opt/uv-python "$(command -v uv)" sync --no-dev --extra sqlite
+(cd web && sudo npm ci && sudo npm run build)
+sudo systemctl start tellymeta
 ```
 
 ---
@@ -247,7 +313,7 @@ sudo systemctl enable --now tellymeta
 
 | 运行环境 | 默认数据目录 (`data_dir`) | 默认日志目录 (`log_dir`) |
 | :--- | :--- | :--- |
-| **Linux (`root` / Docker)** | `/var/lib/tellymeta` | `/var/log/tellymeta` |
+| **Docker / Linux (`root`)** | `/var/lib/tellymeta` | `/var/log/tellymeta` |
 | **Linux (非 root 用户 / XDG)** | `~/.local/share/tellymeta` | `~/.local/state/tellymeta/logs` |
 | **macOS** | `~/Library/Application Support/TellyMeta` | `~/Library/Logs/TellyMeta` |
 | **Windows** | `%LOCALAPPDATA%\TellyMeta\data` | `%LOCALAPPDATA%\TellyMeta\logs` |
@@ -338,6 +404,8 @@ openssl rand -base64 32 | tr '+/' '-_'
 log_level=INFO
 # 服务运行端口
 port=5080
+# 监听地址；用 Python 直接部署且 Nginx 在同一台机器时建议改为 127.0.0.1，Docker 部署不要修改
+# listen_host=0.0.0.0
 # 业务与展示时区（用于定时任务、自然日/月边界、日志与 Telegram 文本展示；数据库底层统一按 UTC 存储）
 timezone=Asia/Shanghai
 # 代理设置 (可选)
@@ -397,66 +465,70 @@ telegram_webapp_url=https://your-public-domain.com
 ### Nginx 配置
 
 #### 1. 小程序与 Webhook 反向代理
+
+将 `bot.example.com` 换成 `telegram_webapp_url` 中的域名，并填写证书路径。Telegram 只能打开 HTTPS 页面，且证书必须受信任，不能使用自签名证书。
+
 ```nginx
-location / {
-    # 代理到 TellyMeta 的端口 (默认为 5080)
-    # 如果 Nginx 和 TellyMeta 在同一台宿主机，使用 127.0.0.1
-    # 如果在 Docker 网络内部互通，使用容器名 (例如 http://tellymeta:5080)
-    proxy_pass http://127.0.0.1:5080;
+server {
+    listen 80;
+    listen [::]:80;
+    server_name bot.example.com;
+    return 301 https://$server_name$request_uri;
+}
 
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name bot.example.com;
 
-    proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
+    ssl_certificate     /etc/letsencrypt/live/bot.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/bot.example.com/privkey.pem;
 
-    proxy_read_timeout 300s;
-    proxy_connect_timeout 75s;
+    # 与程序的上限一致，超过 4 MB 的请求由 Nginx 直接拒绝
+    client_max_body_size 4m;
+
+    location / {
+        # Nginx 与 TellyMeta 在同一 Docker 网络内时，改为 http://tellymeta:5080
+        proxy_pass http://127.0.0.1:5080;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        # 只传递 Nginx 看到的真实地址，丢弃客户端自己填写的内容
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+    }
 }
 ```
 
-#### 2. 流媒体流量采集 JSON syslog 上报（可选）
-若在管理后台开启了「Nginx 流量采集与配额」（默认监听 `0.0.0.0:5140/udp`，可在设置中调整监听地址、端口与内存刷盘间隔），请在 Nginx 主配置的 `http` 块中定义 `log_format`，并在 Emby/Jellyfin 对应的 `server`（或 `location`）块启用 `access_log syslog:...` 推送。
+> [!NOTE]
+> * 不要为该站点添加 `X-Frame-Options` 或限制 `frame-ancestors` 的响应头，否则网页版 Telegram 无法打开小程序。
+> * 请使用独立的域名或子域名，不支持部署在子路径下。
+> * Emby、Sonarr 等的 Webhook 使用小程序中复制的 HTTPS 地址即可，不需要额外配置。
 
-TellyMeta 会按 **`server_id` -> `server_name`（后台配置的服务器名称） -> `host`（反代域名与后台 URL 匹配）** 的顺序自动归属服务器；单服默认可直接按 `host` 匹配：
+修改后检查并重新加载：
 
-```nginx
-# 在 http {} 中定义（默认由 host 自动匹配后台对应服务器）
-log_format tellymeta_traffic escape=json
-    '{"timestamp":"$time_iso8601",'
-    '"http_ip":"$remote_addr",'
-    '"method":"$request_method",'
-    '"url":"$request_uri",'
-    '"status":$status,'
-    '"body_bytes_sent":$body_bytes_sent,'
-    '"host":"$http_host",'
-    '"http_range":"$http_range",'
-    '"http_user_agent":"$http_user_agent",'
-    '"http_x_emby_token":"$http_x_emby_token",'
-    '"http_x_mediabrowser_token":"$http_x_mediabrowser_token",'
-    '"http_x_emby_device_id":"$http_x_emby_device_id",'
-    '"http_x_mediabrowser_device_id":"$http_x_mediabrowser_device_id",'
-    '"http_authorization":"$http_authorization",'
-    '"http_x_emby_authorization":"$http_x_emby_authorization"}';
-
-# 在对应 Emby/Jellyfin 的 server {} 块中启用：
-access_log syslog:server=127.0.0.1:5140,facility=local7,tag=tellymeta tellymeta_traffic;
+```bash
+sudo nginx -t && sudo systemctl reload nginx
 ```
 
-若单台 Nginx 反代多台媒体服务器，且外网域名与后台内网地址不一致或需显式指定归属，可在 JSON 中额外附带 `server_id` 或 `server_name`：
+#### 2. 流媒体流量采集（可选）
+
+在小程序的系统设置中开启「采集流量」后，Nginx 把 Emby / Jellyfin 的访问日志以 JSON 格式通过 UDP 发给 TellyMeta，用于统计每个账号的流量。
+
+在 `http` 块中定义日志格式（例如保存为 `/etc/nginx/conf.d/tellymeta-log.conf`）：
 
 ```nginx
-# 方式一（推荐）：在 http {} 用 map 按域名映射到 TellyMeta 后台服务器 ID，共用同一份 log_format
-map $http_host $tellymeta_server_id {
+# 站点对应的服务器 ID（见小程序的服务器设置），填写 server_name 中的第一个域名
+# 没有列出的站点按后台填写的服务器地址自动匹配
+map $server_name $tellymeta_server_id {
     default "";
-    "emby1.example.com"    "1";
-    "jellyfin.example.com" "2";
+    # emby.example.com     1;
+    # jellyfin.example.com 2;
 }
 
-log_format tellymeta_multi escape=json
+log_format tellymeta escape=json
     '{"timestamp":"$time_iso8601",'
     '"server_id":"$tellymeta_server_id",'
     '"http_ip":"$remote_addr",'
@@ -464,7 +536,7 @@ log_format tellymeta_multi escape=json
     '"url":"$request_uri",'
     '"status":$status,'
     '"body_bytes_sent":$body_bytes_sent,'
-    '"host":"$http_host",'
+    '"host":"$server_name",'
     '"http_range":"$http_range",'
     '"http_user_agent":"$http_user_agent",'
     '"http_x_emby_token":"$http_x_emby_token",'
@@ -473,33 +545,22 @@ log_format tellymeta_multi escape=json
     '"http_x_mediabrowser_device_id":"$http_x_mediabrowser_device_id",'
     '"http_authorization":"$http_authorization",'
     '"http_x_emby_authorization":"$http_x_emby_authorization"}';
-
-# 在各个媒体站点的 server {} 块中引用：
-# access_log syslog:server=127.0.0.1:5140,facility=local7,tag=tellymeta tellymeta_multi;
-
-# 方式二：若多服共享同域名或需按 server_name 标识，可在 http {} 为各服分别声明固定格式
-log_format tellymeta_emby1 escape=json
-    '{"timestamp":"$time_iso8601",'
-    '"server_id":1,'
-    '"server_name":"Emby主服",'
-    '"http_ip":"$remote_addr",'
-    '"method":"$request_method",'
-    '"url":"$request_uri",'
-    '"status":$status,'
-    '"body_bytes_sent":$body_bytes_sent,'
-    '"host":"$http_host",'
-    '"http_range":"$http_range",'
-    '"http_user_agent":"$http_user_agent",'
-    '"http_x_emby_token":"$http_x_emby_token",'
-    '"http_x_mediabrowser_token":"$http_x_mediabrowser_token",'
-    '"http_x_emby_device_id":"$http_x_emby_device_id",'
-    '"http_x_mediabrowser_device_id":"$http_x_mediabrowser_device_id",'
-    '"http_authorization":"$http_authorization",'
-    '"http_x_emby_authorization":"$http_x_emby_authorization"}';
-
-# 在对应 server {} 或 location {} 块中单独指定：
-# access_log syslog:server=127.0.0.1:5140,facility=local7,tag=tellymeta tellymeta_emby1;
 ```
+
+再在 Emby / Jellyfin 站点的 `server` 块中发送日志：
+
+```nginx
+access_log /var/log/nginx/access.log;
+access_log syslog:server=127.0.0.1:5140,facility=local7,tag=tellymeta tellymeta;
+```
+
+* **保留第一行**：`server` 块中只要出现 `access_log`，就不再继承外层的设置，去掉第一行会导致该站点不再写入日志文件。
+* **何时填写服务器 ID**：后台填写的服务器地址是内网地址（如 `http://127.0.0.1:8096`）时，无法按域名自动匹配，需要在 `map` 中填写。
+* **多台服务器共用一个域名**：在各自的 `location` 中用 `set $tellymeta_server_id 1;` 指定。
+* **监听地址**：默认为 `0.0.0.0:5140`，可在小程序的「流量采集与配额」页面修改。程序不验证日志来源，用 Python 直接部署且 Nginx 在同一台机器时，请把监听地址改为 `127.0.0.1`。
+* **Docker 部署**：监听地址保持 `0.0.0.0`，并在 `docker-compose.yaml` 中放开 `127.0.0.1:5140:5140/udp`。
+* **日志内容**：其中包含用户的登录令牌，不要通过公网发送。
+
 ---
 
 ## 📝 指令手册
