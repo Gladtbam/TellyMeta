@@ -27,6 +27,11 @@ const BIND_NAMES: Record<string, string> = {
   account_lifecycle: 'lifecycle',
 }
 
+interface Option<T> {
+  value: T
+  label: string
+}
+
 /** 一条可编辑的通知路由，全局与单台服务器共用。 */
 export interface RouteItem {
   category: string
@@ -39,13 +44,30 @@ export interface RouteItem {
   /** 供选择的投递目标。 */
   targets: string[]
   supportsEscalation: boolean
-  events: { value: string; label: string }[]
+  /** 可指定为接收人的管理员。 */
+  admins: Option<number>[]
+  events: Option<string>[]
   bindCommand: string
   status: { text: string; tone: Tone }
 }
 
-function describeTarget(config: NotificationRoute | null, mode: string): string {
+/** 路由指定的接收人；已失去权限的管理员不再计入，结果为空表示发给全部管理员。 */
+export const selectedAdmins = (config: NotificationRoute | null, admins: Option<number>[]) =>
+  (config?.admin_ids ?? []).filter((id) => admins.some((admin) => admin.value === id))
+
+/** 管理员选项；重名时附上 ID 以便区分。 */
+const adminOptions = ({ admins }: NotificationRoutes): Option<number>[] =>
+  admins.map(({ id, name }) => ({
+    value: id,
+    label: admins.some((other) => other.id !== id && other.name === name) ? `${name}（${id}）` : name,
+  }))
+
+function describeTarget(config: NotificationRoute | null, mode: string, admins: Option<number>[]): string {
   if (mode === 'forum_topic' && config?.target_topic_id) return `话题 ${config.target_topic_id}`
+  if (mode === 'admin_dm_group') {
+    const count = selectedAdmins(config, admins).length
+    if (count) return `${ROUTE_TARGETS[mode]} · ${count} 人`
+  }
   return ROUTE_TARGETS[mode] ?? mode
 }
 
@@ -55,6 +77,7 @@ const eventOptions = (meta: RouteCategoryMeta, serverType?: string) =>
     .map((event) => ({ value: event.event, label: event.label }))
 
 export function globalRouteItems(data: NotificationRoutes): RouteItem[] {
+  const admins = adminOptions(data)
   return data.categories.map((meta) => {
     const config = data.global_routes.find((route) => route.category === meta.category) ?? null
     const mode = config?.target_type ?? 'disabled'
@@ -67,9 +90,10 @@ export function globalRouteItems(data: NotificationRoutes): RouteItem[] {
       config,
       targets: meta.allowed_target_types,
       supportsEscalation: meta.supports_escalate_admin_dm,
+      admins,
       events: eventOptions(meta),
       bindCommand: `/bind global ${meta.category}`,
-      status: { text: describeTarget(config, mode), tone: mode === 'disabled' ? 'neutral' : 'ok' },
+      status: { text: describeTarget(config, mode, admins), tone: mode === 'disabled' ? 'neutral' : 'ok' },
     }
   })
 }
@@ -79,6 +103,7 @@ export function serverRouteItems(
   server: { id: number; server_type: string },
 ): RouteItem[] {
   const states = data.servers.find((item) => item.server_id === server.id)?.categories ?? {}
+  const admins = adminOptions(data)
   const metas = data.server_categories?.length ? data.server_categories : data.categories
 
   return (SERVER_CATEGORIES[server.server_type] ?? []).flatMap((category) => {
@@ -103,20 +128,31 @@ export function serverRouteItems(
       config,
       targets: inherits ? ['inherit', ...meta.allowed_target_types] : meta.allowed_target_types,
       supportsEscalation: meta.supports_escalate_admin_dm,
+      admins,
       events: eventOptions(meta, server.server_type),
       bindCommand: `/bind ${server.id} ${BIND_NAMES[category]}`,
       status: {
-        text: mode === 'inherit' ? '跟随全局' : describeTarget(config, mode),
+        text: mode === 'inherit' ? '跟随全局' : describeTarget(config, mode, admins),
         tone: mode === 'inherit' || mode === 'disabled' ? 'neutral' : 'ok',
       },
     }
   })
 }
 
-/** 将测试接口返回的投递目标编码（如 `forum_topic:-100:8`）转换为文字。 */
-export function describeDeliveredTarget(raw: string): string {
-  const [kind = '', chat, topic] = raw.split(':')
-  if (kind === 'forum_topic' && chat && topic) return `群内话题（${chat} / ${topic}）`
-  const label = ROUTE_TARGETS[kind] ?? raw
-  return chat && ROUTE_TARGETS[kind] ? `${label}（${chat}）` : label
+/** 将测试接口返回的投递目标编码（如 `forum_topic:-100:8`、`admin_dm:5`）转换为文字。 */
+export function describeDeliveredTarget(raw: string, admins: Option<number>[]): string {
+  const [kind, chat, topic] = raw.split(':')
+  if (!chat) return raw
+  switch (kind) {
+    case 'main_chat':
+      return `主群（${chat}）`
+    case 'forum_topic':
+      return `群内话题（${chat} / ${topic}）`
+    case 'chat':
+      return `其他群组或频道（${chat}）`
+    case 'admin_dm':
+      return `管理员私聊（${admins.find((admin) => admin.value === Number(chat))?.label ?? chat}）`
+    default:
+      return raw
+  }
 }

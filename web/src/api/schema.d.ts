@@ -2523,6 +2523,8 @@ export interface components {
              * @default false
              */
             escalate_admin_dm: boolean;
+            /** Admin Ids */
+            admin_ids?: number[];
             /** Enabled Events */
             enabled_events?: string[];
             /** Updated At */
@@ -2563,6 +2565,8 @@ export interface components {
              * @default false
              */
             escalate_admin_dm: boolean;
+            /** Admin Ids */
+            admin_ids?: number[];
             /**
              * Message
              * @default 这是一条系统通知通路测试消息。
@@ -2602,6 +2606,8 @@ export interface components {
              * @default false
              */
             escalate_admin_dm: boolean;
+            /** Admin Ids */
+            admin_ids?: number[];
             /** Enabled Events */
             enabled_events?: string[];
         };
@@ -2624,6 +2630,8 @@ export interface components {
             optional_events: {
                 [key: string]: components["schemas"]["OptionalEventOptionDto"][];
             };
+            /** Admins */
+            admins: components["schemas"]["RouteAdminDto"][];
             /** Telegram Chat Id Configured */
             telegram_chat_id_configured: boolean;
             /** Telegram Chat Id */
@@ -3005,6 +3013,16 @@ export interface components {
             library_name: string;
             /** Media Id */
             media_id: number;
+        };
+        /**
+         * RouteAdminDto
+         * @description 可指定为管理员私聊接收人的管理员
+         */
+        RouteAdminDto: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
         };
         /**
          * RouteCategoryLabelOverrideDto

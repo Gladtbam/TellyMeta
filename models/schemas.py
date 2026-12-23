@@ -2,7 +2,14 @@ import math
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveInt,
+    field_validator,
+    model_validator,
+)
 
 from core.economy_policy import (
     BYTES_PER_GIB,
@@ -806,6 +813,15 @@ def _validate_route_target_params(
     raise ValueError(f"不支持的目标类型: {target_type}")
 
 
+def _normalize_route_admin_ids(
+    target_type: NotificationTargetType, escalate_admin_dm: bool, admin_ids: list[int]
+) -> list[int]:
+    """去重并排序指定的管理员；路由不涉及管理员私聊时清空。"""
+    if target_type != NotificationTargetType.ADMIN_DM_GROUP and not escalate_admin_dm:
+        return []
+    return sorted(set(admin_ids))
+
+
 class OptionalEventOptionDto(BaseModel):
     """路由类别下默认关闭的可选事件描述"""
 
@@ -848,6 +864,8 @@ class NotificationRouteDto(BaseModel):
     target_chat_id: int | None = None
     target_topic_id: int | None = None
     escalate_admin_dm: bool = False
+    # 管理员私聊的指定接收人；为空表示全部管理员
+    admin_ids: list[int] = Field(default_factory=list)
     enabled_events: list[str] = Field(default_factory=list)
     updated_at: datetime | None = None
 
@@ -864,6 +882,7 @@ class NotificationRouteUpsertDto(BaseModel):
     target_chat_id: int | None = None
     target_topic_id: int | None = None
     escalate_admin_dm: bool = False
+    admin_ids: list[PositiveInt] = Field(default_factory=list, max_length=100)
     enabled_events: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -900,6 +919,9 @@ class NotificationRouteUpsertDto(BaseModel):
 
         if self.category != NotificationRouteCategory.OPS_ALERT:
             self.escalate_admin_dm = False
+        self.admin_ids = _normalize_route_admin_ids(
+            self.target_type, self.escalate_admin_dm, self.admin_ids
+        )
         return self
 
 
@@ -925,6 +947,13 @@ class ServerRouteOverviewDto(BaseModel):
     categories: dict[str, ServerCategoryRouteStateDto]
 
 
+class RouteAdminDto(BaseModel):
+    """可指定为管理员私聊接收人的管理员"""
+
+    id: int
+    name: str
+
+
 class NotificationRoutesResponse(BaseModel):
     """管理后台通知路由矩阵全量响应"""
 
@@ -934,6 +963,7 @@ class NotificationRoutesResponse(BaseModel):
     categories: list[RouteCategoryMetaDto]
     server_categories: list[RouteCategoryMetaDto] = Field(default_factory=list)
     optional_events: dict[str, list[OptionalEventOptionDto]]
+    admins: list[RouteAdminDto]
     telegram_chat_id_configured: bool
     telegram_chat_id: int | None = None
 
@@ -965,6 +995,7 @@ class NotificationRouteTestRequest(BaseModel):
     target_chat_id: int | None = None
     target_topic_id: int | None = None
     escalate_admin_dm: bool = False
+    admin_ids: list[PositiveInt] = Field(default_factory=list, max_length=100)
     message: str = Field(
         default="这是一条系统通知通路测试消息。",
         max_length=500,
@@ -999,6 +1030,13 @@ class NotificationRouteTestRequest(BaseModel):
             self.target_topic_id = topic_id
         if self.category != NotificationRouteCategory.OPS_ALERT:
             self.escalate_admin_dm = False
+        self.admin_ids = (
+            _normalize_route_admin_ids(
+                self.target_type, self.escalate_admin_dm, self.admin_ids
+            )
+            if self.target_type is not None
+            else []
+        )
         return self
 
 

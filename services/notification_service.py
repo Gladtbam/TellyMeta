@@ -160,6 +160,7 @@ class _ResolvedRouteConfig:
     target_topic_id: int | None
     escalate_admin_dm: bool
     enabled_events: frozenset[str]
+    admin_ids: frozenset[int] = frozenset()  # 为空表示全部管理员
 
 
 _DISABLED_ROUTE = _ResolvedRouteConfig(
@@ -248,6 +249,9 @@ class NotificationService:
                 NotificationRouteRepository.parse_enabled_events(
                     route.enabled_events_json
                 )
+            ),
+            admin_ids=frozenset(
+                NotificationRouteRepository.parse_admin_ids(route.admin_ids_json)
             ),
         )
 
@@ -368,10 +372,8 @@ class NotificationService:
             ),
         )
 
-    async def _resolve_admin_targets(
-        self, session: AsyncSession | None
-    ) -> list[DeliveryTarget]:
-        """汇总数据库管理员与内存 ``app.state.admin_ids``，返回各管理员的私聊目标。"""
+    async def get_admin_ids(self, session: AsyncSession | None = None) -> set[int]:
+        """汇总数据库管理员与内存 ``app.state.admin_ids``，返回当前全部管理员 ID。"""
         admin_ids = set(_safe_int_ids(getattr(self.app.state, "admin_ids", None)))
         try:
             async with self.runtime.db_session(session) as db:
@@ -380,6 +382,24 @@ class NotificationService:
                 )
         except (SQLAlchemyError, OSError) as exc:
             logger.warning("查询管理员 ID 失败: {}", exc)
+        return admin_ids
+
+    async def _resolve_admin_targets(
+        self, selected: frozenset[int], session: AsyncSession | None
+    ) -> list[DeliveryTarget]:
+        """返回管理员私聊目标；``selected`` 为空时包含全部管理员。
+
+        已失去管理员权限的指定接收人不再投递；若指定的人均已失去权限，
+        则改发全部管理员，避免告警无人接收。
+        """
+        admin_ids = await self.get_admin_ids(session)
+        if selected:
+            if active := admin_ids & selected:
+                admin_ids = active
+            else:
+                logger.warning(
+                    "通知指定的管理员均已失去权限，改发全部管理员: {}", sorted(selected)
+                )
         return [
             DeliveryTarget(
                 chat_id=admin_id, reply_to=None, label=f"admin_dm:{admin_id}"
@@ -418,7 +438,9 @@ class NotificationService:
                 if chat_id := route_cfg.target_chat_id:
                     targets.append(DeliveryTarget(chat_id, None, f"chat:{chat_id}"))
             case NotificationTargetType.ADMIN_DM_GROUP:
-                targets.extend(await self._resolve_admin_targets(session))
+                targets.extend(
+                    await self._resolve_admin_targets(route_cfg.admin_ids, session)
+                )
 
         if (
             category == NotificationRouteCategory.OPS_ALERT
@@ -426,7 +448,9 @@ class NotificationService:
             and route_cfg.escalate_admin_dm
             and route_cfg.target_type != NotificationTargetType.ADMIN_DM_GROUP
         ):
-            targets.extend(await self._resolve_admin_targets(session))
+            targets.extend(
+                await self._resolve_admin_targets(route_cfg.admin_ids, session)
+            )
 
         # 按 (chat_id, reply_to) 去重，防止管理员私聊与主目标重复发送
         unique: dict[tuple[int | str, int | None], DeliveryTarget] = {}
@@ -844,6 +868,7 @@ class NotificationService:
         target_chat_id: int | None = None,
         target_topic_id: int | None = None,
         escalate_admin_dm: bool = False,
+        admin_ids: Iterable[int] = (),
         operator_name: str = "",
         target_description: str = "",
         message: str = "这是一条系统通知通路测试消息。",
@@ -864,6 +889,7 @@ class NotificationService:
                 target_topic_id=target_topic_id,
                 escalate_admin_dm=bool(escalate_admin_dm),
                 enabled_events=frozenset(),
+                admin_ids=frozenset(admin_ids),
             )
 
         effective_desc = target_description or route_cfg.target_type.value

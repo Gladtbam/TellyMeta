@@ -69,6 +69,19 @@ class NotificationRouteRepository:
             return None
         return json.dumps(cleaned, ensure_ascii=False)
 
+    @staticmethod
+    def parse_admin_ids(raw_json: str | None) -> list[int]:
+        """解析路由指定的管理员 ID；返回空列表表示未指定，即发给全部管理员。"""
+        if not raw_json:
+            return []
+        try:
+            parsed = json.loads(raw_json)
+        except ValueError:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        return sorted({item for item in parsed if type(item) is int and item > 0})
+
     async def get_all_routes(self) -> Sequence[NotificationRoute]:
         """获取全部全局与单服覆盖路由规则"""
         stmt = (
@@ -123,9 +136,12 @@ class NotificationRouteRepository:
         escalate_admin_dm: bool = False,
         enabled_events_json: str | None = None,
         enabled_events: Sequence[str] | None = None,
+        admin_ids: Sequence[int] = (),
         now: datetime | None = None,
     ) -> NotificationRoute:
         """创建或更新一条全局或单服覆盖路由规则并提交事务
+
+        ``admin_ids`` 限定管理员私聊的接收人，为空表示发给全部管理员。
 
         Raises:
             ValueError: 当作用域与 ``server_id`` 约束不匹配或枚举取值非法时抛出。
@@ -138,40 +154,44 @@ class NotificationRouteRepository:
         if normalized_scope == NotificationRouteScope.SERVER and server_id is None:
             raise ValueError("单服覆盖路由规则必须指定 server_id")
 
-        effective_now = to_utc(now) if now is not None else utc_now()
-        serialized_events = (
-            self.serialize_enabled_events(enabled_events)
-            if enabled_events is not None
-            else enabled_events_json
-        )
+        values = {
+            "target_type": normalized_target,
+            "target_chat_id": target_chat_id,
+            "target_topic_id": target_topic_id,
+            "escalate_admin_dm": bool(escalate_admin_dm),
+            "enabled_events_json": (
+                self.serialize_enabled_events(enabled_events)
+                if enabled_events is not None
+                else enabled_events_json
+            ),
+            "admin_ids_json": (
+                json.dumps(sorted(set(admin_ids))) if admin_ids else None
+            ),
+            "updated_at": to_utc(now) if now is not None else utc_now(),
+        }
 
-        existing = await self.get_route(
-            scope_type=normalized_scope,
-            category=normalized_cat,
-            server_id=server_id,
-            fresh=True,
-        )
-        if existing is not None:
-            existing.target_type = normalized_target
-            existing.target_chat_id = target_chat_id
-            existing.target_topic_id = target_topic_id
-            existing.escalate_admin_dm = bool(escalate_admin_dm)
-            existing.enabled_events_json = serialized_events
-            existing.updated_at = effective_now
-            await self.session.commit()
-            await self.session.refresh(existing)
+        async def update_existing() -> NotificationRoute | None:
+            existing = await self.get_route(
+                scope_type=normalized_scope,
+                category=normalized_cat,
+                server_id=server_id,
+                fresh=True,
+            )
+            if existing is not None:
+                for name, value in values.items():
+                    setattr(existing, name, value)
+                await self.session.commit()
+                await self.session.refresh(existing)
             return existing
+
+        if (updated := await update_existing()) is not None:
+            return updated
 
         route = NotificationRoute(
             scope_type=normalized_scope,
             server_id=server_id,
             category=normalized_cat,
-            target_type=normalized_target,
-            target_chat_id=target_chat_id,
-            target_topic_id=target_topic_id,
-            escalate_admin_dm=bool(escalate_admin_dm),
-            enabled_events_json=serialized_events,
-            updated_at=effective_now,
+            **values,
         )
         self.session.add(route)
         try:
@@ -179,23 +199,9 @@ class NotificationRouteRepository:
         except IntegrityError:
             # 并发写入同一路由键时回滚并改走更新分支，保证幂等
             await self.session.rollback()
-            existing = await self.get_route(
-                scope_type=normalized_scope,
-                category=normalized_cat,
-                server_id=server_id,
-                fresh=True,
-            )
-            if existing is None:
+            if (updated := await update_existing()) is None:
                 raise
-            existing.target_type = normalized_target
-            existing.target_chat_id = target_chat_id
-            existing.target_topic_id = target_topic_id
-            existing.escalate_admin_dm = bool(escalate_admin_dm)
-            existing.enabled_events_json = serialized_events
-            existing.updated_at = effective_now
-            await self.session.commit()
-            await self.session.refresh(existing)
-            return existing
+            return updated
 
         await self.session.refresh(route)
         return route

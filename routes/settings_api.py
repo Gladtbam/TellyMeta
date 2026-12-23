@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import json
 from datetime import datetime, timedelta
@@ -81,6 +82,7 @@ from models.schemas import (
     OptionalEventOptionDto,
     PointsConfigUpdateDto,
     PolicyConfigUpdateDto,
+    RouteAdminDto,
     RouteCategoryLabelOverrideDto,
     RouteCategoryMetaDto,
     SecurityLockStatusDto,
@@ -106,6 +108,7 @@ from services.game_service import GameService
 from services.notification_service import (
     NotificationService,
     resolve_server_route_precedence,
+    resolve_tg_display_name,
 )
 from services.security_lock_service import SecurityLockService
 from services.server_service import ServerService
@@ -591,6 +594,7 @@ def _route_orm_to_dto(route: NotificationRoute) -> NotificationRouteDto:
         target_chat_id=route.target_chat_id,
         target_topic_id=route.target_topic_id,
         escalate_admin_dm=bool(route.escalate_admin_dm),
+        admin_ids=NotificationRouteRepository.parse_admin_ids(route.admin_ids_json),
         enabled_events=sorted(
             NotificationRouteRepository.parse_enabled_events(route.enabled_events_json)
         ),
@@ -766,6 +770,36 @@ def _build_server_category_metas(
     return metas
 
 
+async def _load_route_admins(
+    service: NotificationService, session: AsyncSession
+) -> list[RouteAdminDto]:
+    """列出可指定为接收人的管理员；Telegram 无法及时返回昵称时以 ID 代替。"""
+    admin_ids = sorted(await service.get_admin_ids(session))
+    names = [""] * len(admin_ids)
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(5):
+            names = await asyncio.gather(
+                *(resolve_tg_display_name(service.app, uid) for uid in admin_ids)
+            )
+    return [
+        RouteAdminDto(id=uid, name=name or f"ID {uid}")
+        for uid, name in zip(admin_ids, names, strict=True)
+    ]
+
+
+async def _ensure_route_admins(
+    admin_ids: list[int], service: NotificationService, session: AsyncSession
+) -> None:
+    """拒绝把非管理员设为管理员私聊的接收人。"""
+    if not admin_ids:
+        return
+    if unknown := set(admin_ids) - await service.get_admin_ids(session):
+        ids = "、".join(map(str, sorted(unknown)))
+        raise HTTPException(
+            status_code=400, detail=f"所选接收人已不是管理员：{ids}，请重新选择"
+        )
+
+
 @router.get(
     "/notification_routes",
     dependencies=[Depends(validate_admin_access)],
@@ -773,6 +807,7 @@ def _build_server_category_metas(
 )
 async def get_notification_routes(
     session: AsyncSession = Depends(get_db),
+    notification_service: NotificationService = Depends(get_notification_service),
 ) -> NotificationRoutesResponse:
     """获取全局通知路由矩阵、各服务器独立通知路由及生效解析视图。"""
     route_repo = NotificationRouteRepository(session)
@@ -887,6 +922,7 @@ async def get_notification_routes(
         categories=_build_category_metas(optional_events),
         server_categories=_build_server_category_metas(optional_events),
         optional_events=optional_events,
+        admins=await _load_route_admins(notification_service, session),
         telegram_chat_id_configured=bool(configured_chat_id),
         telegram_chat_id=configured_chat_id if configured_chat_id else None,
     )
@@ -900,6 +936,7 @@ async def get_notification_routes(
 async def upsert_notification_route(
     data: NotificationRouteUpsertDto,
     session: AsyncSession = Depends(get_db),
+    notification_service: NotificationService = Depends(get_notification_service),
 ) -> NotificationRouteMutationResponse:
     """新增或更新全局默认通知路由或单服覆盖通知路由。"""
     if data.scope_type == NotificationRouteScope.SERVER:
@@ -907,6 +944,7 @@ async def upsert_notification_route(
         server = await ServerRepository(session).get_by_id(data.server_id)
         if server is None:
             raise HTTPException(status_code=404, detail="目标服务器不存在")
+    await _ensure_route_admins(data.admin_ids, notification_service, session)
 
     route = await NotificationRouteRepository(session).upsert_route(
         scope_type=data.scope_type,
@@ -916,6 +954,7 @@ async def upsert_notification_route(
         target_chat_id=data.target_chat_id,
         target_topic_id=data.target_topic_id,
         escalate_admin_dm=data.escalate_admin_dm,
+        admin_ids=data.admin_ids,
         enabled_events=data.enabled_events,
     )
     return NotificationRouteMutationResponse(
@@ -1066,6 +1105,7 @@ async def test_notification_route(
         if server is None:
             raise HTTPException(status_code=404, detail="目标服务器不存在")
         server_name = server.name
+    await _ensure_route_admins(data.admin_ids, notification_service, session)
 
     operator_name = await UserService(request.app, session).resolve_user_display_name(
         admin_id if isinstance(admin_id, int) else None,
@@ -1082,6 +1122,7 @@ async def test_notification_route(
         target_chat_id=data.target_chat_id,
         target_topic_id=data.target_topic_id,
         escalate_admin_dm=data.escalate_admin_dm,
+        admin_ids=data.admin_ids,
         operator_name=operator_name,
         target_description=target_desc,
         message=data.message or "这是一条系统通知通路测试消息。",

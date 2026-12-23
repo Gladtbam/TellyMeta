@@ -4,7 +4,7 @@ import { call, type Schemas } from '@/api/client'
 import { useAction } from '@/lib/action'
 import { showDialog, showResult } from '@/lib/feedback'
 import { findInvalidControl } from '@/lib/form'
-import { describeDeliveredTarget, ROUTE_TARGETS, type RouteItem } from '@/lib/routes'
+import { describeDeliveredTarget, ROUTE_TARGETS, selectedAdmins, type RouteItem } from '@/lib/routes'
 import { settings } from '@/stores/settings'
 import AppSection from './AppSection.vue'
 import BottomSheet from './BottomSheet.vue'
@@ -25,15 +25,17 @@ const form = reactive({
   chatId: null as number | null,
   topicId: null as number | null,
   escalate: false,
+  adminIds: [] as number[],
   events: [] as string[],
 })
 watch(open, (isOpen) => {
   if (!isOpen || !props.item) return
-  const { config, mode } = props.item
+  const { config, mode, admins } = props.item
   form.mode = mode
   form.chatId = config?.target_chat_id ?? null
   form.topicId = config?.target_topic_id ?? null
   form.escalate = config?.escalate_admin_dm ?? false
+  form.adminIds = selectedAdmins(config, admins)
   form.events = [...(config?.enabled_events ?? [])]
 })
 
@@ -41,12 +43,19 @@ const targetOptions = computed(() =>
   (props.item?.targets ?? []).map((value) => ({ value, label: ROUTE_TARGETS[value] ?? value })),
 )
 const sends = computed(() => form.mode !== 'disabled' && form.mode !== 'inherit')
+const canEscalate = computed(
+  () => Boolean(props.item?.supportsEscalation) && sends.value && form.mode !== 'admin_dm_group',
+)
+const messagesAdmins = computed(
+  () => form.mode === 'admin_dm_group' || (canEscalate.value && form.escalate),
+)
 
 const target = () => ({
   target_type: form.mode as TargetType,
   target_chat_id: form.chatId,
   target_topic_id: form.topicId,
   escalate_admin_dm: form.escalate,
+  admin_ids: form.adminIds,
 })
 
 const root = ref<HTMLFormElement | null>(null)
@@ -95,8 +104,11 @@ const test = () =>
       },
       allowFailure: true,
     })
-    const targets = result.delivered_targets?.map(describeDeliveredTarget).join('\n')
-    const details = [result.message, targets, result.success && result.error].filter(Boolean)
+    const describe = (raw: string) => describeDeliveredTarget(raw, item.admins)
+    const targets = result.delivered_targets?.map(describe).join('\n')
+    const details = [result.message, targets, result.success && result.error]
+      .filter(Boolean)
+      .map((text) => String(text).replace(/admin_dm:\d+/g, describe))
     void showDialog(details.join('\n'), { title: result.success ? '测试消息已发送' : '测试消息未送达' })
   })
 </script>
@@ -117,9 +129,16 @@ const test = () =>
           <NumberField v-if="form.mode === 'forum_topic'" v-model="form.topicId" label="话题 ID" :min="1" />
         </template>
         <SwitchCell
-          v-if="item.supportsEscalation && sends && form.mode !== 'admin_dm_group'"
+          v-if="canEscalate"
           v-model="form.escalate"
           title="严重故障同时私聊管理员"
+        />
+        <ChipGroup
+          v-if="messagesAdmins && item.admins.length"
+          v-model="form.adminIds"
+          label="私聊接收人"
+          note="不选则发给全部管理员，包括以后新增的。"
+          :options="item.admins"
         />
         <ChipGroup
           v-if="item.events.length && form.mode !== 'inherit' && (sends || item.serverId === null)"

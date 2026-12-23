@@ -607,6 +607,8 @@ class NotificationRoute(Base):
     )
     # 可选高频或删除类事件白名单 JSON 列表（如 ["sonarr_grab", "media_library_deleted"]）
     enabled_events_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 管理员私聊的指定接收人 ID JSON 列表；为空表示发给全部管理员
+    admin_ids_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=utc_now, onupdate=utc_now, nullable=False
     )

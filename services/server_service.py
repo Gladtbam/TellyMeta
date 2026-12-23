@@ -383,6 +383,11 @@ class ServerService:
                 if existing is not None
                 else []
             ),
+            admin_ids=(
+                repo.parse_admin_ids(existing.admin_ids_json)
+                if existing is not None
+                else ()
+            ),
         )
 
     async def toggle_server_status(self, server_id: int) -> Result:

@@ -458,6 +458,11 @@ async def bind_handler(
             enabled_events_json=(
                 existing_global.enabled_events_json if existing_global else None
             ),
+            admin_ids=(
+                route_repo.parse_admin_ids(existing_global.admin_ids_json)
+                if existing_global
+                else ()
+            ),
         )
         cat_label = ROUTE_CATEGORY_LABELS.get(category, (category.value, ""))[0]
         await safe_reply(
@@ -512,6 +517,11 @@ async def bind_handler(
         ),
         enabled_events_json=(
             existing_srv_route.enabled_events_json if existing_srv_route else None
+        ),
+        admin_ids=(
+            route_repo.parse_admin_ids(existing_srv_route.admin_ids_json)
+            if existing_srv_route
+            else ()
         ),
     )
 

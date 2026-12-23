@@ -1,10 +1,13 @@
 <script setup lang="ts" generic="T extends string | number">
-defineProps<{ label: string; options: { value: T; label: string }[] }>()
+import { useId } from 'vue'
+
+defineProps<{ label: string; note?: string; options: { value: T; label: string }[] }>()
 const model = defineModel<T[]>({ required: true })
+const id = useId()
 </script>
 
 <template>
-  <fieldset class="field chips">
+  <fieldset class="field chips" :aria-describedby="note ? `${id}-note` : undefined">
     <legend class="field__label">{{ label }}</legend>
     <div class="chips__list">
       <label v-for="option in options" :key="option.value" class="chip">
@@ -12,6 +15,7 @@ const model = defineModel<T[]>({ required: true })
         <span>{{ option.label }}</span>
       </label>
     </div>
+    <p v-if="note" :id="`${id}-note`" class="field__note">{{ note }}</p>
   </fieldset>
 </template>
 
@@ -48,6 +52,7 @@ const model = defineModel<T[]>({ required: true })
 
 .chip span {
   display: block;
+  overflow-wrap: anywhere;
   padding: 7px 13px;
   border: 1px solid var(--fill-strong);
   border-radius: 999px;
