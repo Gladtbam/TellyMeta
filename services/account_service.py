@@ -45,7 +45,13 @@ from core.user_policy import (
     parse_server_default_user_policy,
 )
 from models.nginx import format_traffic_bytes
-from models.orm import MediaUser, RegistrationMode, ServerInstance, ServerType
+from models.orm import (
+    MEDIA_SERVER_TYPES,
+    MediaUser,
+    RegistrationMode,
+    ServerInstance,
+    ServerType,
+)
 from models.protocols import User
 from repositories.code_repo import CodeRepository
 from repositories.config_repo import ConfigRepository
@@ -409,13 +415,14 @@ class AccountService:
         elif mode == RegistrationMode.COUNT:
             if server.registration_count_limit > 0:
                 can_register = True
-                await self.server_repo.update_policy_config(
-                    server.id, count=server.registration_count_limit - 1
+                await self.server_repo.update(
+                    server.id,
+                    registration_count_limit=server.registration_count_limit - 1,
                 )
                 reserved_count = True
             else:
-                await self.server_repo.update_policy_config(
-                    server.id, mode=RegistrationMode.DEFAULT
+                await self.server_repo.update(
+                    server.id, registration_mode=RegistrationMode.DEFAULT
                 )
                 await self._safe_sync_registration_announcement(
                     server.id, close_reason="count_exhausted"
@@ -426,8 +433,8 @@ class AccountService:
             if limit_time > utc_now().timestamp():
                 can_register = True
             else:
-                await self.server_repo.update_policy_config(
-                    server.id, mode=RegistrationMode.DEFAULT
+                await self.server_repo.update(
+                    server.id, registration_mode=RegistrationMode.DEFAULT
                 )
                 await self._safe_sync_registration_announcement(
                     server.id, close_reason="time_expired"
@@ -527,8 +534,8 @@ class AccountService:
                     and latest_server.registration_mode == RegistrationMode.COUNT
                 ):
                     if int(latest_server.registration_count_limit or 0) <= 0:
-                        await self.server_repo.update_policy_config(
-                            server_id, mode=RegistrationMode.DEFAULT
+                        await self.server_repo.update(
+                            server_id, registration_mode=RegistrationMode.DEFAULT
                         )
                         await self._safe_sync_registration_announcement(
                             server_id, close_reason="count_exhausted"
@@ -638,8 +645,9 @@ class AccountService:
         if reserved_count:
             latest_server = await self.server_repo.get_by_id(server_id)
             if latest_server:
-                await self.server_repo.update_policy_config(
-                    server_id, count=latest_server.registration_count_limit + 1
+                await self.server_repo.update(
+                    server_id,
+                    registration_count_limit=latest_server.registration_count_limit + 1,
                 )
 
     async def _cleanup_orphan_media_user(
@@ -2041,7 +2049,7 @@ class AccountService:
         server = await self.server_repo.get_by_id(server_id, fresh=True)
         if not server:
             return Result(False, "服务器不存在。", extra_data={"not_found": True})
-        if server.server_type not in (ServerType.EMBY, ServerType.JELLYFIN):
+        if server.server_type not in MEDIA_SERVER_TYPES:
             return Result(False, "仅 Emby/Jellyfin 媒体服务器支持同步 UserPolicy。")
         if not server.is_enabled:
             return Result(False, "该服务器已停用，请先启用后再同步存量用户。")

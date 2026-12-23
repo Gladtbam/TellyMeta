@@ -1,24 +1,20 @@
 import contextlib
 
-import httpx2
 from apscheduler.triggers.cron import CronTrigger
 from fastapi import FastAPI
-from loguru import logger
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from clients.ai_client import AIClientWarper
 from clients.cached_tmdb_client import CachedTmdbClient
 from clients.cached_tvdb_client import CachedTvdbClient
-from clients.qb_client import QbittorrentClient
 from clients.radarr_client import RadarrClient
 from clients.sonarr_client import SonarrClient
 from core.config import get_settings
-from core.scheduler_jobs import apply_ops_schedules, remove_server_lifecycle_jobs
+from core.scheduler_jobs import apply_ops_schedules
 from core.telegram_manager import TelethonClientWarper
-from core.telegram_message import TelegramMessage
 from models.emby import MediaFolder
-from models.orm import ServerInstance, ServerType
+from models.orm import ServerType
 from models.schemas import (
     ArrServerDto,
     BindingDto,
@@ -43,21 +39,15 @@ from services.account_service import AccountService, format_traffic_release_summ
 from services.media_service import MediaService
 from services.server_clients import (
     create_http_client,
-    register_server_client,
-    release_server_client,
 )
 from services.traffic_service import (
-    invalidate_traffic_server_cache,
     sync_traffic_listener,
 )
 from services.user_service import Result
 from services.watch_time_service import (
-    WatchTimeService,
-    clear_all_emby_heartbeat_jobs,
-    remove_emby_heartbeat_job,
     reschedule_emby_heartbeat_jobs,
+    stop_watch_time_tracking,
 )
-from workers.translator_worker import remove_server_translate_jobs
 
 settings = get_settings()
 
@@ -74,7 +64,6 @@ class SettingsServices:
         self.media_clients: dict[int, MediaService] = app.state.media_clients
         self._sonarr_clients = app.state.sonarr_clients
         self._radarr_clients = app.state.radarr_clients
-        self._qb_clients = getattr(app.state, "qb_clients", None)
 
     async def reload_ai_client(self) -> AIClientWarper | None:
         """根据数据库中的 LLM 配置重新加载或关闭全局 AI 客户端。
@@ -301,106 +290,6 @@ class SettingsServices:
         except (ValueError, KeyError) as e:
             return Result(success=False, message=str(e))
 
-    async def toggle_server_status(self, server_id: int) -> Result:
-        """切换服务器启用状态并同步外部客户端连接与生命周期调度。
-
-        副作用：
-        - 启用时初始化外部媒体客户端、刷新流量服务器缓存，并对该服存量账号执行生命周期校准与节点补调度；
-        - 停用时断开外部客户端、清理遗留活跃播放会话与 Emby 心跳任务，并移除该服关联的全部生命周期单次调度任务（保留历史库表数据）。
-
-        Args:
-            server_id: 目标服务器实例 ID。
-
-        Returns:
-            包含操作成功状态与 Markdown 提示文本的 ``Result`` 对象。
-        """
-        server = await self.server_repo.toggle_enabled(server_id)
-        if not server:
-            return Result(False, "服务器不存在")
-
-        if server.is_enabled:
-            try:
-                await self._connect_server(server)
-                invalidate_traffic_server_cache(self.app)
-                await AccountService(
-                    self.app, self.session
-                ).calibrate_account_lifecycles(server_id=server_id)
-                from services.registration_announcement_service import (
-                    sync_registration_announcement,
-                )
-
-                await sync_registration_announcement(self.app, self.session, server_id)
-                return Result(
-                    True,
-                    TelegramMessage.render_markdown(
-                        t"✅ 服务器 **{server.name}** 已启用并连接。"
-                    ),
-                )
-            except (httpx2.HTTPError, ValueError, OSError) as e:
-                await self.server_repo.toggle_enabled(server_id)
-                return Result(
-                    False,
-                    TelegramMessage.render_markdown(
-                        t"❌ 启用失败，无法连接到服务器: {e!s}"
-                    ),
-                )
-        else:
-            await release_server_client(self.app, server_id)
-            # 停用服务器时同步停用遗留活跃会话并清理 Emby 按需播放心跳与账号生命周期调度（保留历史数据）
-            await self.handle_watch_time_disabled(server_id)
-            remove_server_lifecycle_jobs(
-                getattr(self.app.state, "scheduler", None), server_id
-            )
-            from services.registration_announcement_service import (
-                sync_registration_announcement,
-            )
-
-            await sync_registration_announcement(
-                self.app,
-                self.session,
-                server_id,
-                close_reason="server_disabled",
-            )
-            invalidate_traffic_server_cache(self.app)
-            return Result(
-                True,
-                TelegramMessage.render_markdown(
-                    t"🔴 服务器 **{server.name}** 已停用并断开连接。"
-                ),
-            )
-
-    @property
-    def qb_clients(self) -> dict[int, QbittorrentClient]:
-        """获取所有已初始化的 qBittorrent 客户端字典。"""
-        if self._qb_clients is None:
-            self._qb_clients = getattr(self.app.state, "qb_clients", {})
-        return self._qb_clients
-
-    async def _connect_server(self, server: ServerInstance) -> None:
-        """登记服务器客户端并立即校验登录；失败时释放客户端并抛出原始异常。"""
-        client = await register_server_client(self.app, server)
-        try:
-            await client.login()
-        except Exception:
-            await release_server_client(self.app, server.id)
-            raise
-
-    async def reload_server_client(self, server: ServerInstance) -> str | None:
-        """按最新配置重建服务器客户端并校验登录。
-
-        登录失败时仍保留新客户端（后续请求会自动重试登录），仅返回供界面展示的原因。
-
-        Returns:
-            连接正常时返回 ``None``，否则返回失败原因文本。
-        """
-        try:
-            client = await register_server_client(self.app, server)
-            await client.login()
-        except (httpx2.HTTPError, httpx2.InvalidURL, ValueError, OSError) as exc:
-            logger.warning("服务器 {} 配置已更新但连接失败: {}", server.name, exc)
-            return str(exc) or type(exc).__name__
-        return None
-
     async def get_libraries_data(self, server_id: int) -> list[LibraryDto]:
         """获取服务器媒体库及绑定状态 (API)"""
         server = await self.server_repo.get_by_id(server_id)
@@ -532,7 +421,7 @@ class SettingsServices:
                 and new_state_str == "false"
             ):
                 # 全局关闭播放时长统计时停用所有活跃会话并清空全部 Emby 心跳（保留历史累计）
-                await self.handle_watch_time_disabled(None)
+                await stop_watch_time_tracking(self.app, self.session, None)
             elif key == ConfigRepository.KEY_ENABLE_TRAFFIC:
                 try:
                     await sync_traffic_listener(self.app)
@@ -773,45 +662,6 @@ class SettingsServices:
             message=f"积分、签到与续费规则已保存并生效{warning_suffix}",
         )
 
-    @staticmethod
-    def validate_server_pricing(
-        *,
-        request_points_mode: str = "fixed",
-        request_points_fixed: int = 0,
-        request_points_ratio: float = 0.0,
-        traffic_pack_points_mode: str = "fixed",
-        traffic_pack_points_fixed: int = 50,
-        traffic_pack_points_ratio: float = 0.5,
-        traffic_pack_size_gib: float = 10.0,
-    ) -> Result | None:
-        """统一校验服务器级求片与流量包定价及单包容量约束（单包至少 1 积分、容量换算后至少 1 字节）。
-
-        Args:
-            request_points_mode: 求片定价模式。
-            request_points_fixed: 求片固定积分。
-            request_points_ratio: 求片比例系数。
-            traffic_pack_points_mode: 流量包定价模式。
-            traffic_pack_points_fixed: 流量包固定积分。
-            traffic_pack_points_ratio: 流量包比例系数。
-            traffic_pack_size_gib: 流量包单包容量（GiB）。
-
-        Returns:
-            校验不通过时返回失败 ``Result``，合法时返回 ``None``。
-        """
-        if request_points_mode not in ("fixed", "ratio"):
-            return Result(success=False, message="求片定价模式必须为 fixed 或 ratio")
-        if request_points_fixed < 0 or request_points_ratio < 0:
-            return Result(success=False, message="求片积分与比例系数不能为负数")
-        if traffic_pack_points_mode not in ("fixed", "ratio"):
-            return Result(success=False, message="流量包定价模式必须为 fixed 或 ratio")
-        if traffic_pack_points_fixed < 1:
-            return Result(success=False, message="流量包固定消耗积分至少为 1")
-        if traffic_pack_points_ratio <= 0:
-            return Result(success=False, message="流量包积分比例系数必须大于 0")
-        if traffic_pack_size_gib <= 0 or round(traffic_pack_size_gib * (1024**3)) < 1:
-            return Result(success=False, message="流量包单包容量（GiB）必须大于 0")
-        return None
-
     async def update_policy_config(self, payload: PolicyConfigUpdateDto) -> Result:
         """校验并保存入群验证超时与账号/求片宽限期配置。
 
@@ -846,21 +696,6 @@ class SettingsServices:
             await self.config_repo.set_settings(key, value)
 
         return Result(success=True, message="验证超时与宽限期配置已保存并生效")
-
-    async def handle_watch_time_disabled(self, server_id: int | None = None) -> None:
-        """在关闭全局或单台服务器播放时长统计时停用活跃会话并清理 Emby 心跳任务
-
-        Args:
-            server_id: 目标服务器 ID；传入 ``None`` 时停用全部服务器的遗留活跃会话并移除全部心跳任务。
-        """
-        await WatchTimeService(self.session).deactivate_server_sessions(
-            server_id, commit=True
-        )
-        scheduler = getattr(self.app.state, "scheduler", None)
-        if server_id is None:
-            clear_all_emby_heartbeat_jobs(scheduler)
-        else:
-            remove_emby_heartbeat_job(scheduler, server_id)
 
     async def update_watch_time_config(
         self, payload: WatchTimeConfigUpdateDto
@@ -1142,191 +977,10 @@ class SettingsServices:
                         )
             action = "添加"
 
-        await self.server_repo.update_nsfw_config(server_id, lib_ids="|".join(nsfw_ids))
+        await self.server_repo.update(server_id, nsfw_library_ids="|".join(nsfw_ids))
         if is_emby:
-            await self.server_repo.update_nsfw_config(
-                server_id, sub_lib_ids="|".join(nsfw_sub_ids)
+            await self.server_repo.update(
+                server_id, nsfw_sub_library_ids="|".join(nsfw_sub_ids)
             )
 
         return Result(success=True, message=f"已{action}该媒体库。")
-
-    async def add_server(
-        self,
-        name: str,
-        server_type: str,
-        url: str,
-        api_key: str,
-        registration_expiry_months: int = 1,
-        registration_pin_announcement: bool = False,
-        allow_request: bool = False,
-        request_points_mode: str = "fixed",
-        request_points_fixed: int = 0,
-        request_points_ratio: float = 0.0,
-        allow_nfo: bool = True,
-        enable_mkv_process: bool = True,
-        enable_llm_translate: bool = True,
-        enable_watch_time: bool = True,
-        enable_watch_time_renewal: bool = False,
-        watch_time_renewal_threshold_seconds: int = 0,
-        enable_traffic: bool = False,
-        enable_traffic_alert: bool = True,
-        enable_traffic_auto_suspend: bool = False,
-        traffic_quota_bytes: int = 0,
-        allow_traffic_pack: bool = False,
-        traffic_pack_points_mode: str = "fixed",
-        traffic_pack_points_fixed: int = 50,
-        traffic_pack_points_ratio: float = 0.5,
-        traffic_pack_size_gib: float = 10.0,
-        default_user_policy: str | None = None,
-        qb_username: str | None = None,
-        qb_torrent_limit: int = 43200,
-        qb_server_id: int | None = None,
-    ) -> Result:
-        """添加新服务器并初始化运行期客户端连接。
-
-        副作用：校验单服定价并向数据库写入服务器记录，按类型初始化客户端映射并刷新流量路由缓存；
-        若客户端初始化失败则自动回滚删除已创建的服务器记录。
-
-        Args:
-            name: 服务器显示名称。
-            server_type: 服务器类型标识（``emby`` / ``jellyfin`` / ``sonarr`` / ``radarr`` / ``qbittorrent``）。
-            url: 服务器访问基础 URL。
-            api_key: 鉴权密钥或登录密码。
-            registration_expiry_months: 注册及续期有效自然月数（最小 1）。
-            allow_request: 是否开启求片功能。
-            request_points_mode: 求片定价模式。
-            request_points_fixed: 求片固定积分。
-            request_points_ratio: 求片比例系数。
-            allow_nfo: 是否开启 NFO 生成功能。
-            enable_mkv_process: 是否开启服务器级 MKV 清理子开关。
-            enable_llm_translate: 是否开启服务器级 LLM 翻译子开关。
-            enable_watch_time: 是否开启有效播放时长采集。
-            enable_watch_time_renewal: 是否开启时长保活续期。
-            watch_time_renewal_threshold_seconds: 时长保活门槛秒数。
-            enable_traffic: 是否开启流量采集。
-            enable_traffic_alert: 是否开启超流通知。
-            enable_traffic_auto_suspend: 是否开启超流自动停用。
-            traffic_quota_bytes: 月基础流量配额字节数。
-            allow_traffic_pack: 是否允许兑换流量包。
-            traffic_pack_points_mode: 流量包定价模式。
-            traffic_pack_points_fixed: 流量包固定积分。
-            traffic_pack_points_ratio: 流量包比例系数。
-            traffic_pack_size_gib: 流量包单包容量（GiB）。
-            qb_username: qBittorrent 用户名（可选）。
-            qb_torrent_limit: qBittorrent 活跃种子限制数。
-            qb_server_id: 关联的 qBittorrent 服务器 ID（可选）。
-
-        Returns:
-            包含添加结果状态与提示文案的 ``Result`` 对象。
-        """
-        pricing_err = self.validate_server_pricing(
-            request_points_mode=request_points_mode,
-            request_points_fixed=request_points_fixed,
-            request_points_ratio=request_points_ratio,
-            traffic_pack_points_mode=traffic_pack_points_mode,
-            traffic_pack_points_fixed=traffic_pack_points_fixed,
-            traffic_pack_points_ratio=traffic_pack_points_ratio,
-            traffic_pack_size_gib=traffic_pack_size_gib,
-        )
-        if pricing_err is not None:
-            return pricing_err
-
-        if qb_server_id is not None:
-            qb_target = await self.server_repo.get_by_id(qb_server_id)
-            if not qb_target or qb_target.server_type != ServerType.QBITTORRENT:
-                return Result(False, "绑定的 qBittorrent 服务器不存在或类型不匹配。")
-
-        try:
-            # 默认优先级设为 0
-            instance = await self.server_repo.add(
-                name,
-                server_type,
-                url,
-                api_key,
-                priority=0,
-                registration_expiry_months=registration_expiry_months,
-                registration_pin_announcement=registration_pin_announcement,
-                allow_request=allow_request,
-                request_points_mode=request_points_mode,
-                request_points_fixed=request_points_fixed,
-                request_points_ratio=request_points_ratio,
-                allow_nfo=allow_nfo,
-                enable_mkv_process=enable_mkv_process,
-                enable_llm_translate=enable_llm_translate,
-                enable_watch_time=enable_watch_time,
-                enable_watch_time_renewal=enable_watch_time_renewal,
-                watch_time_renewal_threshold_seconds=watch_time_renewal_threshold_seconds,
-                enable_traffic=enable_traffic,
-                enable_traffic_alert=enable_traffic_alert,
-                enable_traffic_auto_suspend=enable_traffic_auto_suspend,
-                traffic_quota_bytes=traffic_quota_bytes,
-                allow_traffic_pack=allow_traffic_pack,
-                traffic_pack_points_mode=traffic_pack_points_mode,
-                traffic_pack_points_fixed=traffic_pack_points_fixed,
-                traffic_pack_points_ratio=traffic_pack_points_ratio,
-                traffic_pack_size_gib=traffic_pack_size_gib,
-                default_user_policy=default_user_policy,
-                qb_username=qb_username,
-                qb_torrent_limit=qb_torrent_limit,
-                qb_server_id=qb_server_id,
-            )
-        except IntegrityError:
-            return Result(False, "服务器名称已存在，请勿重复添加。")
-        except SQLAlchemyError as e:
-            logger.error("数据库错误 when add_server: {}", e)
-            return Result(False, "系统数据库错误，请联系管理员")
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            return Result(False, f"添加失败: {e!s}")
-
-        try:
-            await self._connect_server(instance)
-            invalidate_traffic_server_cache(self.app)
-            return Result(
-                True,
-                TelegramMessage.render_markdown(
-                    t"✅ 服务器 **{name}** 添加成功并已上线！"
-                ),
-            )
-
-        except httpx2.HTTPError as e:
-            # 初始化连接失败
-            await self.server_repo.delete(instance.id)
-            return Result(
-                False,
-                TelegramMessage.render_markdown(t"❌ 连接服务器失败 (已回滚): {e}"),
-            )
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            # 其他初始化失败，回滚数据库
-            await self.server_repo.delete(instance.id)
-            return Result(
-                False,
-                TelegramMessage.render_markdown(t"❌ 客户端初始化失败 (已回滚): {e!s}"),
-            )
-
-    async def delete_server(self, server_id: int) -> Result:
-        """删除服务器并清理其关联的心跳任务与全部媒体账号生命周期单次调度任务
-
-        副作用：移除该服务器的 Emby 心跳及全部媒体账号生命周期调度任务，关闭并移除运行期客户端连接，
-        从数据库删除服务器记录并使流量服务器路由缓存失效。
-
-        Args:
-            server_id: 待删除的服务器实例 ID。
-
-        Returns:
-            表示删除完成的 ``Result`` 对象。
-        """
-        scheduler = getattr(self.app.state, "scheduler", None)
-        remove_emby_heartbeat_job(scheduler, server_id)
-        remove_server_lifecycle_jobs(scheduler, server_id)
-        remove_server_translate_jobs(scheduler, server_id)
-        from services.registration_announcement_service import (
-            close_pinned_announcement_before_delete,
-        )
-
-        # 删除服务器记录前先取消其主群开放注册置顶公告并标记已关闭
-        await close_pinned_announcement_before_delete(self.app, self.session, server_id)
-        await release_server_client(self.app, server_id)
-
-        await self.server_repo.delete(server_id)
-        invalidate_traffic_server_cache(self.app)
-        return Result(True, "服务器已删除")

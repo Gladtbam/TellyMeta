@@ -12,7 +12,7 @@ from telethon import Button, errors
 from core.config import get_settings
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local, utc_now
-from models.orm import RegistrationMode, ServerInstance, ServerType
+from models.orm import MEDIA_SERVER_TYPES, RegistrationMode, ServerInstance, ServerType
 from repositories.server_repo import ServerRepository
 
 # 触发开放注册公告置顶能力的注册模式集合
@@ -25,12 +25,6 @@ OPEN_ANNOUNCEMENT_MODES: frozenset[str] = frozenset(
 )
 
 # 支持开放注册公告的媒体服务器类型
-MEDIA_SERVER_TYPES: frozenset[str] = frozenset(
-    {
-        ServerType.EMBY,
-        ServerType.JELLYFIN,
-    }
-)
 
 CloseReason = Literal[
     "manual",
@@ -274,10 +268,10 @@ async def _send_and_pin_announcement(
         )
         warning = "公告已发送到主群，但置顶失败（请确认机器人具备群消息置顶权限）"
 
-    await repo.update_registration_pin_message(
+    await repo.update(
         server.id,
-        chat_id=chat_id,
-        message_id=message_id,
+        registration_pin_chat_id=chat_id,
+        registration_pin_message_id=message_id,
     )
     return {"action": "pinned", "warning": warning}
 
@@ -409,8 +403,10 @@ async def sync_registration_announcement(
                 server.id,
                 message_id,
             )
-            await repo.update_registration_pin_message(
-                server.id, chat_id=None, message_id=None
+            await repo.update(
+                server.id,
+                registration_pin_chat_id=None,
+                registration_pin_message_id=None,
             )
             return await _send_and_pin_announcement(telethon_client, repo, server)
         except Exception as exc:  # pylint: disable=broad-exception-caught
@@ -443,8 +439,8 @@ async def sync_registration_announcement(
             reason=effective_reason,
             mark_closed=mark_closed,
         )
-        await repo.update_registration_pin_message(
-            server.id, chat_id=None, message_id=None
+        await repo.update(
+            server.id, registration_pin_chat_id=None, registration_pin_message_id=None
         )
         return {
             "action": "closed" if mark_closed else "unpinned",
@@ -490,7 +486,9 @@ async def close_pinned_announcement_before_delete(
         reason="server_deleted",
         mark_closed=True,
     )
-    await repo.update_registration_pin_message(server.id, chat_id=None, message_id=None)
+    await repo.update(
+        server.id, registration_pin_chat_id=None, registration_pin_message_id=None
+    )
 
 
 async def close_expired_timed_registration(
@@ -520,7 +518,7 @@ async def close_expired_timed_registration(
         _sync_registration_close_schedule(app, server)
         return False
 
-    await repo.update_policy_config(server.id, mode=RegistrationMode.DEFAULT)
+    await repo.update(server.id, registration_mode=RegistrationMode.DEFAULT)
     await sync_registration_announcement(
         app,
         session,

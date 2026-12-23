@@ -33,7 +33,12 @@ from core.scheduler_jobs import (
 )
 from core.time_utils import format_local, utc_now
 from models.nginx import format_traffic_bytes
-from models.orm import MediaUser, RegistrationMode, ServerInstance, ServerType
+from models.orm import (
+    MEDIA_SERVER_TYPES,
+    MediaUser,
+    RegistrationMode,
+    ServerInstance,
+)
 from repositories.code_repo import CodeRepository
 from repositories.config_repo import ConfigRepository
 from repositories.media_repo import MediaRepository
@@ -203,19 +208,21 @@ class CommunityRewardService:
             return False
 
         points_enabled = await self.config_repo.is_points_enabled()
-        if any(
-            opt.category == LuckyRewardCategory.POINTS
-            and max(opt.points_min, opt.points_max) > 0
-            for opt in active_options
-        ) and points_enabled:
+        if (
+            any(
+                opt.category == LuckyRewardCategory.POINTS
+                and max(opt.points_min, opt.points_max) > 0
+                for opt in active_options
+            )
+            and points_enabled
+        ):
             return True
 
         enabled_servers = await self.server_repo.get_all_enabled()
         media_servers = [
             srv
             for srv in enabled_servers
-            if srv.id is not None
-            and srv.server_type in (ServerType.EMBY, ServerType.JELLYFIN)
+            if srv.id is not None and srv.server_type in MEDIA_SERVER_TYPES
         ]
         if not media_servers:
             return False
@@ -234,14 +241,13 @@ class CommunityRewardService:
                 ):
                     return True
             elif (
-                (opt.category == LuckyRewardCategory.EXTEND and opt.extend_days > 0)
-                or (
-                    opt.category == LuckyRewardCategory.TRAFFIC
-                    and opt.traffic_pack_ratio > 0
-                    and any(
-                        is_traffic_quota_limited(global_traffic_on, srv)
-                        for srv in media_servers
-                    )
+                opt.category == LuckyRewardCategory.EXTEND and opt.extend_days > 0
+            ) or (
+                opt.category == LuckyRewardCategory.TRAFFIC
+                and opt.traffic_pack_ratio > 0
+                and any(
+                    is_traffic_quota_limited(global_traffic_on, srv)
+                    for srv in media_servers
                 )
             ):
                 return True
@@ -283,8 +289,7 @@ class CommunityRewardService:
         enabled_media_servers: dict[int, ServerInstance] = {
             int(s.id): s
             for s in enabled_servers
-            if s.id is not None
-            and s.server_type in (ServerType.EMBY, ServerType.JELLYFIN)
+            if s.id is not None and s.server_type in MEDIA_SERVER_TYPES
         }
         registered_server_ids = {sid for _, sid in resolved_pairs}
 

@@ -38,7 +38,12 @@ from core.scheduler_jobs import (
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local, local_today, to_local, utc_now
 from models.nginx import format_traffic_bytes
-from models.orm import RegistrationMode, ServerInstance, ServerType, TelegramUser
+from models.orm import (
+    MEDIA_SERVER_TYPES,
+    RegistrationMode,
+    ServerInstance,
+    TelegramUser,
+)
 from repositories.code_repo import CodeRepository
 from repositories.config_repo import (
     DEFAULT_TRAFFIC_PACK_UNIT_BYTES,
@@ -330,7 +335,9 @@ class UserService:
             t"🎉 **幸运签到·{spec.label}！** [{uname}](tg://user?id={uid})的媒体账号 ({server_name}) 已自动延长 **{spec.extend_days}** 天有效期至 `{exp_str}`！"
         )
         if granted.still_traffic_suspended:
-            msg += "\n（提示：该账号当前仍处于超流停用状态，恢复流量额度后即可正常播放）"
+            msg += (
+                "\n（提示：该账号当前仍处于超流停用状态，恢复流量额度后即可正常播放）"
+            )
         return Result(success=True, message=msg)
 
     async def _grant_lucky_traffic_reward(
@@ -669,7 +676,7 @@ class UserService:
         all_enabled = await self.server_repo.get_all_enabled()
         available_servers = []
         for srv in all_enabled:
-            if srv.server_type not in (ServerType.EMBY, ServerType.JELLYFIN):
+            if srv.server_type not in MEDIA_SERVER_TYPES:
                 continue
             if srv.id in registered_server_ids:
                 continue

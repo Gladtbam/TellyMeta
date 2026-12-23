@@ -23,7 +23,7 @@ from core.database import async_session
 from core.economy_policy import calculate_traffic_balances
 from core.media_utils import expand_media_id_candidates, get_account_lock
 from models.nginx import Nginx, UrlInfo, format_traffic_bytes
-from models.orm import MediaUser, ServerInstance, ServerType
+from models.orm import MEDIA_SERVER_TYPES, MediaUser, ServerInstance
 from repositories.config_repo import ConfigRepository
 from services.media_service import (
     MediaService,
@@ -413,9 +413,7 @@ class TrafficService(asyncio.DatagramProtocol):
 
             async with self._session_factory() as session:
                 stmt = select(ServerInstance).where(
-                    ServerInstance.server_type.in_(
-                        [ServerType.EMBY, ServerType.JELLYFIN]
-                    ),
+                    ServerInstance.server_type.in_(MEDIA_SERVER_TYPES),
                     ServerInstance.is_enabled.is_(True),
                 )
                 servers = list((await session.execute(stmt)).scalars().all())

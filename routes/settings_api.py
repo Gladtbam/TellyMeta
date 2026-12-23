@@ -51,7 +51,7 @@ from models.events import (
     get_event_spec,
     get_optional_events_for_category,
 )
-from models.orm import NotificationRoute, ServerInstance, ServerType
+from models.orm import MEDIA_SERVER_TYPES, NotificationRoute, ServerInstance, ServerType
 from models.schemas import (
     AdminDto,
     ArrServerDto,
@@ -98,21 +98,20 @@ from repositories.notification_repo import (
     OpsAlertRepository,
 )
 from repositories.server_repo import ServerRepository
-from services.account_service import AccountService, format_traffic_release_summary
+from services.account_service import AccountService
 from services.game_service import GameService
 from services.notification_service import (
     NotificationService,
     get_or_create_notification_runtime,
     resolve_server_route_precedence,
 )
+from services.server_service import ServerService
 from services.settings_service import SettingsServices
-from services.traffic_service import invalidate_traffic_server_cache
 from services.user_service import UserService
 from workers.nfo_worker import (
     rebuild_radarr_metadata_task,
     rebuild_sonarr_metadata_task,
 )
-from workers.translator_worker import remove_server_translate_jobs
 
 settings = get_settings()
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -590,60 +589,6 @@ _SERVER_ROUTE_CATEGORY_ORDER: tuple[NotificationRouteCategory, ...] = (
 )
 
 
-async def _sync_changed_legacy_topic_route(
-    route_repo: NotificationRouteRepository,
-    *,
-    server_id: int,
-    category: NotificationRouteCategory,
-    topic_val: int,
-) -> None:
-    """在服务器更新接口显式修改遗留话题 ID 时，同步刷新对应单服覆盖路由并保留可选事件。"""
-    existing = await route_repo.get_route(
-        scope_type=NotificationRouteScope.SERVER,
-        server_id=server_id,
-        category=category,
-    )
-    if topic_val == 0:
-        if existing is not None:
-            await route_repo.delete_server_route(server_id=server_id, category=category)
-        return
-
-    preserved_events = (
-        sorted(
-            NotificationRouteRepository.parse_enabled_events(
-                existing.enabled_events_json
-            )
-        )
-        if existing is not None
-        else []
-    )
-    preserved_escalate = (
-        bool(existing.escalate_admin_dm) if existing is not None else False
-    )
-    if topic_val > 0:
-        await route_repo.upsert_route(
-            scope_type=NotificationRouteScope.SERVER,
-            server_id=server_id,
-            category=category,
-            target_type=NotificationTargetType.FORUM_TOPIC,
-            target_chat_id=existing.target_chat_id if existing is not None else None,
-            target_topic_id=int(topic_val),
-            escalate_admin_dm=preserved_escalate,
-            enabled_events=preserved_events,
-        )
-    else:
-        await route_repo.upsert_route(
-            scope_type=NotificationRouteScope.SERVER,
-            server_id=server_id,
-            category=category,
-            target_type=NotificationTargetType.CHAT_OR_CHANNEL,
-            target_chat_id=int(topic_val),
-            target_topic_id=None,
-            escalate_admin_dm=preserved_escalate,
-            enabled_events=preserved_events,
-        )
-
-
 def _route_orm_to_dto(route: NotificationRoute) -> NotificationRouteDto:
     """将数据库 ``NotificationRoute`` 记录转换为前端可消费的 ``NotificationRouteDto``。"""
     scope: str = (
@@ -1017,12 +962,12 @@ async def delete_server_notification_route(
     if category == NotificationRouteCategory.MEDIA_LIBRARY and (
         server.notify_topic_id is not None
     ):
-        await server_repo.update_notify_config(server_id, notify_topic_id=None)
+        await server_repo.update(server_id, notify_topic_id=None)
         legacy_cleared = True
     elif category == NotificationRouteCategory.MEDIA_REQUEST and (
         server.request_notify_topic_id is not None
     ):
-        await server_repo.update_notify_config(server_id, request_notify_topic_id=None)
+        await server_repo.update(server_id, request_notify_topic_id=None)
         legacy_cleared = True
 
     if category in SERVER_OWNED_ROUTE_CATEGORIES:
@@ -1272,54 +1217,7 @@ async def create_server(
     Returns:
         包含成功状态与提示文案的字典。
     """
-    service = SettingsServices(request.app, session)
-    serialized_default_policy: str | None = None
-    if data.default_user_policy is not None:
-        if data.server_type not in (ServerType.EMBY, ServerType.JELLYFIN):
-            if data.default_user_policy.enabled or data.default_user_policy.extra_json:
-                raise HTTPException(
-                    status_code=400,
-                    detail="仅 Emby/Jellyfin 媒体服务器支持配置默认 UserPolicy",
-                )
-        else:
-            try:
-                serialized_default_policy = serialize_server_default_user_policy(
-                    data.default_user_policy, data.server_type
-                )
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    result = await service.add_server(
-        data.name,
-        data.server_type,
-        data.url,
-        data.api_key,
-        registration_expiry_months=data.registration_expiry_months,
-        registration_pin_announcement=data.registration_pin_announcement,
-        allow_request=data.allow_request,
-        request_points_mode=data.request_points_mode,
-        request_points_fixed=data.request_points_fixed,
-        request_points_ratio=data.request_points_ratio,
-        allow_nfo=data.allow_nfo,
-        enable_mkv_process=data.enable_mkv_process,
-        enable_llm_translate=data.enable_llm_translate,
-        enable_watch_time=data.enable_watch_time,
-        enable_watch_time_renewal=data.enable_watch_time_renewal,
-        watch_time_renewal_threshold_seconds=data.watch_time_renewal_threshold_seconds,
-        enable_traffic=data.enable_traffic,
-        enable_traffic_alert=data.enable_traffic_alert,
-        enable_traffic_auto_suspend=data.enable_traffic_auto_suspend,
-        traffic_quota_bytes=data.traffic_quota_bytes,
-        allow_traffic_pack=data.allow_traffic_pack,
-        traffic_pack_points_mode=data.traffic_pack_points_mode,
-        traffic_pack_points_fixed=data.traffic_pack_points_fixed,
-        traffic_pack_points_ratio=data.traffic_pack_points_ratio,
-        traffic_pack_size_gib=data.traffic_pack_size_gib,
-        default_user_policy=serialized_default_policy,
-        qb_username=data.qb_username,
-        qb_torrent_limit=data.qb_torrent_limit,
-        qb_server_id=data.qb_server_id,
-    )
+    result = await ServerService(request.app, session).add_server(data)
     if not result.success:
         raise HTTPException(status_code=400, detail=result.message)
     return {"success": True, "message": result.message}
@@ -1336,277 +1234,14 @@ async def update_server(
     data: ServerUpdate,
     session: AsyncSession = Depends(get_db),
 ):
-    """更新指定服务器实例的基础信息、注册策略与有效期配置
-
-    副作用：可能更新数据库中的服务器配置、重载对应客户端，或在关闭 NSFW 时撤权。
-
-    Args:
-        request: FastAPI 请求对象（用于访问应用状态中的客户端字典）
-        server_id: 目标服务器 ID
-        data: 部分更新字段载体，含 ``registration_expiry_months`` 等配置
-        session: 异步数据库会话
-
-    Returns:
-        包含操作结果布尔值与提示文本的字典
-    """
-    service = SettingsServices(request.app, session)
-    repo = ServerRepository(session)
-
-    # 状态切换（提前记录变更前 NSFW 开关，防止未改动 NSFW 时每次保存都触发全服撤权）
-    current_server = await repo.get_by_id(server_id)
-    previous_nsfw_enabled = (
-        bool(current_server.nsfw_enabled) if current_server is not None else None
-    )
-
-    if (
-        current_server
-        and data.is_enabled is not None
-        and current_server.is_enabled != data.is_enabled
-    ):
-        await service.toggle_server_status(server_id)
-
-    # 基础信息
-    update_dict = {}
-    if data.name:
-        update_dict["name"] = data.name
-    if data.url:
-        update_dict["url"] = data.url
-    if data.api_key and data.api_key != "******":
-        update_dict["api_key"] = data.api_key
-    # 非空布尔/数值/定价字段按统一白名单增量写入，避免局部 PATCH 覆盖未传字段
-    for field in (
-        "tos",
-        "allow_subtitle_upload",
-        "allow_request",
-        "request_points_mode",
-        "request_points_fixed",
-        "request_points_ratio",
-        "allow_nfo",
-        "enable_mkv_process",
-        "enable_llm_translate",
-        "enable_watch_time",
-        "enable_watch_time_renewal",
-        "watch_time_renewal_threshold_seconds",
-        "enable_traffic",
-        "enable_traffic_alert",
-        "enable_traffic_auto_suspend",
-        "traffic_quota_bytes",
-        "allow_traffic_pack",
-        "traffic_pack_points_mode",
-        "traffic_pack_points_fixed",
-        "traffic_pack_points_ratio",
-        "traffic_pack_size_gib",
-        "qb_torrent_limit",
-    ):
-        field_val = getattr(data, field)
-        if field_val is not None:
-            update_dict[field] = field_val
-    if data.qb_username is not None:
-        update_dict["qb_username"] = data.qb_username.strip() or None
-    if "qb_server_id" in data.model_fields_set:
-        if data.qb_server_id is not None:
-            qb_target = await repo.get_by_id(data.qb_server_id)
-            if not qb_target or qb_target.server_type != ServerType.QBITTORRENT:
-                raise HTTPException(
-                    status_code=400,
-                    detail="绑定的 qBittorrent 服务器不存在或类型不匹配",
-                )
-        update_dict["qb_server_id"] = data.qb_server_id
-
-    if data.default_user_policy is not None:
-        if not current_server:
-            raise HTTPException(status_code=404, detail="服务器不存在")
-        if current_server.server_type not in (ServerType.EMBY, ServerType.JELLYFIN):
-            raise HTTPException(
-                status_code=400,
-                detail="仅 Emby/Jellyfin 媒体服务器支持配置默认 UserPolicy",
-            )
-        try:
-            update_dict["default_user_policy"] = serialize_server_default_user_policy(
-                data.default_user_policy, current_server.server_type
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    # 路径映射 (List -> JSON)：仅当请求显式传入 path_mappings 时覆盖，避免局部 PATCH 误清空既有映射并触发客户端重载
-    if "path_mappings" in data.model_fields_set and data.path_mappings is not None:
-        mapping_dict = {
-            m.remote: m.local for m in data.path_mappings if m.remote and m.local
-        }
-        update_dict["path_mappings"] = json.dumps(mapping_dict)
-
-    # 高级配置：先记录旧值；仅在遗留话题字段实际发生修改时才同步单服通知路由，避免常规保存误覆盖高级路由规则
-    prev_notify_topic = current_server.notify_topic_id if current_server else None
-    prev_request_topic = (
-        current_server.request_notify_topic_id if current_server else None
-    )
-    route_repo = NotificationRouteRepository(session)
-    if data.notify_topic_id is not None:
-        await repo.update_notify_config(server_id, notify_topic_id=data.notify_topic_id)
-        if (
-            "notify_topic_id" in data.model_fields_set
-            and data.notify_topic_id != prev_notify_topic
-        ):
-            await _sync_changed_legacy_topic_route(
-                route_repo,
-                server_id=server_id,
-                category=NotificationRouteCategory.MEDIA_LIBRARY,
-                topic_val=data.notify_topic_id,
-            )
-    if data.request_notify_topic_id is not None:
-        await repo.update_notify_config(
-            server_id, request_notify_topic_id=data.request_notify_topic_id
-        )
-        if (
-            "request_notify_topic_id" in data.model_fields_set
-            and data.request_notify_topic_id != prev_request_topic
-        ):
-            await _sync_changed_legacy_topic_route(
-                route_repo,
-                server_id=server_id,
-                category=NotificationRouteCategory.MEDIA_REQUEST,
-                topic_val=data.request_notify_topic_id,
-            )
-
-    # 注册策略
-    policy_kwargs = {}
-    if data.registration_mode:
-        policy_kwargs["mode"] = data.registration_mode
-    if data.registration_count_limit is not None:
-        policy_kwargs["count"] = data.registration_count_limit
-    if data.registration_time_limit is not None:
-        policy_kwargs["time"] = data.registration_time_limit
-    if data.registration_external_url is not None:
-        policy_kwargs["external_url"] = data.registration_external_url
-    if data.registration_external_parser is not None:
-        policy_kwargs["external_parser"] = data.registration_external_parser
-    if data.registration_pin_announcement is not None:
-        policy_kwargs["pin_announcement"] = data.registration_pin_announcement
-
-    if policy_kwargs:
-        await repo.update_policy_config(server_id, **policy_kwargs)
-
-    # 有效期与 NSFW (Global for server)
-    expiry_kwargs = {}
-    if data.registration_expiry_months is not None:
-        expiry_kwargs["expiry_months"] = data.registration_expiry_months
-    if data.code_expiry_days is not None:
-        expiry_kwargs["code_days"] = data.code_expiry_days
-
-    if expiry_kwargs:
-        await repo.update_expiry_config(server_id, **expiry_kwargs)
-
-    # 执行基础信息更新与重载（仅在连接或鉴权等客户端相关字段变更时重载客户端，避免开关切换触发不必要重连）
-    traffic_release_note = ""
-    quota_changed = (
-        data.traffic_quota_bytes is not None
-        and current_server is not None
-        and int(data.traffic_quota_bytes)
-        != int(current_server.traffic_quota_bytes or 0)
-    )
-    if update_dict:
-        if data.enable_traffic is False or quota_changed:
-            # 必须在将单服流量关闭或变更配额之前先把在途字节刷盘，保证后续余量重算与解封准确
-            await AccountService(request.app, session).flush_pending_traffic()
-        await repo.update_basic_info(server_id, **update_dict)
-        invalidate_traffic_server_cache(request.app)
-        if data.enable_watch_time is False:
-            # 关闭单台服务器播放时长采集时立即停用活跃会话并清理 Emby 心跳（保留历史记录）
-            await service.handle_watch_time_disabled(server_id)
-        if data.enable_llm_translate is False:
-            # 关闭单台服务器 LLM 翻译时立即清理该服务器待执行的翻译与重试调度任务
-            remove_server_translate_jobs(
-                getattr(request.app.state, "scheduler", None), server_id
-            )
-        if (
-            data.enable_traffic is False
-            or data.enable_traffic_auto_suspend is False
-            or quota_changed
-        ):
-            # 关流/关停用/调整配额后，按最新配额与开关安全释放符合条件的超流停用账号
-            account_service = AccountService(request.app, session)
-            (
-                released_count,
-                failed_count,
-            ) = await account_service.release_traffic_suspensions(server_id)
-            if (
-                data.enable_traffic is False
-                or data.enable_traffic_auto_suspend is False
-                or released_count > 0
-                or failed_count > 0
-            ):
-                traffic_release_note = format_traffic_release_summary(
-                    released_count, failed_count, as_suffix=True
-                )
-        if {"name", "url", "api_key", "path_mappings", "qb_username"} & set(
-            update_dict
-        ):
-            server = await repo.get_by_id(server_id)
-            if server and server.is_enabled:
-                reload_error = await service.reload_server_client(server)
-
-    # 同步 Emby/Jellyfin 开放注册主群置顶公告及限时自动关闭任务
-    pin_warning_note = ""
-    if current_server is not None and current_server.server_type in (
-        ServerType.EMBY,
-        ServerType.JELLYFIN,
-    ):
-        from services.registration_announcement_service import (
-            CloseReason,
-            sync_registration_announcement,
-        )
-
-        close_reason: CloseReason = "manual"
-        if data.is_enabled is False:
-            close_reason = "server_disabled"
-        elif data.registration_pin_announcement is False:
-            close_reason = "pin_disabled"
-        pin_sync = await sync_registration_announcement(
-            request.app,
-            session,
-            server_id,
-            close_reason=close_reason,
-        )
-        if pin_sync.get("warning"):
-            pin_warning_note = f"（{pin_sync['warning']}）"
-
-    # 仅在 NSFW 开关实际发生变化时才执行库配置更新与存量账户撤权，避免常规保存反复触发全服撤权
-    nsfw_changed = (
-        data.nsfw_enabled is not None
-        and previous_nsfw_enabled is not None
-        and bool(data.nsfw_enabled) != previous_nsfw_enabled
-    )
-    if nsfw_changed:
-        target_nsfw = bool(data.nsfw_enabled)
-        await repo.update_nsfw_config(server_id, enabled=target_nsfw)
-        if not target_nsfw:
-            account_service = AccountService(request.app, session)
-            revoked_count, failed_count = await account_service.revoke_server_nsfw(
-                server_id
-            )
-            if failed_count > 0:
-                return {
-                    "success": True,
-                    "message": (
-                        f"NSFW 开关已关闭（已禁止成员新开启），但有 {failed_count} 个现有账户撤权失败，"
-                        f"已加入待重试队列，请检查媒体服务器状态{traffic_release_note}{pin_warning_note}。"
-                    ),
-                }
-            return {
-                "success": True,
-                "message": (
-                    f"配置已保存，NSFW 开关已关闭，已撤销 {revoked_count} 个现有账户的 NSFW 权限"
-                    f"{traffic_release_note}{pin_warning_note}。"
-                ),
-            }
-        pending = getattr(request.app.state, "_pending_nsfw_revokes", None)
-        if isinstance(pending, dict):
-            pending.pop(server_id, None)
-
-    return {
-        "success": True,
-        "message": f"配置已保存{traffic_release_note}{pin_warning_note}",
-    }
+    """按请求中显式传入的字段更新服务器配置，并同步客户端、公告与相关账号状态"""
+    server = await ServerRepository(session).get_by_id(server_id)
+    if server is None:
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    result = await ServerService(request.app, session).update_server(server, data)
+    if not result.success:
+        raise HTTPException(status_code=400, detail=result.message)
+    return {"success": True, "message": result.message}
 
 
 @router.post(
@@ -1625,7 +1260,7 @@ async def sync_server_default_policy(
     server = await repo.get_by_id(server_id)
     if not server:
         raise HTTPException(status_code=404, detail="服务器不存在")
-    if server.server_type not in (ServerType.EMBY, ServerType.JELLYFIN):
+    if server.server_type not in MEDIA_SERVER_TYPES:
         raise HTTPException(
             status_code=400,
             detail="仅 Emby/Jellyfin 媒体服务器支持同步 UserPolicy",
@@ -1638,7 +1273,7 @@ async def sync_server_default_policy(
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        await repo.update_basic_info(server_id, default_user_policy=serialized)
+        await repo.update(server_id, default_user_policy=serialized)
 
     result = await AccountService(request.app, session).sync_server_default_user_policy(
         server_id
@@ -1667,8 +1302,7 @@ async def delete_server_endpoint(
     request: Request, server_id: int, session: AsyncSession = Depends(get_db)
 ):
     """删除服务器"""
-    service = SettingsServices(request.app, session)
-    result = await service.delete_server(server_id)
+    result = await ServerService(request.app, session).delete_server(server_id)
     return {"success": True, "message": result.message}
 
 

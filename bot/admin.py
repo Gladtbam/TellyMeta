@@ -478,12 +478,10 @@ async def bind_handler(
         return
 
     if bind_type == "notify":
-        await server_repo.update_notify_config(server_id, notify_topic_id=topic_id)
+        await server_repo.update(server_id, notify_topic_id=topic_id)
         category = NotificationRouteCategory.MEDIA_LIBRARY
     elif bind_type == "request":
-        await server_repo.update_notify_config(
-            server_id, request_notify_topic_id=topic_id
-        )
+        await server_repo.update(server_id, request_notify_topic_id=topic_id)
         category = NotificationRouteCategory.MEDIA_REQUEST
     elif bind_type == "ops":
         category = NotificationRouteCategory.OPS_ALERT

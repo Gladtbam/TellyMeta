@@ -31,6 +31,9 @@ class ServerType(StrEnum):
     QBITTORRENT = "qbittorrent"
 
 
+MEDIA_SERVER_TYPES: frozenset[str] = frozenset({ServerType.EMBY, ServerType.JELLYFIN})
+
+
 class RegistrationMode(StrEnum):
     """注册模式枚举"""
 
@@ -724,7 +727,10 @@ class GameRound(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     game_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     trigger_source: Mapped[str] = mapped_column(
-        String(16), default="chat_drop", server_default=text("'chat_drop'"), nullable=False
+        String(16),
+        default="chat_drop",
+        server_default=text("'chat_drop'"),
+        nullable=False,
     )
     chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
     topic_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)

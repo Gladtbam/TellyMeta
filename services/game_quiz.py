@@ -14,7 +14,7 @@ from loguru import logger
 from PIL import Image, ImageFilter
 
 from core.config import genre_mapping
-from models.orm import ServerInstance, ServerType
+from models.orm import MEDIA_SERVER_TYPES, ServerInstance
 
 # 规范化片名时移除的标点与装饰括号集合
 _TITLE_PUNCT_RE = re.compile(
@@ -323,7 +323,7 @@ async def pick_quiz_media_candidate(
         for srv in servers
         if srv.id is not None
         and srv.is_enabled
-        and srv.server_type in (ServerType.EMBY, ServerType.JELLYFIN)
+        and srv.server_type in MEDIA_SERVER_TYPES
         and srv.id in media_clients
         and (not allowed_set or srv.id in allowed_set)
     ]
@@ -339,9 +339,7 @@ async def pick_quiz_media_candidate(
         if client is None:
             continue
 
-        items = await _fetch_safe_items_from_client(
-            client, srv, choice_fn=choice_fn
-        )
+        items = await _fetch_safe_items_from_client(client, srv, choice_fn=choice_fn)
         if not items:
             continue
 
@@ -427,7 +425,9 @@ async def pick_quiz_media_candidate(
                     pass
 
             raw_year = _get_attr(item, "ProductionYear")
-            year = int(raw_year) if isinstance(raw_year, int) and raw_year > 1800 else None
+            year = (
+                int(raw_year) if isinstance(raw_year, int) and raw_year > 1800 else None
+            )
             media_type_label = "电影" if itype == "Movie" else "剧集"
             overview = str(_get_attr(item, "Overview") or "").strip()
             genres = _translate_genres(_get_attr(item, "Genres"))

@@ -19,6 +19,7 @@ from models.events import (
     NotificationTargetType,
     get_optional_events_for_category,
 )
+from models.orm import RegistrationMode
 from repositories.config_repo import DEFAULT_TRAFFIC_PACK_UNIT_BYTES
 
 DefaultUserPolicyDto = DefaultUserPolicySpec
@@ -169,12 +170,24 @@ class ServerDto(BaseModel):
 class ServerCreate(BaseModel):
     """用于创建服务器的请求体"""
 
+    # 与 ServerUpdate 一致地拒绝未声明字段，避免表单项被静默丢弃
+    model_config = ConfigDict(extra="forbid")
+
     name: str
     server_type: str
     url: str
     api_key: str
+    is_enabled: bool = True
+    registration_mode: str = RegistrationMode.DEFAULT
+    registration_count_limit: int = 0
+    registration_time_limit: str = "0"
+    registration_external_url: str | None = None
+    registration_external_parser: str | None = None
     registration_expiry_months: int = Field(default=1, ge=1)
     registration_pin_announcement: bool = False
+    code_expiry_days: int = 30
+    nsfw_enabled: bool = True
+    allow_subtitle_upload: bool = True
     allow_request: bool = False
     request_points_mode: Literal["fixed", "ratio"] = "fixed"
     request_points_fixed: int = Field(default=0, ge=0)
@@ -195,6 +208,8 @@ class ServerCreate(BaseModel):
     traffic_pack_points_ratio: float = Field(default=0.5, gt=0.0)
     traffic_pack_size_gib: float = Field(default=10.0, gt=0.0)
     default_user_policy: DefaultUserPolicyDto | None = None
+    tos: str | None = None
+    path_mappings: list[PathMapping] = []
     qb_username: str | None = None
     qb_torrent_limit: int = 43200
     qb_server_id: int | None = None

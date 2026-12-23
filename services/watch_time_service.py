@@ -2381,3 +2381,21 @@ class WatchTimeService:
             if key and key in live_by_key:
                 return live_by_key[key]
         return None
+
+
+async def stop_watch_time_tracking(
+    app: FastAPI, session: AsyncSession, server_id: int | None = None
+) -> None:
+    """停用活跃播放会话并移除 Emby 心跳任务（保留历史记录）。
+
+    Args:
+        app: FastAPI 应用实例，用于访问调度器。
+        session: 异步数据库会话。
+        server_id: 目标服务器 ID；传入 ``None`` 时作用于全部服务器。
+    """
+    await WatchTimeService(session).deactivate_server_sessions(server_id, commit=True)
+    scheduler = getattr(app.state, "scheduler", None)
+    if server_id is None:
+        clear_all_emby_heartbeat_jobs(scheduler)
+    else:
+        remove_emby_heartbeat_job(scheduler, server_id)

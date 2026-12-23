@@ -1225,9 +1225,8 @@ async def run_registration_close(server_id: int) -> None:
 
 async def recover_registration_announcements_and_schedules(app: FastAPI) -> None:
     """应用启动时恢复限时开放注册关闭任务，并校准停机期间已截止/名额已满的置顶公告。"""
-    from models.orm import RegistrationMode
+    from models.orm import MEDIA_SERVER_TYPES, RegistrationMode
     from services.registration_announcement_service import (
-        MEDIA_SERVER_TYPES,
         close_expired_timed_registration,
         parse_registration_deadline,
         sync_registration_announcement,
@@ -1253,8 +1252,8 @@ async def recover_registration_announcements_and_schedules(app: FastAPI) -> None
                     server.registration_mode == RegistrationMode.COUNT
                     and int(server.registration_count_limit or 0) <= 0
                 ):
-                    await repo.update_policy_config(
-                        server.id, mode=RegistrationMode.DEFAULT
+                    await repo.update(
+                        server.id, registration_mode=RegistrationMode.DEFAULT
                     )
                     await sync_registration_announcement(
                         app,
