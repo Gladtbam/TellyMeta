@@ -135,6 +135,52 @@ class RequestRepository:
         await self.session.commit()
         return removed is not None
 
+    async def get_open_by_user(self, user_id: int) -> Sequence[MediaRequest]:
+        """返回用户提交且尚未入库的求片。"""
+        return (
+            await self.session.scalars(
+                select(MediaRequest)
+                .where(MediaRequest.user_id == user_id, self._is_open())
+                .order_by(MediaRequest.id)
+            )
+        ).all()
+
+    async def hand_over(self, request_id: int) -> bool:
+        """将求片转给最早登记的跟随者；没有跟随者时返回 ``False``。
+
+        预留积分属于原申请人，转交后按免费求片处理，关闭时不会退给接手的人。
+        """
+        follower_ids = await self.get_follower_ids(request_id)
+        if not follower_ids:
+            return False
+        await self.session.execute(
+            update(MediaRequest)
+            .where(MediaRequest.id == request_id)
+            .values(user_id=follower_ids[0], reserved_cost=0)
+            .execution_options(synchronize_session=False)
+        )
+        await self.session.execute(
+            delete(MediaRequestFollower).where(
+                MediaRequestFollower.request_id == request_id,
+                MediaRequestFollower.user_id == follower_ids[0],
+            )
+        )
+        await self.session.commit()
+        return True
+
+    async def count_recent_cancels(self, user_id: int, period: timedelta) -> int:
+        """返回用户在最近一段时间内撤销的求片数量。"""
+        return (
+            await self.session.scalar(
+                select(func.count()).where(
+                    MediaRequest.user_id == user_id,
+                    MediaRequest.status == "canceled",
+                    MediaRequest.resolved_at > utc_now() - period,
+                )
+            )
+            or 0
+        )
+
     async def get_follower_ids(self, request_id: int) -> list[int]:
         """按登记先后返回全部跟随者。"""
         return list(
@@ -153,6 +199,19 @@ class RequestRepository:
             .group_by(MediaRequestFollower.request_id)
         )
         return dict(rows.all())
+
+    async def get_followed_ids(
+        self, user_id: int, request_ids: Collection[int]
+    ) -> set[int]:
+        """返回指定求片中用户已登记想看的求片 ID。"""
+        return set(
+            await self.session.scalars(
+                select(MediaRequestFollower.request_id).where(
+                    MediaRequestFollower.user_id == user_id,
+                    MediaRequestFollower.request_id.in_(request_ids),
+                )
+            )
+        )
 
     async def get_followed(
         self, user_id: int, limit: int = 50

@@ -67,13 +67,13 @@ const STATUS = {
 } as const
 function statusOf(item: MediaItem) {
   const { request } = item
-  if (item.status === 'existing' || !request) return STATUS[item.status as keyof typeof STATUS]
+  if (!request) return STATUS[item.status as keyof typeof STATUS]
   if (request.is_own) return { label: '我已求片', tone: 'info' } as const
   if (request.is_following) return { label: '已登记想看', tone: 'info' } as const
   return { label: `${request.wanted_count} 人想看`, tone: 'neutral' } as const
 }
 /** 别人已求且尚未入库，可以登记想看。 */
-const canFollow = (item: MediaItem) => Boolean(item.request && !item.request.is_own && item.status !== 'existing')
+const canFollow = (item: MediaItem) => Boolean(item.request && !item.request.is_own)
 
 const brokenPosters = ref(new Set<string>())
 const posterOf = (item: MediaItem) =>

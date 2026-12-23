@@ -1,8 +1,10 @@
 """片源报错：成员提交、管理员处理与结果通知。"""
 
+import asyncio
 import json
 from collections.abc import Sequence
 from typing import Any, cast
+from weakref import WeakValueDictionary
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +33,7 @@ from services.user_service import Result
 
 MAX_OPEN_ISSUES_PER_USER = 5
 _LIST_LIMIT = 50
+_submit_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
 
 
 class MediaIssueService:
@@ -44,20 +47,23 @@ class MediaIssueService:
 
     async def submit(self, user_id: int, issue: MediaIssueCreateDto) -> Result:
         """保存报错并向管理员发送处理卡片；卡片未送达时仍可在小程序中处理。"""
-        if await self.repo.count_open(user_id) >= MAX_OPEN_ISSUES_PER_USER:
-            return Result(
-                False,
-                f"您已有 {MAX_OPEN_ISSUES_PER_USER} 个问题在等待处理，请稍后再提交。",
+        # 同一成员的提交依次检查数量，并发请求不能绕过上限
+        lock = _submit_locks.setdefault(user_id, asyncio.Lock())
+        async with lock:
+            if await self.repo.count_open(user_id) >= MAX_OPEN_ISSUES_PER_USER:
+                return Result(
+                    False,
+                    f"您已有 {MAX_OPEN_ISSUES_PER_USER} 个问题在等待处理，请稍后再提交。",
+                )
+            created = await self.repo.create(
+                MediaIssue(
+                    user_id=user_id,
+                    server_id=issue.server_id,
+                    kind=issue.kind,
+                    title=issue.title,
+                    detail=issue.detail,
+                )
             )
-        created = await self.repo.create(
-            MediaIssue(
-                user_id=user_id,
-                server_id=issue.server_id,
-                kind=issue.kind,
-                title=issue.title,
-                detail=issue.detail,
-            )
-        )
         issue_id = created.id
         cards = await self.notifications.emit_sync(
             await self._card_payload(created), session=self.session

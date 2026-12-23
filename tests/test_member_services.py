@@ -1,6 +1,7 @@
 """片源报错、服务状态与公告、登录设备、运营概览。"""
 
 import asyncio
+import contextlib
 import uuid
 from datetime import timedelta
 from typing import Any
@@ -11,9 +12,10 @@ import pytest
 from telethon import events
 
 from bot.media import media_issue_handler
+from clients import media_server_client
 from core.database import async_session
 from core.time_utils import utc_now
-from models.orm import MediaRequest, ServerInstance
+from models.orm import MediaRequest, ServerInstance, TelegramUser
 from repositories.request_repo import RequestRepository
 from services import server_status_service
 from services.media_issue_service import MAX_OPEN_ISSUES_PER_USER
@@ -188,6 +190,13 @@ async def test_issue_limits(town: Community):
     assert missing.status_code == 400
 
 
+async def test_issue_limit_holds_for_parallel_requests(town: Community):
+    responses = await asyncio.gather(*(town.report() for _ in range(12)))
+    accepted = [r for r in responses if r.status_code == 200]
+    assert len(accepted) == MAX_OPEN_ISSUES_PER_USER
+    assert len(await town.get("/admin/issues", ADMIN)) == MAX_OPEN_ISSUES_PER_USER
+
+
 async def test_issue_is_kept_when_cards_cannot_be_sent(town: Community):
     town.env.telegram.unreachable = {ADMIN, OTHER_ADMIN}
     assert (await town.report()).status_code == 200
@@ -195,6 +204,18 @@ async def test_issue_is_kept_when_cards_cannot_be_sent(town: Community):
     town.env.telegram.unreachable = set()
     await town.press("ok", ADMIN)
     assert len(await town.sent_to(ME)) == 1
+
+
+async def test_old_card_does_not_reach_newer_issue(town: Community):
+    """提交人离开后报错随之删除，编号不能分配给之后的报错。"""
+    await town.report()
+    async with async_session() as session:
+        await session.delete(await session.get(TelegramUser, ME))
+        await session.commit()
+    await town.report(OTHER)
+    await town.press("no", ADMIN, issue_id=1)
+    [issue] = await town.get("/admin/issues", ADMIN)
+    assert (issue["user_id"], issue["id"]) == (OTHER, 2)
 
 
 async def test_issues_disappear_with_their_server(town: Community):
@@ -234,6 +255,35 @@ async def test_status_probe_is_shared(town: Community, monkeypatch: pytest.Monke
     assert (await town.get("/service_status"))["servers"][0]["is_online"]
     monkeypatch.setattr(server_status_service, "PROBE_TTL_SECONDS", -1)
     assert not (await town.get("/service_status"))["servers"][0]["is_online"]
+
+
+async def test_slow_server_does_not_hold_up_others(
+    town: Community, monkeypatch: pytest.MonkeyPatch
+):
+    """服务器一直不返回完整响应时，按时判定离线，且等待期间不占用数据库连接。"""
+
+    async def trickle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 9999\r\n\r\n")
+        with contextlib.suppress(ConnectionError):
+            while True:
+                writer.write(b" ")
+                await writer.drain()
+                await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(media_server_client, "_PROBE_TIMEOUT_SECONDS", 0.5)
+    server = await asyncio.start_server(trickle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    client = town.env.app.state.media_clients[town.server_id]
+    client._client = httpx2.AsyncClient(base_url=f"http://127.0.0.1:{port}")
+    pool = town.env.app.state.db_engine.pool
+    waiting = [asyncio.create_task(town.get("/service_status")) for _ in range(8)]
+    await asyncio.sleep(0.25)
+    assert pool.checkedout() == 0
+    async with asyncio.timeout(3):
+        results = await asyncio.gather(*waiting)
+    assert not any(r["servers"][0]["is_online"] for r in results)
+    server.close()
 
 
 async def publish(town: Community, **fields: Any) -> httpx2.Response:
@@ -356,6 +406,18 @@ async def test_device_errors(cinema: Community, monkeypatch: pytest.MonkeyPatch)
     cinema.media.down = True
     assert (await cinema.call("GET", path)).status_code == 503
     assert (await cinema.call("GET", path, 99)).status_code in (403, 404)
+
+
+@pytest.mark.parametrize("body", ["<html>login</html>", '{"error": "x"}'])
+async def test_unreadable_device_list(town: Community, body: str):
+    """反向代理的错误页等异常内容，按服务器不可用处理。"""
+    client = town.env.app.state.media_clients[town.server_id]
+    client._client = httpx2.AsyncClient(
+        base_url="http://media.test",
+        transport=httpx2.MockTransport(lambda _: httpx2.Response(200, text=body)),
+    )
+    response = await town.call("GET", f"/accounts/{town.server_id}/devices")
+    assert response.status_code == 503
 
 
 async def test_ipv6_viewer_does_not_break_sessions(cinema: Community):

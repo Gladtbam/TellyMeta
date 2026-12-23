@@ -85,6 +85,8 @@ def upgrade() -> None:
         sa.Column("cards_json", sa.Text()),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("handled_at", sa.DateTime(timezone=True)),
+        # 编号写在管理员卡片的按钮中，删除后不能重用
+        sqlite_autoincrement=True,
     )
     op.create_index("ix_media_issues_user_id", "media_issues", ["user_id"])
     op.create_index("ix_media_issues_status", "media_issues", ["status"])

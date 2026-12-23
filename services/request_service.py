@@ -1,9 +1,9 @@
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import FastAPI
-from httpx2 import HTTPError
+from httpx2 import HTTPError, HTTPStatusError, TimeoutException
 from loguru import logger
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -61,6 +61,23 @@ _DUPLICATE_REQUEST_MESSAGE = (
     "这部影片已有人求，正在等待审核。重新搜索后点「我也想看」，入库时会一起通知您。"
 )
 _OVERVIEW_MAX_LENGTH = 500
+_MAX_CANCELS_PER_HOUR = 5
+
+
+def _describe_arr_error(error: Exception) -> str:
+    """将 Arr 接口异常转换为可展示的原因。
+
+    原始异常带有内网地址，而失败原因会发给申请人、跟随者和审核群，只能写入日志。
+    """
+    match error:
+        case HTTPStatusError():
+            return f"添加失败：下载服务返回错误 {error.response.status_code}"
+        case TimeoutException():
+            return "添加失败：下载服务响应超时"
+        case HTTPError():
+            return "添加失败：无法连接下载服务"
+        case _:
+            return "添加失败：下载服务返回了无法识别的数据"
 
 
 async def resolve_request_applicant_name(
@@ -152,9 +169,11 @@ async def notify_request_followers(
         )
 
 
-# 短时间内多人登记时合并为一次卡片更新，避免触发 Telegram 的编辑频率限制
-CARD_REFRESH_DELAY_SECONDS = 3.0
+# 合并一段时间内的登记，且人数没变时不更新卡片：Telegram 的编辑频率限制由全部消息共用，
+# 反复登记和取消不能影响审核结果等其他卡片的更新
+CARD_REFRESH_DELAY_SECONDS = 30.0
 _waiting_card_refreshes: set[int] = set()
+_shown_follower_counts: dict[int, int] = {}
 
 
 async def _refresh_pending_cards_later(app: FastAPI, request_id: int) -> None:
@@ -343,6 +362,12 @@ class RequestService:
         )
         if not client or not binding:
             return Result(False, "服务不可用")
+        # 撤销会全额退还积分，不加限制时可以反复提交，不断给审核人发送卡片
+        if (
+            await self.request_repo.count_recent_cancels(user_id, timedelta(hours=1))
+            >= _MAX_CANCELS_PER_HOUR
+        ):
+            return Result(False, "您刚才撤销求片过于频繁，请一小时后再提交。")
 
         prefix = "tvdb" if isinstance(client, SonarrClient) else "tmdb"
         selected_media = None
@@ -412,6 +437,7 @@ class RequestService:
             )
 
         req_id = req.id
+        _shown_follower_counts[req_id] = 0
         cards = await self.notification_service.emit_sync(
             await self._build_review_payload(req, poster_url=poster),
             server_id=arr_id,
@@ -420,12 +446,21 @@ class RequestService:
 
         # 至少有一处审核卡片送达，提交才算成功；否则回滚状态并释放全部预留积分
         if not cards:
-            await self.request_repo.atomic_transition(
+            failed = await self.request_repo.atomic_transition(
                 req_id,
                 from_status="pending",
                 to_status="failed",
                 cost_status="released",
                 fail_reason="审核通知发送失败",
+            )
+            if failed is None:
+                # 求片提交后即可在小程序中处理，不必等卡片送达
+                return Result(
+                    True, f"请求 #{req_id} 已被处理，结果请在「我的求片」中查看。"
+                )
+            # 发送期间可能已有成员登记想看
+            await self._notify_followers_closed(
+                failed, *await self._resolve_media_server_and_economy(media_server_id)
             )
             if fixed_cost > 0:
                 logger.warning(
@@ -451,7 +486,7 @@ class RequestService:
         await self.request_repo.record_review_cards(req_id, cards)
         # 多张卡片陆续送达期间可能已有管理员处理或成员登记想看，此时卡片内容已过时
         if not await self.refresh_review_cards(req_id):
-            await self.refresh_pending_cards(req_id, only_if_followed=True)
+            await self.refresh_pending_cards(req_id)
 
         logger.info(
             "求片提交成功: request_id={}, user_id={}, arr_id={}, media={}:{}, reserved_cost={}",
@@ -499,17 +534,17 @@ class RequestService:
             economy=economy,
         )
 
-    async def refresh_pending_cards(
-        self, request_id: int, *, only_if_followed: bool = False
-    ) -> None:
+    async def refresh_pending_cards(self, request_id: int) -> None:
         """更新待审核卡片上的想看人数，保留审批按钮。"""
         req = await self.request_repo.get_by_id(request_id)
         if req is None or req.status != "pending":
+            _shown_follower_counts.pop(request_id, None)
             return
         cards = self.request_repo.parse_review_cards(req.review_cards_json)
         followers = len(await self.request_repo.get_follower_ids(request_id))
-        if not cards or (only_if_followed and not followers):
+        if not cards or followers == _shown_follower_counts.get(request_id):
             return
+        _shown_follower_counts[request_id] = followers
         rendered = NotificationRenderer.render(
             await self._build_review_payload(req, wanted_count=followers + 1)
         )
@@ -552,21 +587,21 @@ class RequestService:
 
     async def _add_media_to_arr(
         self, media_server_id: int, library_name: str, media_id: int
-    ) -> tuple[bool, str, str]:
-        """向目标 Arr 实例添加媒体，返回 (是否成功, 媒体标题或错误信息, 详情)"""
+    ) -> tuple[bool, str]:
+        """向目标 Arr 实例添加媒体，返回 (是否成功, 媒体标题或可展示的失败原因)"""
         client, binding = await self._get_client_by_library(
             media_server_id, library_name
         )
 
         if not client or not binding:
-            return False, f"媒体库 {library_name} 配置无效或服务未连接。", ""
+            return False, f"媒体库 {library_name} 配置无效或服务未连接。"
 
         prefix = "tvdb" if isinstance(client, SonarrClient) else "tmdb"
 
         try:
             target_item = await self._lookup_arr_item(client, prefix, media_id)
             if target_item is None:
-                return False, "无法从服务器获取媒体元数据。", ""
+                return False, "无法从服务器获取媒体元数据。"
             already_present = bool(target_item.id)
 
             target_item.qualityProfileId = binding.quality_profile_id
@@ -585,10 +620,11 @@ class RequestService:
                 ):
                     result = await client.post_movie(target_item)
                 if result:
-                    return True, getattr(result, "title", str(media_id)), ""
+                    return True, getattr(result, "title", str(media_id))
                 error = "添加失败，接口未返回确认数据。"
             except (HTTPError, ValueError, KeyError, TypeError) as e:
-                error = f"添加失败: {e}"
+                logger.warning("向 Arr 添加媒体失败: {}", e)
+                error = _describe_arr_error(e)
 
             # 响应超时或解析失败时媒体可能已经加入，确认后再决定是否退款
             if not already_present:
@@ -598,10 +634,11 @@ class RequestService:
                     else await client.get_movie_by_tmdb(media_id)
                 )
                 if current is not None:
-                    return True, current.title or str(media_id), ""
-            return False, error, error
+                    return True, current.title or str(media_id)
+            return False, error
         except (HTTPError, ValueError, KeyError, TypeError) as e:
-            return False, f"添加失败: {e}", str(e)
+            logger.warning("向 Arr 添加媒体失败: {}", e)
+            return False, _describe_arr_error(e)
 
     @staticmethod
     async def _lookup_arr_item(
@@ -621,9 +658,7 @@ class RequestService:
         approver_name: str = "管理员",
     ) -> Result:
         """兼容旧版无 request_id 回调的直接审批方法"""
-        ok, msg, _ = await self._add_media_to_arr(
-            media_server_id, library_name, media_id
-        )
+        ok, msg = await self._add_media_to_arr(media_server_id, library_name, media_id)
         if ok:
             return Result(
                 True,
@@ -654,6 +689,7 @@ class RequestService:
         detail_text: str | None = None,
     ) -> None:
         """更新该求片的全部审核卡片并移除按钮。"""
+        _shown_follower_counts.pop(req.id, None)
         await sync_request_topic_card_status(
             self.notification_service,
             req,
@@ -892,8 +928,9 @@ class RequestService:
         )
         if not claimed:
             return Result(False, "该求片请求已被处理或已失效，不能重复操作。")
+        title = claimed.title
 
-        ok, msg, _ = await self._add_media_to_arr(
+        ok, msg = await self._add_media_to_arr(
             claimed.media_server_id, claimed.library_name, claimed.media_id
         )
         if ok:
@@ -904,25 +941,33 @@ class RequestService:
                 cost_status="settled",
                 approver_name=approver_name,
             )
-            logger.info(
-                "求片审批成功并结算积分: request_id={}, user_id={}, settled_cost={}, approver={}",
-                request_id,
-                claimed.user_id,
-                claimed.reserved_cost,
-                approver_name,
-            )
-            await self._announce_outcome(
-                approved_req or claimed,
-                stage="approved",
-                payload_type=RequestApprovedPayload,
-                approver_name=approver_name,
-                media_title=claimed.title or msg,
-            )
-            if claimed.reserved_cost > 0:
+            if approved_req is None:
+                # 等待 Arr 期间申请人已离开，求片记录随之删除
                 return Result(
                     True,
                     TelegramMessage.render_markdown(
-                        t"✅ 已批准并添加 **{msg}**（结算积分: {claimed.reserved_cost}，操作人: {approver_name}）"
+                        t"✅ 已添加 **{msg}**，申请人已离开（操作人: {approver_name}）"
+                    ),
+                )
+            logger.info(
+                "求片审批成功并结算积分: request_id={}, user_id={}, settled_cost={}, approver={}",
+                request_id,
+                approved_req.user_id,
+                approved_req.reserved_cost,
+                approver_name,
+            )
+            await self._announce_outcome(
+                approved_req,
+                stage="approved",
+                payload_type=RequestApprovedPayload,
+                approver_name=approver_name,
+                media_title=title or msg,
+            )
+            if approved_req.reserved_cost > 0:
+                return Result(
+                    True,
+                    TelegramMessage.render_markdown(
+                        t"✅ 已批准并添加 **{msg}**（结算积分: {approved_req.reserved_cost}，操作人: {approver_name}）"
                     ),
                 )
             return Result(
@@ -932,8 +977,8 @@ class RequestService:
                 ),
             )
 
-        reserved_cost = claimed.reserved_cost
-        await self._fail_processing_request(request_id, msg, approver_name)
+        failed = await self._fail_processing_request(request_id, msg, approver_name)
+        reserved_cost = failed.reserved_cost if failed is not None else 0
         if reserved_cost > 0:
             return Result(
                 False,
@@ -994,7 +1039,24 @@ class RequestService:
             ),
         )
 
-    async def cancel_request(self, request_id: int, user_id: int) -> Result:
+    async def release_requests_of(self, user_id: int) -> None:
+        """成员离开前处理其尚未入库的求片，这些记录会随成员一起删除。
+
+        有人登记想看时转交给最早登记的人，入库后仍会通知；否则撤销待审核的求片，
+        并移除审核卡片上的按钮。
+        """
+        # 先取出所需的值：处理期间状态可能被其他人改变而回滚，回滚后记录对象会过期
+        requests = await self.request_repo.get_open_by_user(user_id)
+        for request_id, is_pending in [(r.id, r.status == "pending") for r in requests]:
+            if await self.request_repo.hand_over(request_id):
+                _shown_follower_counts.pop(request_id, None)
+                await self.refresh_pending_cards(request_id)
+            elif is_pending:
+                await self.cancel_request(request_id, user_id, "申请人已离开")
+
+    async def cancel_request(
+        self, request_id: int, user_id: int, reason: str = "申请人主动撤销"
+    ) -> Result:
         """申请人撤销待审核求片：仅限本人且处于 pending 状态，撤销后全额释放预留积分"""
         req = await self.request_repo.get_by_id(request_id)
         if not req:
@@ -1008,7 +1070,7 @@ class RequestService:
             to_status="canceled",
             cost_status="released",
             user_id=user_id,
-            fail_reason="申请人主动撤销",
+            fail_reason=reason,
         )
         if not updated:
             latest = await self.request_repo.get_by_id(request_id)
@@ -1023,7 +1085,7 @@ class RequestService:
             stage="canceled",
             server_name=server_name,
             economy=economy,
-            detail_text="申请人主动撤销",
+            detail_text=reason,
         )
         await self._notify_followers_closed(updated, server_name, economy)
         if updated.reserved_cost > 0:
@@ -1212,11 +1274,18 @@ class RequestService:
             poster = self._extract_poster(item)
             year = getattr(item, "year", 0)
             status = "new"
+            request = open_requests.get(media_id)
 
             item_id = getattr(item, "id", None)
 
             if isinstance(item_id, int) and item_id > 0:
                 status = "existing"
+                if getattr(item, "hasFile", None):
+                    # 已有文件但没有收到入库通知（如未配置 Webhook），不再当作等待入库
+                    request = None
+            elif request is not None and request.is_approved:
+                # 批准后又从 Arr 中移除，不会再入库，允许重新求片
+                request = None
 
             data.append(
                 {
@@ -1226,7 +1295,7 @@ class RequestService:
                     "poster": poster,
                     "status": status,
                     "overview": getattr(item, "overview", ""),
-                    "request": open_requests.get(media_id),
+                    "request": request,
                 }
             )
         return data
@@ -1240,7 +1309,7 @@ class RequestService:
         )
         request_ids = [req.id for req in requests.values()]
         followers = await self.request_repo.count_followers(request_ids)
-        followed = {req.id for req in await self.request_repo.get_followed(user_id)}
+        followed = await self.request_repo.get_followed_ids(user_id, request_ids)
         return {
             media_id: OpenRequestDto(
                 id=req.id,

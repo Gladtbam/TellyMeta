@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import secrets
 import string
@@ -187,10 +188,10 @@ class MediaServerClient[
     async def is_online(self) -> bool:
         """探测服务器能否访问；不经过统一请求流程，因此不重试也不触发告警。"""
         try:
-            response = await self._client.get(
-                "/System/Info/Public", timeout=_PROBE_TIMEOUT_SECONDS
-            )
-        except httpx2.HTTPError:
+            # 客户端的超时只限制单次读取，响应极慢时仍会一直等待
+            async with asyncio.timeout(_PROBE_TIMEOUT_SECONDS):
+                response = await self._client.get("/System/Info/Public")
+        except httpx2.HTTPError, TimeoutError:
             return False
         return response.status_code < 500
 

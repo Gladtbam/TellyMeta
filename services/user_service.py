@@ -1152,13 +1152,19 @@ class UserService:
         Returns:
             ``Result`` 删除结果。
         """
+        # 避免循环导入
+        from services.notification_renderer import (
+            AdminUserActionPayload,
+            EffectiveEconomyContext,
+        )
+
         user = await self.telegram_repo.get_by_id(user_id)
         if not user:
             return Result(True, "未找到该 Telegram 账户，无需删除。")
 
         target_name = await self._safe_resolve_user_name(user_id)
         deleted_media: list[tuple[str, str]] = []
-        last_deleted_server: ServerInstance | None = None
+        last_economy = EffectiveEconomyContext.from_cache(None)
         telegram_deleted = False
 
         logs = []
@@ -1197,7 +1203,8 @@ class UserService:
                             }[outcome]
                         )
                         deleted_media.append((server_name, mu.media_name))
-                        last_deleted_server = server
+                        # 立即取值：后续步骤可能回滚事务，使服务器记录过期
+                        last_economy = EffectiveEconomyContext.from_cache(server)
                         await self.media_repo.delete(mu)
                     remove_account_lifecycle_jobs(
                         getattr(getattr(self.app, "state", None), "scheduler", None),
@@ -1211,16 +1218,15 @@ class UserService:
                         "存在未删除的媒体账户记录，已保留 Telegram 绑定记录以便重试。"
                     )
                 else:
+                    from services.request_service import RequestService  # 避免循环导入
+
+                    session = self.telegram_repo.session
+                    await RequestService(self.app, session).release_requests_of(user_id)
                     await self.telegram_repo.delete_by_id(user_id)
                     telegram_deleted = True
                     logs.append("Telegram 绑定记录已清除。")
 
             if emit_notification and (deleted_media or telegram_deleted):
-                from services.notification_renderer import (
-                    AdminUserActionPayload,
-                    EffectiveEconomyContext,
-                )
-
                 srv_display = (
                     deleted_media[0][0]
                     if len(deleted_media) == 1
@@ -1239,7 +1245,6 @@ class UserService:
                         else None
                     )
                 )
-                ctx_server = last_deleted_server if len(deleted_media) == 1 else None
                 await self._emit_admin_user_action(
                     AdminUserActionPayload(
                         action_type="delete",
@@ -1249,7 +1254,11 @@ class UserService:
                         server_name=srv_display,
                         media_name=media_display,
                         reason=reason,
-                        economy=EffectiveEconomyContext.from_cache(ctx_server),
+                        economy=(
+                            last_economy
+                            if len(deleted_media) == 1
+                            else EffectiveEconomyContext.from_cache(None)
+                        ),
                     ),
                     # TelegramUser 记录已被清除时外键不可写入收件箱，跳过兜底落箱避免数据库约束冲突
                     skip_inbox_fallback=telegram_deleted,

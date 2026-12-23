@@ -592,6 +592,9 @@ class MediaIssue(Base):
     )
     handled_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
+    # 编号写在管理员卡片的按钮中：记录删除后不能重用，否则旧卡片会处理到新的报错
+    __table_args__ = {"sqlite_autoincrement": True}  # noqa: RUF012
+
 
 class MediaWatchDaily(Base):
     """媒体账号按自然日有效播放时长累计表（用于单日上限控制）"""

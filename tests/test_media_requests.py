@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -14,6 +15,7 @@ from telethon import events
 from bot.media import request_approve_by_id_handler, request_deny_handler
 from clients.radarr_client import RadarrClient
 from core.database import async_session
+from core.time_utils import utc_now
 from models.orm import LibraryBinding, MediaRequest, TelegramUser
 from repositories.config_repo import ConfigRepository
 from repositories.request_repo import RequestRepository
@@ -21,6 +23,7 @@ from services import request_service
 from services.notification_renderer import EffectiveEconomyContext
 from services.notification_service import NotificationService
 from services.request_service import RequestService, sync_request_topic_card_status
+from services.user_service import UserService
 from tests.support import AppEnv, login
 
 GROUP, OTHER_GROUP = -1005, -1006
@@ -569,3 +572,251 @@ async def test_refresh_does_not_reopen_a_decided_card(
     }
     assert last_edit.keys() == fans.cards().items()
     assert all(last_edit.values())
+
+
+async def test_arr_errors_do_not_expose_the_server(fans: RequestDesk):
+    """失败原因会发给申请人、跟随者和审核群，不能带有 Arr 的地址。"""
+    client = fans.env.app.state.radarr_clients[fans.arr_id]
+    client._client = httpx2.AsyncClient(
+        base_url="http://admin:s3cret@192.168.1.5:7878/radarr",
+        transport=httpx2.MockTransport(fans._radarr),
+    )
+    await fans.follow(FAN)
+    fans.radarr_down = True
+    await fans.press("approve", 2)
+    [followed] = await fans.list_requests(FAN)
+    assert followed["fail_reason"] == "添加失败：下载服务返回错误 400"
+    await fans.private_messages()
+    seen = json.dumps(followed) + str(fans.env.telegram.calls)
+    assert "下载服务返回错误 400" in str(fans.env.telegram.calls)
+    assert "s3cret" not in seen
+    assert "192.168.1.5" not in seen
+
+
+async def test_unchanged_count_does_not_edit_cards(
+    fans: RequestDesk, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(request_service, "CARD_REFRESH_DELAY_SECONDS", 0.1)
+    fans.env.telegram.calls.clear()
+    await fans.follow(FAN)
+    await fans.wait_for_refresh()
+    edits = len(fans.env.telegram.calls)
+    assert edits == 2, "两张审核卡片各更新一次"
+    await fans.follow(FAN)
+    await asyncio.gather(fans.unfollow(FAN), fans.follow(OTHER_FAN))
+    await fans.wait_for_refresh()
+    assert len(fans.env.telegram.calls) == edits, "人数没有变化"
+
+
+async def test_cancelling_repeatedly_is_limited(desk: RequestDesk):
+    """撤销会全额退款，反复提交和撤销不能不断给审核人发卡片。"""
+    await desk.route("admin_dm_group", 2)
+    results = []
+    for request_id in range(1, 8):
+        results.append((await desk.submit()).success)
+        await desk.call("cancel_request", request_id, APPLICANT)
+    assert results == [True] * 5 + [False] * 2
+    assert await desk.score() == 100
+    async with async_session() as session:
+        await session.execute(
+            update(MediaRequest).values(resolved_at=utc_now() - timedelta(hours=1))
+        )
+        await session.commit()
+    assert (await desk.submit()).success
+
+
+async def leave(desk: RequestDesk, user_id: int) -> None:
+    async with async_session() as session:
+        result = await UserService(desk.env.app, session).delete_account(
+            user_id, "both"
+        )
+        assert result.success, result.message
+
+
+async def test_followers_keep_the_request_when_applicant_leaves(fans: RequestDesk):
+    await fans.follow(FAN)
+    await fans.follow(OTHER_FAN)
+    await leave(fans, APPLICANT)
+    [taken_over] = await fans.list_requests(FAN)
+    assert not taken_over["is_follower"]
+    assert (taken_over["wanted_count"], taken_over["reserved_cost"]) == (2, 0)
+    [followed] = await fans.list_requests(OTHER_FAN)
+    assert followed["is_follower"]
+
+    fans.env.telegram.calls.clear()
+    await fans.press("approve", 2)
+    await fans.arrive()
+    messages = await fans.private_messages()
+    assert messages.keys() == {FAN, OTHER_FAN}
+
+
+async def test_new_owner_is_not_refunded(fans: RequestDesk):
+    """预留的积分属于已离开的申请人，不能退给接手的跟随者。"""
+    await fans.follow(FAN)
+    async with async_session() as session:
+        before = (await session.get_one(TelegramUser, FAN)).score
+    await leave(fans, APPLICANT)
+    await fans.press("deny", 2)
+    async with async_session() as session:
+        assert (await session.get_one(TelegramUser, FAN)).score == before
+
+
+async def test_request_without_followers_leaves_with_applicant(fans: RequestDesk):
+    """旧卡片上的按钮必须移除：SQLite 会把编号分配给之后的求片。"""
+    cards = fans.cards()
+    await leave(fans, APPLICANT)
+    async with async_session() as session:
+        assert await RequestRepository(session).get_by_id(1) is None
+    assert fans.edits().keys() == cards.items()
+    assert all("申请人已离开" in content for content in fans.edits().values())
+
+
+async def test_leaving_survives_a_decision_made_meanwhile(
+    desk: RequestDesk, monkeypatch: pytest.MonkeyPatch
+):
+    """撤销第一条求片时，其他管理员恰好处理了第二条，成员仍要能完整删除。"""
+    async with async_session() as session:
+        repo = RequestRepository(session)
+        for media_id in (11, 12, 13):
+            created = await repo.create_request(
+                user_id=APPLICANT,
+                media_server_id=desk.media_id,
+                arr_id=desk.arr_id,
+                library_name="Movies",
+                media_type="tmdb",
+                media_id=media_id,
+                title="Dune",
+                reserved_cost=0,
+            )
+            assert created is not None
+    original = RequestService._sync_topic_card_status
+    pending = [2]
+
+    async def sync(self: RequestService, *args: Any, **kwargs: Any) -> None:
+        await original(self, *args, **kwargs)
+        if pending:
+            await desk.call("handle_rejection", pending.pop(), "admin")
+
+    monkeypatch.setattr(RequestService, "_sync_topic_card_status", sync)
+    async with async_session() as session:
+        result = await UserService(desk.env.app, session).delete_account(
+            APPLICANT, "both", emit_notification=True
+        )
+    assert result.success, result.message
+    async with async_session() as session:
+        assert await session.get(TelegramUser, APPLICANT) is None
+
+
+@pytest.mark.parametrize("decision", ["reject", "cancel"])
+async def test_decision_while_cards_fail_to_send(
+    fans: RequestDesk, monkeypatch: pytest.MonkeyPatch, decision: str
+):
+    """求片提交后即可在小程序中处理，此时卡片发送失败不应报错或重复通知。"""
+    await fans.call("cancel_request", 1, APPLICANT)
+
+    async def fail(*_args: Any, **_kwargs: Any) -> list[tuple[int, int]]:
+        await fans.follow(FAN, 2)
+        if decision == "reject":
+            await fans.call("handle_rejection", 2, "admin")
+        else:
+            await fans.call("cancel_request", 2, APPLICANT)
+        return []
+
+    monkeypatch.setattr(NotificationService, "emit_sync", fail)
+    fans.env.telegram.calls.clear()
+    result = await fans.submit()
+    assert "已被处理" in result.message
+    messages = await fans.private_messages()
+    assert len(messages[FAN]) == 1
+    assert await fans.score() == 100
+
+
+async def test_cards_name_the_new_owner(fans: RequestDesk):
+    await fans.follow(FAN)
+    await fans.wait_for_refresh()
+    await leave(fans, APPLICANT)
+    edits = fans.edits(pending=True)
+    assert edits.keys() == fans.cards().items()
+    assert all(f"id={FAN}" in content for content in edits.values())
+
+
+@pytest.mark.parametrize("radarr_down", [False, True])
+async def test_applicant_leaves_during_approval(
+    fans: RequestDesk, monkeypatch: pytest.MonkeyPatch, radarr_down: bool
+):
+    fans.radarr_down = radarr_down
+    original = RequestService._lookup_arr_item
+
+    async def lookup(*args: Any) -> Any:
+        await leave(fans, APPLICANT)
+        return await original(*args)
+
+    monkeypatch.setattr(RequestService, "_lookup_arr_item", staticmethod(lookup))
+    event = await fans.press("approve", 2)
+    event.edit.assert_awaited()
+
+
+async def search_movie(desk: RequestDesk, user_id: int, **movie: Any) -> dict[str, Any]:
+    """以指定的 Radarr 状态搜索影片。"""
+    client = desk.env.app.state.radarr_clients[desk.arr_id]
+    client._client = httpx2.AsyncClient(
+        base_url="http://radarr.test",
+        transport=httpx2.MockTransport(
+            lambda _: httpx2.Response(200, json=[MOVIE | movie])
+        ),
+    )
+    response = await desk.http.get(
+        f"/api/miniapp/tools/{desk.media_id}/request/search",
+        params={"library": "Movies", "query": "dune"},
+        headers=login(user_id),
+    )
+    [item] = response.json()
+    return item
+
+
+async def test_search_after_approval(fans: RequestDesk):
+    await fans.press("approve", 2)
+    waiting = await search_movie(fans, FAN, id=77)
+    assert waiting["status"] == "existing"
+    assert waiting["request"]["is_approved"], "等待入库期间可以登记想看"
+    arrived = await search_movie(fans, FAN, id=77, hasFile=True)
+    assert (arrived["status"], arrived["request"]) == ("existing", None)
+    removed = await search_movie(fans, FAN)
+    assert (removed["status"], removed["request"]) == ("new", None), "可以重新求片"
+
+
+async def test_follower_is_told_when_cards_cannot_be_sent(
+    desk: RequestDesk, monkeypatch: pytest.MonkeyPatch
+):
+    """求片在卡片送达前就可见，此时登记的成员也要收到结果。"""
+    await desk.env.add_account(FAN, desk.media_id, "m20")
+    await desk.route("admin_dm_group", 2)
+
+    async def follow_then_fail(*_args: Any, **_kwargs: Any) -> list[Any]:
+        await desk.follow(FAN)
+        return []
+
+    monkeypatch.setattr(NotificationService, "emit_sync", follow_then_fail)
+    assert not (await desk.submit()).success
+    assert "暂不会入库" in (await desk.private_messages())[FAN][0]
+
+
+async def test_following_many_requests(fans: RequestDesk):
+    """登记过很多影片时，较早的求片仍显示为已登记。"""
+    await fans.follow(FAN)
+    async with async_session() as session:
+        repo = RequestRepository(session)
+        for media_id in range(100, 160):
+            created = await repo.create_request(
+                user_id=APPLICANT,
+                media_server_id=fans.media_id,
+                arr_id=fans.arr_id,
+                library_name="Movies",
+                media_type="tmdb",
+                media_id=media_id,
+                title="x",
+                reserved_cost=0,
+            )
+            assert created is not None
+            await repo.add_follower(created.id, FAN)
+    assert (await search_movie(fans, FAN))["request"]["is_following"]

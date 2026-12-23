@@ -44,7 +44,8 @@ class DeviceService:
         await self.media_repo.end_clean_read_tx()
         try:
             return client, await client.get_user_devices(media_id)
-        except httpx2.HTTPError as exc:
+        except (httpx2.HTTPError, ValueError) as exc:
+            # 反向代理的错误页等无法解析的内容会抛出 ValueError
             raise _server_unavailable() from exc
 
     async def list_devices(self, user_id: int, server_id: int) -> list[MediaDeviceDto]:

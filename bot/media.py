@@ -90,8 +90,8 @@ async def request_approve_by_id_handler(
             t"\n\n✅ **已批准**: {result.message:raw}"
         )
         await event.edit(new_text, buttons=None)
-    elif post_req and post_req.status != "pending":
-        # 请求已不再处于 pending（例如失败释分、已撤销或已超时），移除操作按钮避免误点
+    elif post_req is None or post_req.status != "pending":
+        # 请求已删除或不再处于 pending（例如失败释分、已撤销或已超时），移除操作按钮避免误点
         await event.edit(
             original_text
             + TelegramMessage.render_markdown(t"\n\n⚠️ **{result.message:raw}**"),

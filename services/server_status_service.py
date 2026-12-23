@@ -69,6 +69,8 @@ class ServerStatusService:
             for server in await ServerRepository(self.session).get_all_enabled()
             if server.id in owned
         ]
+        # 探测媒体服务器期间不占用数据库连接
+        await self.session.rollback()
         online = await probe_servers(self.app, [server_id for server_id, _ in servers])
         return [
             ServerStatusDto(id=server_id, name=name, is_online=online[server_id])
