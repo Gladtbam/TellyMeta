@@ -12,7 +12,15 @@ from routes.webhooks import router as webhooks_router
 setup_logging()
 settings = get_settings()
 
-app = FastAPI(lifespan=lifespan)
+# 小程序与 Webhook 的请求体都是小型 JSON，超过上限的请求直接拒绝，避免被大请求耗尽内存
+MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024
+
+app = FastAPI(
+    lifespan=lifespan,
+    # 不对外公开接口文档；前端类型由 scripts/export_miniapp_openapi.py 离线生成
+    openapi_url=None,
+    max_body_size=MAX_REQUEST_BODY_BYTES,
+)
 app.include_router(webhooks_router)
 app.include_router(settings_router)
 app.include_router(miniapp_router)

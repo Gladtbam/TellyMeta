@@ -65,8 +65,8 @@
         container_name: tellymeta
         restart: unless-stopped
         ports:
-          - "5080:5080"
-          # - "5140:5140/udp" # 如需接收宿主机或其他节点发送的 Nginx syslog 流量日志可放开此 UDP 端口
+          - "127.0.0.1:5080:5080" # 仅允许本机访问，由同机的 Nginx 对外提供 HTTPS
+          # - "127.0.0.1:5140:5140/udp" # 如需接收同机 Nginx 的 syslog 流量日志可放开此 UDP 端口
         volumes:
           - ./data:/var/lib/tellymeta
           - ./logs:/var/log/tellymeta
@@ -75,6 +75,12 @@
         env_file:
           - .env
     ```
+
+> [!IMPORTANT]
+> **端口默认只对本机开放**：`5080` 是未加密的 HTTP 端口，请由 Nginx 提供 HTTPS 访问，不要直接暴露到公网。
+> * Emby、Sonarr 等在其他容器或机器上时，Webhook 请填写 Nginx 的 HTTPS 地址；与 TellyMeta 在同一 Docker 网络内也可填写 `http://tellymeta:5080`。
+> * 必须让其他机器直接访问时，才把端口改为 `"5080:5080"`，并用防火墙限制来源。Docker 发布的端口通常不受 `ufw` 规则限制，请在云服务器安全组或 `DOCKER-USER` 链中设置。
+> * 直接用 Python 运行时，程序会监听所有网卡，请用防火墙禁止外部访问 `5080` 与 `5140/udp`。
 
 > [!WARNING]
 > **从 v1 升级到 v2**：容器内默认数据与日志挂载路径已从 `/app/data`、`/app/logs` 变更为 `/var/lib/tellymeta` 与 `/var/log/tellymeta`。升级前请务必修改 `docker-compose.yaml` 中的挂载路径，否则将无法读取旧版数据库与 Session 文件。

@@ -5,7 +5,9 @@ services:
     restart: unless-stopped
   
     ports:
-      - "5080:5080"
+      # 仅允许本机访问，由同一台机器上的 Nginx 通过 HTTPS 对外提供服务
+      # 其他机器需要直接访问时才改为 "5080:5080"，并用防火墙限制来源
+      - "127.0.0.1:5080:5080"
 
     volumes:
       - ./data:/var/lib/tellymeta

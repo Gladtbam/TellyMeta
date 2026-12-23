@@ -789,7 +789,7 @@ requires-dist = [
     { name = "apscheduler", specifier = ">=3.11.3" },
     { name = "asyncpg", marker = "extra == 'postgres'", specifier = ">=0.32.0" },
     { name = "cryptg", specifier = ">=0.6.1" },
-    { name = "fastapi", specifier = ">=0.162.0" },
+    { name = "fastapi", specifier = ">=0.167.0" },
     { name = "httpx2", extras = ["socks"], specifier = ">=2.16.0" },
     { name = "loguru", specifier = ">=0.7.3" },
     { name = "openai", specifier = ">=3.49.0" },
