@@ -10,7 +10,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from loguru import logger
 from sqlalchemy.engine import make_url
 
-from core.database import get_sync_database_url
+from core.database import get_sync_database_url, sqlite_job_store_path
 from core.time_utils import get_configured_timezone
 
 _JOBS_TABLE = "apscheduler_jobs"
@@ -74,7 +74,7 @@ def resolve_job_store_url(database_url: str) -> str:
     if app_db is None:
         return sync_url
 
-    jobs_db = app_db.with_name(f"{app_db.stem}-jobs{app_db.suffix or '.db'}")
+    jobs_db = sqlite_job_store_path(app_db)
     if app_db.exists() and not jobs_db.exists():
         try:
             _copy_existing_jobs(app_db, jobs_db)

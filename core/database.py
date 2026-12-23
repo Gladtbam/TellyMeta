@@ -156,8 +156,25 @@ def _sqlite_database_path(database_url: str) -> Path:
     return Path(database).resolve()
 
 
+def sqlite_job_store_path(app_db: Path) -> Path:
+    """返回 SQLite 业务库对应的独立定时任务库文件路径。"""
+    return app_db.with_name(f"{app_db.stem}-jobs{app_db.suffix or '.db'}")
+
+
+async def _backup_sqlite_file(source: Path, target: Path) -> None:
+    """在线备份单个 SQLite 文件。"""
+    import aiosqlite
+
+    async with (
+        # 只读打开：路径有误时直接报错，而不是新建空库并把空备份当作成功
+        aiosqlite.connect(f"{source.as_uri()}?mode=ro", uri=True) as src_db,
+        aiosqlite.connect(target) as dst_db,
+    ):
+        await src_db.backup(dst_db)
+
+
 async def backup_database() -> DatabaseBackupResult:
-    """备份数据库（仅 SQLite 模式执行本地文件备份）。
+    """备份业务库与定时任务库（仅 SQLite 模式执行本地文件备份）。
 
     Returns:
         ``DatabaseBackupResult`` 对象，显式区分非 SQLite 跳过、成功与真实失败。
@@ -166,20 +183,16 @@ async def backup_database() -> DatabaseBackupResult:
         logger.debug("当前使用非 SQLite 数据库，跳过本地文件备份")
         return DatabaseBackupResult(status="skipped")
 
-    import aiosqlite
-
     backup_dir = DATA_DIR / "backups"
     backup_file = backup_dir / f"tellymeta_{local_now().strftime('%Y%m%d')}.db"
 
     try:
         db_path = _sqlite_database_path(DATABASE_URL)
         backup_dir.mkdir(parents=True, exist_ok=True)
-        async with (
-            # 只读打开：路径有误时直接报错，而不是新建空库并把空备份当作成功
-            aiosqlite.connect(f"{db_path.as_uri()}?mode=ro", uri=True) as src_db,
-            aiosqlite.connect(backup_file) as dst_db,
-        ):
-            await src_db.backup(dst_db)
+        await _backup_sqlite_file(db_path, backup_file)
+        jobs_db = sqlite_job_store_path(db_path)
+        if jobs_db.exists():
+            await _backup_sqlite_file(jobs_db, sqlite_job_store_path(backup_file))
         logger.info("数据库备份成功: {}", backup_file.name)
     except (sqlite3.Error, OSError, ValueError) as e:
         logger.exception("备份数据库时出错: {}", e)
