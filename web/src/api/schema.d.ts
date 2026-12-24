@@ -1586,6 +1586,130 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/trash_guides": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trash Guide Status
+         * @description 查询本地指南的版本与下载进度
+         */
+        get: operations["get_trash_guide_status_api_settings_trash_guides_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/trash_guides/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh Trash Guide
+         * @description 在后台检查并下载新版指南；进度通过查询接口获取
+         */
+        post: operations["refresh_trash_guide_api_settings_trash_guides_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/servers/{server_id}/trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trash Sync
+         * @description 获取一台 Sonarr / Radarr 的同步选择与可用选项
+         */
+        get: operations["get_trash_sync_api_settings_servers__server_id__trash_get"];
+        /**
+         * Save Trash Sync
+         * @description 保存同步选择；不会修改 Sonarr / Radarr
+         */
+        put: operations["save_trash_sync_api_settings_servers__server_id__trash_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/servers/{server_id}/trash/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Trash Sync
+         * @description 计算将要写入的改动，不做修改
+         */
+        post: operations["preview_trash_sync_api_settings_servers__server_id__trash_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/servers/{server_id}/trash/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply Trash Sync
+         * @description 写入管理员确认过的改动
+         */
+        post: operations["apply_trash_sync_api_settings_servers__server_id__trash_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/servers/{server_id}/trash/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore Trash Sync
+         * @description 恢复到首次同步前的配置
+         */
+        post: operations["restore_trash_sync_api_settings_servers__server_id__trash_restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -4253,6 +4377,7 @@ export interface components {
             servers: components["schemas"]["ServerStatusDto"][];
             announcement: components["schemas"]["AnnouncementDto"] | null;
         };
+        SizeValue: number;
         /**
          * SudokuRoundViewDto
          * @description Mini App 数独题面与实时榜单只读响应（严格不包含 solution 字段）
@@ -4819,6 +4944,322 @@ export interface components {
              */
             unsuspended: boolean;
         };
+        /** TrashActionResponse */
+        TrashActionResponse: {
+            /** Message */
+            message: string;
+        };
+        /** TrashApplyRequest */
+        TrashApplyRequest: {
+            /** Fingerprint */
+            fingerprint: string;
+        };
+        /** TrashChangeDto */
+        TrashChangeDto: {
+            /** Name */
+            name: string;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "add" | "update" | "remove";
+            /**
+             * Before
+             * @default
+             */
+            before: string;
+            /**
+             * After
+             * @default
+             */
+            after: string;
+            /**
+             * Custom
+             * @default false
+             */
+            custom: boolean;
+        };
+        /** TrashChangeGroupDto */
+        TrashChangeGroupDto: {
+            /** Title */
+            title: string;
+            /** Changes */
+            changes: components["schemas"]["TrashChangeDto"][];
+        };
+        /** TrashFormatGroupDto */
+        TrashFormatGroupDto: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /** Default */
+            default: boolean;
+            /** Profile Ids */
+            profile_ids: string[];
+            /** Formats */
+            formats: components["schemas"]["TrashFormatOptionDto"][];
+        };
+        /** TrashFormatOptionDto */
+        TrashFormatOptionDto: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Required */
+            required: boolean;
+            /** Default */
+            default: boolean;
+        };
+        /** TrashGuideFormatDto */
+        TrashGuideFormatDto: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Scores */
+            scores: {
+                [key: string]: number;
+            };
+        };
+        /**
+         * TrashGuideOptionsDto
+         * @description 指南为当前服务器类型提供的全部选项。
+         */
+        TrashGuideOptionsDto: {
+            /** Profiles */
+            profiles: components["schemas"]["TrashGuideProfileDto"][];
+            /** Formats */
+            formats: components["schemas"]["TrashGuideFormatDto"][];
+            /** Groups */
+            groups: components["schemas"]["TrashFormatGroupDto"][];
+            /** Quality Sizes */
+            quality_sizes: components["schemas"]["TrashQualitySizeDto"][];
+            /** Naming */
+            naming: components["schemas"]["TrashNamingPartDto"][];
+        };
+        /** TrashGuideProfileDto */
+        TrashGuideProfileDto: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /** Category */
+            category: string;
+            /** Format Ids */
+            format_ids: string[];
+            /** Score Set */
+            score_set: string | null;
+            /** Qualities */
+            qualities: components["schemas"]["TrashGuideQualityDto"][];
+            /** Cutoff */
+            cutoff: string;
+            /** Upgrade Allowed */
+            upgrade_allowed: boolean;
+            /** Min Format Score */
+            min_format_score: number;
+            /** Cutoff Format Score */
+            cutoff_format_score: number;
+            /** Min Upgrade Format Score */
+            min_upgrade_format_score: number;
+            /** Language */
+            language: string | null;
+        };
+        /** TrashGuideQualityDto */
+        TrashGuideQualityDto: {
+            /** Name */
+            name: string;
+            /** Allowed */
+            allowed: boolean;
+            /** Members */
+            members: string[];
+        };
+        /**
+         * TrashGuideStatusDto
+         * @description 本地指南的版本与下载状态。
+         */
+        TrashGuideStatusDto: {
+            /** Revision */
+            revision?: string | null;
+            /** Published At */
+            published_at?: string | null;
+            /**
+             * Refreshing
+             * @default false
+             */
+            refreshing: boolean;
+            /**
+             * Error
+             * @default
+             */
+            error: string;
+        };
+        /** TrashNamingPartDto */
+        TrashNamingPartDto: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Schemes */
+            schemes: components["schemas"]["TrashNamingSchemeDto"][];
+        };
+        /** TrashNamingSchemeDto */
+        TrashNamingSchemeDto: {
+            /** Id */
+            id: string;
+            /** Format */
+            format: string;
+        };
+        /**
+         * TrashPreviewResponse
+         * @description 将要写入的全部改动；``fingerprint`` 用于确认写入的正是看到的内容。
+         */
+        TrashPreviewResponse: {
+            /** Fingerprint */
+            fingerprint: string;
+            /** Groups */
+            groups: components["schemas"]["TrashChangeGroupDto"][];
+            /** Issues */
+            issues: string[];
+            /** May Redownload */
+            may_redownload: boolean;
+        };
+        /**
+         * TrashProfileSync
+         * @description 一个质量配置的同步方式；只记录与指南不同的部分，其余跟随指南。
+         */
+        TrashProfileSync: {
+            /** Profile Id */
+            profile_id: number;
+            /** Guide Id */
+            guide_id: string;
+            /**
+             * Sync Qualities
+             * @default true
+             */
+            sync_qualities: boolean;
+            /** Groups */
+            groups?: {
+                [key: string]: boolean;
+            };
+            /** Formats */
+            formats?: {
+                [key: string]: boolean;
+            };
+            /** Extra Formats */
+            extra_formats?: string[];
+            /** Scores */
+            scores?: {
+                [key: string]: components["schemas"]["models__trash_guides__Score__1"];
+            };
+            /**
+             * Reset Unmatched
+             * @default false
+             */
+            reset_unmatched: boolean;
+            /** Qualities */
+            qualities?: string[] | null;
+            /** Cutoff */
+            cutoff?: string | null;
+            /** Upgrade Allowed */
+            upgrade_allowed?: boolean | null;
+            min_format_score?: components["schemas"]["models__trash_guides__Score__1"] | null;
+            cutoff_format_score?: components["schemas"]["models__trash_guides__Score__1"] | null;
+            min_upgrade_format_score?: components["schemas"]["models__trash_guides__Score__2"] | null;
+            /** Language */
+            language?: ("Any" | "Original") | null;
+        };
+        /** TrashQualityLimitDto */
+        TrashQualityLimitDto: {
+            /** Quality */
+            quality: string;
+            /** Min */
+            min: number;
+            /** Preferred */
+            preferred: number;
+            /** Max */
+            max: number;
+        };
+        /** TrashQualitySizeDto */
+        TrashQualitySizeDto: {
+            /** Id */
+            id: string;
+            /** Type */
+            type: string;
+            /** Qualities */
+            qualities: components["schemas"]["TrashQualityLimitDto"][];
+        };
+        /** TrashServerProfileDto */
+        TrashServerProfileDto: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+        };
+        /**
+         * TrashSizeLimit
+         * @description 自定义的体积限制（MB/分钟）；为空的部分跟随指南，达到服务器上限时表示不限。
+         */
+        TrashSizeLimit: {
+            min?: components["schemas"]["SizeValue"] | null;
+            preferred?: components["schemas"]["SizeValue"] | null;
+            max?: components["schemas"]["SizeValue"] | null;
+        };
+        /**
+         * TrashSyncResponse
+         * @description 同步页面的全部数据。
+         */
+        TrashSyncResponse: {
+            /** Server Name */
+            server_name: string;
+            /**
+             * Server Type
+             * @enum {string}
+             */
+            server_type: "sonarr" | "radarr";
+            guide: components["schemas"]["TrashGuideStatusDto"];
+            options: components["schemas"]["TrashGuideOptionsDto"] | null;
+            /** Server Profiles */
+            server_profiles: components["schemas"]["TrashServerProfileDto"][];
+            /**
+             * Server Error
+             * @default
+             */
+            server_error: string;
+            settings: components["schemas"]["TrashSyncSettings"];
+            /** Applied At */
+            applied_at?: string | null;
+            /**
+             * Can Restore
+             * @default false
+             */
+            can_restore: boolean;
+        };
+        /**
+         * TrashSyncSettings
+         * @description 一台 Sonarr / Radarr 的同步选择；各部分相互独立，默认都不同步。
+         */
+        TrashSyncSettings: {
+            /** Profiles */
+            profiles?: components["schemas"]["TrashProfileSync"][];
+            /** Quality Size */
+            quality_size?: string | null;
+            /** Sizes */
+            sizes?: {
+                [key: string]: components["schemas"]["TrashSizeLimit"];
+            };
+            /** Naming */
+            naming?: {
+                [key: string]: string;
+            };
+            /** Custom Naming */
+            custom_naming?: {
+                [key: string]: string;
+            };
+        };
         /**
          * UserInfoDto
          * @description 用户信息聚合
@@ -5074,6 +5515,8 @@ export interface components {
              */
             disconnect_grace_seconds: number;
         };
+        models__trash_guides__Score__1: number;
+        models__trash_guides__Score__2: number;
     };
     responses: never;
     parameters: never;
@@ -7959,6 +8402,241 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OverviewDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_trash_guide_status_api_settings_trash_guides_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashGuideStatusDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    refresh_trash_guide_api_settings_trash_guides_refresh_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashGuideStatusDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_trash_sync_api_settings_servers__server_id__trash_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                server_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashSyncResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_trash_sync_api_settings_servers__server_id__trash_put: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                server_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrashSyncSettings"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashActionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_trash_sync_api_settings_servers__server_id__trash_preview_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                server_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashPreviewResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    apply_trash_sync_api_settings_servers__server_id__trash_apply_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                server_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrashApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashActionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_trash_sync_api_settings_servers__server_id__trash_restore_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                server_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashActionResponse"];
                 };
             };
             /** @description Validation Error */

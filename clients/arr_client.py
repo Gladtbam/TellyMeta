@@ -1,4 +1,4 @@
-from typing import override
+from typing import Any, override
 
 import httpx2
 from pydantic import BaseModel
@@ -78,3 +78,15 @@ class ArrClient[RootFolderT: BaseModel, QualityProfileT: BaseModel](ApiKeyClient
         return await self.get(
             "/api/v3/qualityprofile", parser=list_parser(self._quality_profile_model)
         )
+
+    async def get_resource(self, path: str) -> Any:
+        """读取 ``/api/v3`` 下的资源，返回原始 JSON，供修改后原样写回未知字段。"""
+        return await self.get(f"/api/v3/{path}", parser=lambda data: data)
+
+    async def create_resource(self, path: str, body: Any) -> Any:
+        """新建资源并返回服务器保存后的内容。"""
+        return await self.post(f"/api/v3/{path}", json=body, parser=lambda data: data)
+
+    async def update_resource(self, path: str, body: Any) -> None:
+        """整体覆盖资源。"""
+        await self._request("PUT", f"/api/v3/{path}", json=body)

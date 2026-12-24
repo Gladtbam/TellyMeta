@@ -116,6 +116,9 @@ from services.notification_renderer.ops import (
     SystemTestPayload,
     TelegramDeliveryDegradedPayload,
     TranslatorErrorPayload,
+    TrashGuidesRecoveredPayload,
+    TrashGuidesUnsupportedPayload,
+    TrashGuidesUpdatePayload,
     UserPolicySyncSummaryPayload,
     _render_arr_health_issue,
     _render_arr_health_restored,
@@ -143,6 +146,9 @@ from services.notification_renderer.ops import (
     _render_system_test,
     _render_telegram_delivery_degraded,
     _render_translator_error,
+    _render_trash_guides_recovered,
+    _render_trash_guides_unsupported,
+    _render_trash_guides_update,
     _render_user_policy_sync_summary,
 )
 from services.notification_renderer.requests import (
@@ -224,6 +230,9 @@ NotificationPayload = (
     | OrphanSessionsSummaryPayload
     | UserPolicySyncSummaryPayload
     | SecurityLockSummaryPayload
+    | TrashGuidesUpdatePayload
+    | TrashGuidesUnsupportedPayload
+    | TrashGuidesRecoveredPayload
     | BatchTrafficReleaseSummaryPayload
     | TelegramDeliveryDegradedPayload
     | ScoreSettlementReportPayload
@@ -297,6 +306,9 @@ _RENDERERS: dict[NotificationEvent, Callable[[Any], RenderedNotification]] = {
     NotificationEvent.ORPHAN_SESSIONS_SUMMARY: _render_orphan_sessions_summary,
     NotificationEvent.USER_POLICY_SYNC_SUMMARY: _render_user_policy_sync_summary,
     NotificationEvent.SECURITY_LOCK_SUMMARY: _render_security_lock_summary,
+    NotificationEvent.TRASH_GUIDES_UPDATE: _render_trash_guides_update,
+    NotificationEvent.TRASH_GUIDES_UNSUPPORTED: _render_trash_guides_unsupported,
+    NotificationEvent.TRASH_GUIDES_RECOVERED: _render_trash_guides_recovered,
     NotificationEvent.BATCH_TRAFFIC_RELEASE_SUMMARY: _render_batch_traffic_release_summary,
     NotificationEvent.TELEGRAM_DELIVERY_DEGRADED: _render_telegram_delivery_degraded,
     NotificationEvent.SCORE_SETTLEMENT_REPORT: _render_score_settlement_report,

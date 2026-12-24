@@ -90,6 +90,9 @@ from services.notification_renderer.ops import (
     SystemTestPayload,
     TelegramDeliveryDegradedPayload,
     TranslatorErrorPayload,
+    TrashGuidesRecoveredPayload,
+    TrashGuidesUnsupportedPayload,
+    TrashGuidesUpdatePayload,
     UserPolicySyncSummaryPayload,
 )
 from services.notification_renderer.registry import (
@@ -180,6 +183,9 @@ __all__ = [
     "TrafficQuota100Payload",
     "TrafficUnsuspendedPayload",
     "TranslatorErrorPayload",
+    "TrashGuidesRecoveredPayload",
+    "TrashGuidesUnsupportedPayload",
+    "TrashGuidesUpdatePayload",
     "UserPolicySyncSummaryPayload",
     "VerificationRejectAuditPayload",
     "WatchTimeLeaderboardEntry",

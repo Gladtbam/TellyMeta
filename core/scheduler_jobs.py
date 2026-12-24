@@ -1130,6 +1130,20 @@ async def auto_backup_db() -> None:
 
 
 @scheduled_job(
+    "cron", hour=9, minute=30, id="check_trash_guides", replace_existing=True
+)
+async def check_trash_guides() -> None:
+    """每日检查 TRaSH Guides 更新，有需要确认的改动时通知管理员。"""
+    from main import app  # 避免循环导入
+    from services.trash_guides import check_for_updates
+
+    try:
+        await check_for_updates(app)
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.exception("检查 TRaSH Guides 更新失败: {}", exc)
+
+
+@scheduled_job(
     "interval",
     hours=1,
     id="expire_pending_media_requests",

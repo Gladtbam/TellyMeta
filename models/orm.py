@@ -610,6 +610,30 @@ class MediaIssue(Base):
     __table_args__ = {"sqlite_autoincrement": True}  # noqa: RUF012
 
 
+class TrashSync(Base):
+    """Sonarr / Radarr 的 TRaSH Guides 同步选择与写入记录"""
+
+    __tablename__ = "trash_syncs"
+
+    server_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("server_instances.id", ondelete="CASCADE"),
+        primary_key=True,
+        autoincrement=False,
+    )
+    # TrashSyncSettings 的 JSON
+    settings_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    # 由本程序写入的格式与评分（ManagedState 的 JSON），用于识别改名与归零
+    managed_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    # 最近一次写入时的指南版本与时间
+    revision: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    applied_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    # 已通知过的指南版本，同一版本只通知一次
+    notified_revision: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # 首次同步前的配置，用于恢复
+    backup_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class MediaWatchDaily(Base):
     """媒体账号按自然日有效播放时长累计表（用于单日上限控制）"""
 

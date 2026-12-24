@@ -55,7 +55,8 @@ const tabs = computed(() => {
   if (props.server) list.push({ id: 'notify', label: '通知' }, { id: 'manage', label: '管理' })
   return list
 })
-const tab = ref<Tab>(route.query.tab === 'notify' && props.server ? 'notify' : 'connection')
+const linkedTab = (['notify', 'manage'] as const).find((id) => id === route.query.tab)
+const tab = ref<Tab>((props.server && linkedTab) || 'connection')
 
 const appForm = ref<InstanceType<typeof AppForm> | null>(null)
 function showInvalid(control: HTMLElement) {

@@ -129,6 +129,9 @@ class NotificationEvent(StrEnum):
     USER_POLICY_SYNC_SUMMARY = "user_policy_sync_summary"
     BATCH_TRAFFIC_RELEASE_SUMMARY = "batch_traffic_release_summary"
     SECURITY_LOCK_SUMMARY = "security_lock_summary"
+    TRASH_GUIDES_UPDATE = "trash_guides_update"
+    TRASH_GUIDES_UNSUPPORTED = "trash_guides_unsupported"
+    TRASH_GUIDES_RECOVERED = "trash_guides_recovered"
     TELEGRAM_DELIVERY_DEGRADED = "telegram_delivery_degraded"
 
     # --- 社区积分与群组治理事件 (community) ---
@@ -583,6 +586,22 @@ NOTIFICATION_EVENT_SPECS: dict[NotificationEvent, NotificationEventSpec] = dict(
             NotificationRouteCategory.OPS_ALERT,
             NotificationAudience.OPS,
             NotificationSeverity.CRITICAL,
+        ),
+        _spec(
+            NotificationEvent.TRASH_GUIDES_UPDATE,
+            NotificationRouteCategory.OPS_ALERT,
+            NotificationAudience.OPS,
+        ),
+        _spec(
+            NotificationEvent.TRASH_GUIDES_UNSUPPORTED,
+            NotificationRouteCategory.OPS_ALERT,
+            NotificationAudience.OPS,
+            NotificationSeverity.WARNING,
+        ),
+        _spec(
+            NotificationEvent.TRASH_GUIDES_RECOVERED,
+            NotificationRouteCategory.OPS_ALERT,
+            NotificationAudience.OPS,
         ),
         _spec(
             NotificationEvent.TELEGRAM_DELIVERY_DEGRADED,

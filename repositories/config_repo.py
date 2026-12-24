@@ -52,6 +52,8 @@ class ConfigRepository:
     KEY_ENABLE_CLEANUP_INACTIVE_USERS = "system:enable_cleanup_inactive_users"
     KEY_SECRET_PURGE_PENDING = "system:secret_purge_pending"
     KEY_PENDING_NSFW_REVOKES = "system:pending_nsfw_revokes"
+    # 已通知管理员无法识别的 TRaSH Guides 版本，恢复后清空
+    KEY_TRASH_GUIDES_UNSUPPORTED = "system:trash_guides_unsupported"
     KEY_ENABLE_MKV_PROCESS = "system:enable_mkv_process"
     KEY_MKV_EXCLUDE_KEYWORDS = "system:mkv_exclude_keywords"
     KEY_ENABLE_LLM_TRANSLATE = "system:enable_llm_translate"

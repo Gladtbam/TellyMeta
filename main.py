@@ -10,6 +10,7 @@ from routes.health import router as health_router
 from routes.member_services_api import router as member_services_router
 from routes.miniapp_api import router as miniapp_router
 from routes.settings_api import router as settings_router
+from routes.trash_guides_api import router as trash_guides_router
 from routes.webhooks import router as webhooks_router
 
 setup_logging()
@@ -30,6 +31,7 @@ app.include_router(webhooks_router)
 app.include_router(settings_router)
 app.include_router(miniapp_router)
 app.include_router(member_services_router)
+app.include_router(trash_guides_router)
 
 mount_miniapp(app)
 register_exception_handlers(app)

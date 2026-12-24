@@ -25,7 +25,7 @@ const id = useId()
       </select>
       <ChevronsUpDown class="select__icon" :size="16" aria-hidden="true" />
     </span>
-    <p v-if="note" class="field__note">{{ note }}</p>
+    <p v-if="note || $slots.note" class="field__note"><slot name="note">{{ note }}</slot></p>
   </div>
 </template>
 

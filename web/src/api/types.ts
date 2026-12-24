@@ -29,6 +29,13 @@ export type GamesConfig = Schemas['ChatDropGamesConfigUpdateDto']
 export type MediaAdminAccount = Schemas['MediaAdminAccountDto']
 export type Library = Schemas['LibraryDto']
 
+export type TrashSync = Schemas['TrashSyncResponse']
+export type TrashSettings = Schemas['TrashSyncSettings']
+export type TrashProfileChoice = Schemas['TrashProfileSync']
+export type TrashOptions = Schemas['TrashGuideOptionsDto']
+export type TrashFormatGroup = Schemas['TrashFormatGroupDto']
+export type TrashChange = Schemas['TrashChangeDto']
+
 export type MyRequest = Schemas['MyRequestDto']
 export type ScoreReason = Schemas['ScoreRecordDto']['reason']
 export type MediaIssue = Schemas['MediaIssueDto']
@@ -41,3 +48,7 @@ export interface ArrResources {
   profiles: { id: number; name: string }[]
   folders: { path: string }[]
 }
+export type TrashGuideProfile = Schemas['TrashGuideProfileDto']
+export type TrashGuideFormat = Schemas['TrashGuideFormatDto']
+export type TrashQualitySize = Schemas['TrashQualitySizeDto']
+export type TrashSizeLimit = Schemas['TrashSizeLimit']

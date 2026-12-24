@@ -133,6 +133,11 @@ const remove = () =>
 
   <AppSection v-if="kind === 'arr'" title="维护">
     <AppCell
+      title="TRaSH Guides 同步"
+      subtitle="从推荐配置同步质量配置、文件大小与命名"
+      :to="`/settings/servers/${server.id}/trash`"
+    />
+    <AppCell
       action
       title="重建全部 NFO"
       :subtitle="server.allow_nfo ? '元数据有误或更换语言后使用' : '需要先在「处理」中开启生成 NFO'"

@@ -460,6 +460,38 @@ class SecurityLockSummaryPayload:
 
 
 @dataclass(frozen=True, slots=True)
+class TrashGuidesUpdatePayload:
+    """TRaSH Guides 有更新、等待管理员确认的通知载荷（TRASH_GUIDES_UPDATE）。"""
+
+    event: ClassVar[NotificationEvent] = NotificationEvent.TRASH_GUIDES_UPDATE
+
+    # 每台服务器一行的说明
+    servers: Sequence[str]
+    published_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TrashGuidesUnsupportedPayload:
+    """新版 TRaSH Guides 无法识别的通知载荷（TRASH_GUIDES_UNSUPPORTED）。"""
+
+    event: ClassVar[NotificationEvent] = NotificationEvent.TRASH_GUIDES_UNSUPPORTED
+
+    reason: str
+    published_at: datetime
+    # 正在使用的版本，从未成功下载过时为空
+    current_published_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TrashGuidesRecoveredPayload:
+    """TRaSH Guides 恢复正常更新的通知载荷（TRASH_GUIDES_RECOVERED）。"""
+
+    event: ClassVar[NotificationEvent] = NotificationEvent.TRASH_GUIDES_RECOVERED
+
+    published_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class BatchTrafficReleaseSummaryPayload:
     """策略变更或周期核对批量解除超流停用运维摘要载荷（BATCH_TRAFFIC_RELEASE_SUMMARY）。"""
 
@@ -1142,6 +1174,74 @@ def _render_security_lock_summary(
         ],
         hashtag="#运维告警 #安全锁定",
         action_url=payload.action_url,
+    )
+
+
+def _render_trash_guides_update(
+    payload: TrashGuidesUpdatePayload,
+) -> RenderedNotification:
+    """渲染 TRASH_GUIDES_UPDATE 推荐配置更新通知。"""
+    return _render_ops_card(
+        NotificationEvent.TRASH_GUIDES_UPDATE,
+        emoji="🧭",
+        header="TRaSH Guides 有更新",
+        title="TRaSH Guides 有更新",
+        fields=[
+            (
+                "指南版本",
+                format_local(payload.published_at, "%Y-%m-%d")
+                if payload.published_at
+                else None,
+            ),
+        ],
+        blocks=[
+            _format_bullet_preview(payload.servers, label="待确认", max_items=20),
+            "尚未写入任何改动。请打开小程序，在「系统设置 → 对应的服务器 → 管理 → TRaSH Guides 同步」中查看改动并确认。",
+        ],
+        hashtag="#TRaSHGuides",
+    )
+
+
+def _render_trash_guides_unsupported(
+    payload: TrashGuidesUnsupportedPayload,
+) -> RenderedNotification:
+    """渲染 TRASH_GUIDES_UNSUPPORTED 新版指南无法识别通知。"""
+    current = payload.current_published_at
+    status = (
+        "同步会继续使用当前版本，Sonarr / Radarr 的配置不受影响，但暂时收不到指南的后续更新。"
+        if current
+        else "目前没有可用的指南，暂时无法同步。"
+    )
+    return _render_ops_card(
+        NotificationEvent.TRASH_GUIDES_UNSUPPORTED,
+        emoji="⚠️",
+        header="无法识别新版 TRaSH Guides",
+        title="无法识别新版 TRaSH Guides",
+        fields=[
+            ("新版本", format_local(payload.published_at, "%Y-%m-%d")),
+            ("当前使用", format_local(current, "%Y-%m-%d") if current else None),
+            ("原因", payload.reason),
+        ],
+        blocks=[
+            status,
+            "请将 TellyMeta 更新到最新版本；如果已经是最新版本，请等待适配。恢复后会再通知您，其间不再重复提醒。",
+        ],
+        hashtag="#TRaSHGuides",
+    )
+
+
+def _render_trash_guides_recovered(
+    payload: TrashGuidesRecoveredPayload,
+) -> RenderedNotification:
+    """渲染 TRASH_GUIDES_RECOVERED 指南恢复更新通知。"""
+    return _render_ops_card(
+        NotificationEvent.TRASH_GUIDES_RECOVERED,
+        emoji="💚",
+        header="TRaSH Guides 已恢复更新",
+        title="TRaSH Guides 已恢复更新",
+        fields=[("指南版本", format_local(payload.published_at, "%Y-%m-%d"))],
+        blocks=["已能正常读取新版指南。如果您选择的内容有变化，会另外通知您确认。"],
+        hashtag="#TRaSHGuides",
     )
 
 

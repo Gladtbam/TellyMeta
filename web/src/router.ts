@@ -122,6 +122,15 @@ export const router = createRouter({
           props: (route) => ({ serverId: Number(route.params.serverId) }),
           meta: { title: '服务器设置', parent: settingsHome },
         },
+        {
+          path: 'servers/:serverId(\\d+)/trash',
+          component: () => import('@/pages/settings/trash/TrashPage.vue'),
+          props: (route) => ({ serverId: Number(route.params.serverId) }),
+          meta: {
+            title: 'TRaSH Guides 同步',
+            parent: (route) => `/settings/servers/${route.params.serverId}?tab=manage`,
+          },
+        },
         ...(
           [
             ['admins', 'Bot 管理员', () => import('@/pages/settings/AdminsPage.vue')],
