@@ -17,3 +17,9 @@ updates:
       # openapi-typescript 仅支持 TypeScript 5.x，待其支持新版后移除
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
+  # VitePress 1.x 自带的 Vite 5 有已知漏洞，docs/package.json 的 overrides 将其替换为新版；
+  # 升级到 VitePress 2 时移除 overrides
+  - package-ecosystem: "npm"
+    directory: "/docs"
+    schedule:
+      interval: "weekly"

@@ -21,6 +21,7 @@ on:
       - '.github/**'
       - '.gitignore'
       - '**/*.md'
+      - 'docs/**'
   pull_request:
     branches: [ "master" ]
     paths-ignore:
@@ -30,6 +31,7 @@ on:
       - '.github/**'
       - '.gitignore'
       - '**/*.md'
+      - 'docs/**'
   # schedule:
   #   - cron: '18 7 * * 0'
 

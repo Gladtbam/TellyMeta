@@ -7,7 +7,7 @@ if [ "$(id -u)" != 0 ]; then
     exec "$@"
 fi
 if [ -z "${PUID:-}" ]; then
-    echo "提示：容器正以 root 运行，建议设置 PUID 与 PGID 改用普通用户，见 README" >&2
+    echo "提示：容器正以 root 运行，建议设置 PUID 与 PGID 改用普通用户，见 https://gladtbam.github.io/TellyMeta/guide/docker" >&2
     exec "$@"
 fi
 

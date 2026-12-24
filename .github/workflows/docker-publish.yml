@@ -11,6 +11,7 @@ on:
       - '.github/**'
       - '.gitignore'
       - '**/*.md'
+      - 'docs/**'
   pull_request:
     branches: [ "master" ]
     paths-ignore:
@@ -20,6 +21,7 @@ on:
       - '.github/**'
       - '.gitignore'
       - '**/*.md'
+      - 'docs/**'
 
 # 同一分支依次发布，避免较早的构建在较新的之后覆盖 latest
 concurrency:

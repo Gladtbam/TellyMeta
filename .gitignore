@@ -223,3 +223,8 @@ test/
 # Mini App 前端
 web/node_modules/
 web/openapi.json
+
+# 文档站
+docs/node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/

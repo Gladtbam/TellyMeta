@@ -144,14 +144,16 @@ async def protect_stored_secrets() -> None:
             ==================================================================
             | 启动失败：{exc}。
             | 请在 .env 中填回原来的 encryption_key 后重新启动，数据库未作任何修改。
-            | 如果主密钥已经丢失，请参考 README 的「密钥加密」章节重置。
+            | 如果主密钥已经丢失，请按文档重置：
+            | https://gladtbam.github.io/TellyMeta/ops/encryption
             ==================================================================
             """)
         )
 
     if not enabled:
         logger.warning(
-            "未设置 encryption_key，API Key 等密钥将以明文保存在数据库中，建议按 README 启用加密"
+            "未设置 encryption_key，API Key 等密钥将以明文保存在数据库中，建议启用加密："
+            "https://gladtbam.github.io/TellyMeta/ops/encryption"
         )
         return
     if rotated:
