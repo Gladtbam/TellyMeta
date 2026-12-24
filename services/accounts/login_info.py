@@ -15,7 +15,7 @@ def render_login_info(server: ServerInstance, username: str, password: str) -> s
     return TelegramMessage.render_markdown(t"""\
         服务器: `{server.name}`
         类型: **{label}**
-        地址: `{server.url}`
+        地址: `{server.display_url}`
         用户名: `{username}`
         密码: `{password}`
 

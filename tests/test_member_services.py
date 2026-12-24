@@ -443,6 +443,7 @@ async def test_overview_counts_every_account_once(town: Community):
         23: {"expires_at": now + timedelta(days=30), "is_traffic_suspended": True},
         24: {"expires_at": now + timedelta(days=2), "security_locked_at": now},
         25: {"expires_at": now - timedelta(days=9), "is_admin_bound": True},
+        26: {"expires_at": now + timedelta(days=30), "is_admin_suspended": True},
     }
     for user_id, fields in states.items():
         await town.env.add_account(
@@ -469,11 +470,12 @@ async def test_overview_counts_every_account_once(town: Community):
 
     overview = await town.get("/admin/overview", ADMIN)
     assert overview["accounts"] == {
-        "total": 8,
+        "total": 9,
         "active": 5,
         "expired": 1,
         "traffic_suspended": 1,
         "security_locked": 1,
+        "admin_suspended": 1,
     }
     # 成员 ME、OTHER 默认次日到期；安全锁定的账号同样会到期
     expiring = [account["user_id"] for account in overview["expiring"]]
@@ -489,7 +491,7 @@ async def test_overview_counts_every_account_once(town: Community):
             "name": "影院",
             "server_type": "emby",
             "is_online": True,
-            "account_count": 8,
-            "cycle_traffic_bytes": 600,
+            "account_count": 9,
+            "cycle_traffic_bytes": 700,
         }
     ]

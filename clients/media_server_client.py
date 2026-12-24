@@ -18,6 +18,8 @@ _PASSWORD_ALPHABET = string.ascii_letters + string.digits
 _PASSWORD_LENGTH = 12
 _ITEM_PAGE_SIZE = 200
 _PROBE_TIMEOUT_SECONDS = 5.0
+# 两种服务器记录登录失败与锁定的策略字段；LockedOutDate 仅 Emby 有
+_LOCKOUT_FIELDS = ("InvalidLoginAttemptCount", "LockedOutDate")
 
 
 def generate_password() -> str:
@@ -137,7 +139,7 @@ class MediaServerClient[
 
     @override
     async def ban_or_unban(self, user_id: str, is_ban: bool = True) -> None:
-        """封禁或解封用户。
+        """封禁或解封用户；解封时一并清除登录失败记录，否则下一次输错密码会立即再次锁定。
 
         Args:
             user_id: 用户的唯一标识符。
@@ -150,7 +152,11 @@ class MediaServerClient[
         if user is None or user.Policy is None:
             logger.error("获取用户 {} 信息失败，无法进行封禁或解封操作", user_id)
             raise ValueError(f"未找到用户 {user_id}，无法进行封禁或解封操作")
-        policy = user.Policy.model_copy(update={"IsDisabled": is_ban}).model_dump()
+        changes: dict[str, Any] = {"IsDisabled": is_ban}
+        if not is_ban:
+            fields = self._policy_model.model_fields
+            changes |= {name: 0 for name in _LOCKOUT_FIELDS if name in fields}
+        policy = user.Policy.model_copy(update=changes).model_dump()
         await self.update_policy(user_id, policy)
 
     @override

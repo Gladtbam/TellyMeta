@@ -9,8 +9,8 @@ import { closeApp, pushBackHandler, readStartParam } from '@/lib/telegram'
 declare module 'vue-router' {
   interface RouteMeta {
     title: string
-    /** 返回键的上级页面；缺省表示顶层页面，由 Telegram 显示原生关闭按钮。 */
-    parent?: (route: RouteLocationGeneric) => RouteLocationRaw
+    /** 返回键的上级页面；缺省或返回 null 表示顶层页面，由 Telegram 显示原生关闭按钮。 */
+    parent?: (route: RouteLocationGeneric) => RouteLocationRaw | null
   }
 }
 
@@ -27,6 +27,12 @@ function resolveStartParam(): string | null {
 }
 
 const settingsHome = () => '/settings'
+
+/** 小程序内的上一页；直接打开当前页面时为 null。 */
+function previousPath(): string | null {
+  const back: unknown = window.history.state?.back
+  return typeof back === 'string' ? back : null
+}
 
 export const router = createRouter({
   history: createWebHistory('/webapp/'),
@@ -78,6 +84,11 @@ export const router = createRouter({
       meta: { title: '运营概览', parent: () => '/' },
     },
     {
+      path: '/users',
+      component: () => import('@/pages/UsersPage.vue'),
+      meta: { title: '查找用户', parent: () => '/' },
+    },
+    {
       path: '/leaderboards/:board(points|watch_time|checkin|games)?',
       component: () => import('@/pages/LeaderboardPage.vue'),
       props: (route) => ({ board: route.params.board || null }),
@@ -93,7 +104,8 @@ export const router = createRouter({
       path: '/user/:userId(\\d+)',
       component: () => import('@/pages/UserPage.vue'),
       props: (route) => ({ userId: Number(route.params.userId) }),
-      meta: { title: '用户卡片' },
+      // 从 Bot 消息直接打开时没有上一页，返回键应关闭小程序
+      meta: { title: '用户卡片', parent: () => previousPath() },
     },
     {
       path: '/user/:userId(\\d+)/scores',
@@ -204,15 +216,16 @@ router.afterEach((to, _from, failure) => {
   if (failure) return
   document.title = to.meta.title ?? 'TellyMeta'
   removeBackHandler?.()
-  removeBackHandler = to.meta.parent ? pushBackHandler(goBack, { overlay: false }) : null
+  removeBackHandler = to.meta.parent?.(to) ? pushBackHandler(goBack, { overlay: false }) : null
 })
 
 /** 返回上级页面；若上级正是上一条历史记录则后退，以保留滚动位置。 */
 export function goBack(): void {
   const route = router.currentRoute.value
-  if (!route.meta.parent) return closeApp()
-  const parent = router.resolve(route.meta.parent(route))
-  if (window.history.state?.back === parent.fullPath) router.back()
+  const target = route.meta.parent?.(route)
+  if (!target) return closeApp()
+  const parent = router.resolve(target)
+  if (previousPath() === parent.fullPath) router.back()
   else void router.replace(parent)
 }
 

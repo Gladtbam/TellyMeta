@@ -5,6 +5,26 @@ from sqlalchemy import ColumnElement, and_, case, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.orm import MediaUser, ServerInstance
+from models.schemas import AccountState
+
+
+def is_expired(now: datetime) -> ColumnElement[bool]:
+    """账号是否已过期；绑定的服务器管理员账号长期有效。"""
+    return and_(
+        not_(MediaUser.is_admin_bound),
+        or_(MediaUser.is_banned, MediaUser.expires_at <= now),
+    )
+
+
+def account_state(now: datetime) -> ColumnElement[AccountState]:
+    """账号的主要状态；同时存在多种停用原因时，取需要优先处理的一种。"""
+    return case(
+        (MediaUser.security_locked_at.is_not(None), "security_locked"),
+        (MediaUser.is_admin_suspended, "admin_suspended"),
+        (is_expired(now), "expired"),
+        (MediaUser.is_traffic_suspended, "traffic_suspended"),
+        else_="active",
+    )
 
 
 class OverviewRepository:
@@ -13,22 +33,9 @@ class OverviewRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    @staticmethod
-    def _is_expired(now: datetime) -> ColumnElement[bool]:
-        return and_(
-            not_(MediaUser.is_admin_bound),
-            or_(MediaUser.is_banned, MediaUser.expires_at <= now),
-        )
-
     async def count_accounts(self, now: datetime) -> dict[str, int]:
-        """按状态统计账号，依次判定安全锁定、过期、超流停用，其余为正常。"""
-        state = case(
-            (MediaUser.security_locked_at.is_not(None), "security_locked"),
-            (self._is_expired(now), "expired"),
-            (MediaUser.is_traffic_suspended, "traffic_suspended"),
-            else_="active",
-        ).label("state")
-        states = select(state).subquery()
+        """按状态统计账号，同一账号只计入一种状态。"""
+        states = select(account_state(now).label("state")).subquery()
         rows = await self.session.execute(
             select(states.c.state, func.count()).group_by(states.c.state)
         )
@@ -41,7 +48,7 @@ class OverviewRepository:
         condition = and_(
             MediaUser.expires_at <= until,
             not_(MediaUser.is_admin_bound),
-            not_(self._is_expired(now)),
+            not_(is_expired(now)),
         )
         total = await self.session.scalar(
             select(func.count()).select_from(MediaUser).where(condition)

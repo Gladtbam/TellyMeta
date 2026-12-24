@@ -957,6 +957,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/miniapp/admin/user/{target_user_id}/accounts/{server_id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admin Change Account Status
+         * @description 管理员停用、恢复或解锁目标媒体账号
+         */
+        post: operations["admin_change_account_status_api_miniapp_admin_user__target_user_id__accounts__server_id__status_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/miniapp/redeem_code": {
         parameters: {
             query?: never;
@@ -1586,6 +1606,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/miniapp/admin/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Find Users
+         * @description 管理员按 Telegram 资料或媒体账号名查找用户
+         */
+        get: operations["find_users_api_miniapp_admin_users_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/trash_guides": {
         parameters: {
             query?: never;
@@ -1729,6 +1769,28 @@ export interface components {
             traffic_suspended: number;
             /** Security Locked */
             security_locked: number;
+            /** Admin Suspended */
+            admin_suspended: number;
+        };
+        /** @enum {string} */
+        AccountState: "active" | "admin_suspended" | "expired" | "traffic_suspended" | "security_locked";
+        /**
+         * AdminAccountStatusDto
+         * @description 管理员停用、恢复或解锁媒体账号的请求
+         */
+        AdminAccountStatusDto: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "suspend" | "restore" | "unlock";
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /** Extend Days */
+            extend_days?: number | null;
         };
         /**
          * AdminActionResponse
@@ -2684,6 +2746,16 @@ export interface components {
              * @default false
              */
             is_security_locked: boolean;
+            /**
+             * Is Admin Suspended
+             * @default false
+             */
+            is_admin_suspended: boolean;
+            /**
+             * Is Disabled On Server
+             * @default false
+             */
+            is_disabled_on_server: boolean;
             /**
              * Is Admin Bound
              * @default false
@@ -3905,6 +3977,8 @@ export interface components {
             server_type: string;
             /** Url */
             url: string;
+            /** Public Url */
+            public_url?: string | null;
             /** Api Key */
             api_key: string;
             /**
@@ -4084,6 +4158,8 @@ export interface components {
             server_type: string;
             /** Url */
             url: string;
+            /** Public Url */
+            public_url?: string | null;
             /** Is Enabled */
             is_enabled: boolean;
             /**
@@ -4289,6 +4365,8 @@ export interface components {
             name?: string | null;
             /** Url */
             url?: string | null;
+            /** Public Url */
+            public_url?: string | null;
             /** Api Key */
             api_key?: string | null;
             /** Is Enabled */
@@ -5409,6 +5487,43 @@ export interface components {
              * @default []
              */
             leaderboards: ("points" | "watch_time" | "checkin" | "games")[];
+        };
+        /**
+         * UserLookupAccountDto
+         * @description 用户查询结果中的媒体账号
+         */
+        UserLookupAccountDto: {
+            /** Server Id */
+            server_id: number;
+            /** Server Name */
+            server_name: string;
+            /** Server Type */
+            server_type: string;
+            /** Media Name */
+            media_name: string;
+            state: components["schemas"]["AccountState"];
+        };
+        /**
+         * UserLookupItemDto
+         * @description 用户查询结果中的一位用户
+         */
+        UserLookupItemDto: {
+            /** User Id */
+            user_id: number;
+            /** Name */
+            name: string;
+            /** Accounts */
+            accounts: components["schemas"]["UserLookupAccountDto"][];
+        };
+        /**
+         * UserLookupResponse
+         * @description 一页用户查询结果
+         */
+        UserLookupResponse: {
+            /** Items */
+            items: components["schemas"]["UserLookupItemDto"][];
+            /** Has More */
+            has_more: boolean;
         };
         /**
          * UserNotificationPreferencesDto
@@ -7329,6 +7444,44 @@ export interface operations {
             };
         };
     };
+    admin_change_account_status_api_miniapp_admin_user__target_user_id__accounts__server_id__status_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                target_user_id: number;
+                server_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminAccountStatusDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminActionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     redeem_code_api_miniapp_redeem_code_post: {
         parameters: {
             query: {
@@ -8404,6 +8557,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OverviewDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    find_users_api_miniapp_admin_users_get: {
+        parameters: {
+            query?: {
+                query?: string;
+                state?: components["schemas"]["AccountState"] | null;
+                offset?: number;
+            };
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserLookupResponse"];
                 };
             };
             /** @description Validation Error */

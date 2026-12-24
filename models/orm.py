@@ -108,7 +108,10 @@ class ServerInstance(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     server_type: Mapped[str] = mapped_column(String(32), nullable=True)
+    # 程序访问服务器使用的地址，可以是内网地址
     url: Mapped[str] = mapped_column(String(255), nullable=True)
+    # 展示给用户的地址；为空时与 url 相同
+    public_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
     api_key: Mapped[str] = mapped_column(EncryptedText, nullable=True)
     webhook_token: Mapped[str] = mapped_column(EncryptedText, nullable=False)
     # 由 webhook_token 自动计算，用于校验 Webhook 请求
@@ -258,6 +261,11 @@ class ServerInstance(Base):
         self.webhook_token_hash = hash_token(token)
         return token
 
+    @property
+    def display_url(self) -> str:
+        """展示给用户、并用于消息外链的地址。"""
+        return self.public_url or self.url or ""
+
 
 class MediaUser(Base):
     """Media 用户模型"""
@@ -342,6 +350,10 @@ class MediaUser(Base):
         UTCDateTime, nullable=True
     )
     security_lock_pending: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    # 管理员单独停用，仅能由管理员恢复；不影响有效期，也不会触发删号
+    is_admin_suspended: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False
     )
 

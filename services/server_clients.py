@@ -17,6 +17,7 @@ from clients.qb_client import QbittorrentClient
 from clients.radarr_client import RadarrClient
 from clients.sonarr_client import SonarrClient
 from core.config import get_settings
+from core.url_utils import is_public_http_url
 from models.orm import ServerInstance, ServerType
 from services.notification_service import attach_external_client_hooks
 
@@ -30,11 +31,13 @@ _CLIENT_MAP_ATTRS: dict[str, str] = {
 
 
 def create_http_client(base_url: str) -> httpx2.AsyncClient:
-    """构造带统一超时与全局代理配置的异步 HTTP 客户端。"""
+    """构造带统一超时与全局代理配置的异步 HTTP 客户端；内网地址不经过代理。"""
+    # 代理服务器通常访问不到本机与内网，容器主机名也只有本机能解析
+    proxy = get_settings().proxy if is_public_http_url(base_url) else ""
     return httpx2.AsyncClient(
         base_url=base_url,
         timeout=httpx2.Timeout(10.0, read=30.0),
-        proxy=get_settings().proxy or None,
+        proxy=proxy or None,
     )
 
 

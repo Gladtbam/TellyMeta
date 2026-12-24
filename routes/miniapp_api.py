@@ -20,6 +20,7 @@ from core.task_utils import create_background_task
 from core.telegram_manager import TelethonClientWarper
 from core.time_utils import utc_now
 from models.schemas import (
+    AdminAccountStatusDto,
     AdminActionResponse,
     AdminTrafficAdjustDto,
     AutoRenewToggleDto,
@@ -70,6 +71,7 @@ from routes.dependencies import (
 )
 from routes.settings_api import query_recent_ops_logs_page
 from services.account_service import AccountService
+from services.accounts.moderation import AccountModeration
 from services.game_service import GameService
 from services.leaderboard_service import LeaderboardService
 from services.notification_renderer import SelfActionReceiptPayload
@@ -379,6 +381,9 @@ def _build_user_info_dto(
                 expires_at=item["expires_at"],
                 is_banned=item["is_banned"],
                 is_security_locked=item["is_security_locked"],
+                is_admin_suspended=item["is_admin_suspended"],
+                is_disabled_on_server=item["media_user"].server_id
+                in data.get("disabled_on_server", ()),
                 is_admin_bound=item["is_admin_bound"],
                 allow_subtitle_upload=bool(item.get("allow_subtitle_upload", False)),
                 allow_request=bool(item.get("allow_request", False)),
@@ -730,6 +735,11 @@ async def get_target_user_info_for_admin(
 
         user = data["user"]
         is_admin = user.id in getattr(request.app.state, "admin_ids", set())
+        data["disabled_on_server"] = await AccountModeration(
+            request.app, session
+        ).find_disabled_on_server(
+            [item["media_user"] for item in data["media_accounts"]]
+        )
 
         # 检查用户是否在群组中及获取用户名和昵称
         is_group_member = False
@@ -944,6 +954,42 @@ async def admin_adjust_account_traffic(
         is_traffic_suspended=extra.get("is_traffic_suspended"),
         unsuspended=bool(extra.get("unsuspended", False)),
     )
+
+
+@router.post(
+    "/admin/user/{target_user_id}/accounts/{server_id}/status",
+    response_model=AdminActionResponse,
+)
+async def admin_change_account_status(
+    request: Request,
+    target_user_id: int,
+    server_id: int,
+    body: AdminAccountStatusDto,
+    session: AsyncSession = Depends(get_db),
+    admin_id: int = Depends(validate_admin_access),
+) -> AdminActionResponse:
+    """管理员停用、恢复或解锁目标媒体账号"""
+    operator_name = await _resolve_api_operator_name(
+        UserService(request.app, session), admin_id
+    )
+    service = AccountModeration(request.app, session)
+    if body.action == "suspend":
+        result = await service.suspend(
+            target_user_id, server_id, operator_name=operator_name, reason=body.reason
+        )
+    elif body.action == "restore":
+        result = await service.restore(
+            target_user_id,
+            server_id,
+            operator_name=operator_name,
+            extend_days=body.extend_days,
+            reason=body.reason,
+        )
+    else:
+        result = await service.unlock(
+            target_user_id, server_id, operator_name=operator_name
+        )
+    return AdminActionResponse(success=result.success, message=result.message)
 
 
 @router.post("/redeem_code", response_model=ToggleResponse)

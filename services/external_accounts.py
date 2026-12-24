@@ -14,19 +14,26 @@ from clients.media_service import MediaService
 
 
 def compute_external_disabled_state(
-    *, is_banned: bool, is_traffic_suspended: bool, is_security_locked: bool
+    *,
+    is_banned: bool,
+    is_traffic_suspended: bool,
+    is_security_locked: bool,
+    is_admin_suspended: bool,
 ) -> bool:
-    """计算外部媒体服务器账号组合禁用状态：过期封禁 OR 超流停用 OR 安全锁定（遵循 ADR-0002）
+    """计算外部媒体服务器账号组合禁用状态：任一停用原因成立即须禁用（遵循 ADR-0002）
 
     Args:
         is_banned: 账号是否处于过期封禁状态。
         is_traffic_suspended: 账号是否处于超流停用状态。
         is_security_locked: 账号是否处于安全锁定状态。
+        is_admin_suspended: 账号是否被管理员停用。
 
     Returns:
         外部服务器 ``IsDisabled`` 应保持的目标布尔状态。
     """
-    return bool(is_banned or is_traffic_suspended or is_security_locked)
+    return bool(
+        is_banned or is_traffic_suspended or is_security_locked or is_admin_suspended
+    )
 
 
 async def delete_external_account(

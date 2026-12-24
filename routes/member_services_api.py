@@ -9,6 +9,7 @@ from core.database import get_db
 from core.errors import ApiError
 from models.orm import ScoreReason
 from models.schemas import (
+    AccountState,
     AdminMediaIssueDto,
     AnnouncementPublishDto,
     MediaDeviceDto,
@@ -20,6 +21,7 @@ from models.schemas import (
     ScoreRecordsResponse,
     ServiceStatusDto,
     ToggleResponse,
+    UserLookupResponse,
 )
 from repositories.score_repo import ScoreRepository
 from routes.auth import (
@@ -32,6 +34,7 @@ from services.media_issue_service import MediaIssueService
 from services.overview_service import build_overview
 from services.result import Result
 from services.server_status_service import ServerStatusService
+from services.user_lookup_service import UserLookupService
 
 router = APIRouter(prefix="/api/miniapp", tags=["miniapp"])
 
@@ -193,3 +196,18 @@ async def sign_out_device(
 async def get_overview(request: Request, _: Admin, session: Session) -> OverviewDto:
     """管理员运营概览"""
     return await build_overview(request.app, session)
+
+
+@router.get("/admin/users", response_model=UserLookupResponse)
+async def find_users(
+    request: Request,
+    _: Admin,
+    session: Session,
+    query: Annotated[str, Query(max_length=100)] = "",
+    state: AccountState | None = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> UserLookupResponse:
+    """管理员按 Telegram 资料或媒体账号名查找用户"""
+    return await UserLookupService(request.app, session).search(
+        query, state=state, offset=offset
+    )

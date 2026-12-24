@@ -10,7 +10,7 @@ import SelectField from '@/components/SelectField.vue'
 import SwitchCell from '@/components/SwitchCell.vue'
 import TextField from '@/components/TextField.vue'
 import { formatDuration } from '@/lib/format'
-import { SERVER_TYPE_LABELS, serverKind } from '@/lib/server'
+import { isPrivateUrl, SERVER_TYPE_LABELS, serverKind } from '@/lib/server'
 import { settings } from '@/stores/settings'
 import type { ServerForm } from './form'
 
@@ -25,6 +25,12 @@ const downloaders = computed(() => [
     .filter((server) => server.server_type === 'qbittorrent')
     .map((server) => ({ value: server.id, label: server.name })),
 ])
+
+const publicUrlNote = computed(() =>
+  isPrivateUrl(form.value.url) && !form.value.public_url.trim()
+    ? '访问地址是内网地址，用户在外面打不开，请在这里填写他们登录时使用的地址。'
+    : '用户登录时使用的地址。留空则与访问地址相同。',
+)
 
 const webhook = computed(() => {
   if (!props.server || kind.value === 'downloader') return null
@@ -44,7 +50,22 @@ const webhook = computed(() => {
     <SelectField v-if="!server" v-model="form.server_type" label="类型" :options="typeOptions" />
     <AppCell v-else title="类型" :value="SERVER_TYPE_LABELS[server.server_type]" />
     <TextField v-model="form.name" label="名称" placeholder="显示给用户的名称" required />
-    <TextField v-model="form.url" type="url" label="地址" placeholder="http://127.0.0.1:8096" required />
+    <TextField
+      v-model="form.url"
+      type="url"
+      :label="kind === 'media' ? '访问地址' : '地址'"
+      placeholder="http://127.0.0.1:8096"
+      :note="kind === 'media' ? '程序连接服务器用。在同一台机器或局域网时，可以填内网地址。' : undefined"
+      required
+    />
+    <TextField
+      v-if="kind === 'media'"
+      v-model="form.public_url"
+      type="url"
+      label="对外地址"
+      placeholder="https://emby.example.com"
+      :note="publicUrlNote"
+    />
     <TextField
       v-if="kind === 'downloader'"
       v-model="form.qb_username"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { UserSearch } from '@lucide/vue'
 import { computed } from 'vue'
 import { call } from '@/api/client'
 import AppCell from '@/components/AppCell.vue'
@@ -23,6 +24,7 @@ const stats = computed(() => {
     { label: '已过期', value: accounts.expired },
     { label: '超流停用', value: accounts.traffic_suspended },
     { label: '安全锁定', value: accounts.security_locked },
+    { label: '管理员停用', value: accounts.admin_suspended },
     { label: '账号总数', value: accounts.total },
   ]
 })
@@ -37,6 +39,7 @@ const moreText = (total: number, shown: number) =>
     <template v-else>
       <AppSection title="媒体账号">
         <StatGrid :stats="stats" />
+        <AppCell to="/users" :icon="UserSearch" title="查找用户" />
       </AppSection>
 
       <AppSection title="媒体服务器" footer="流量为各账号本周期用量的合计，每个账号的周期起点不同。">

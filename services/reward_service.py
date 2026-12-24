@@ -325,6 +325,7 @@ class CommunityRewardService:
                 is_banned=False,
                 is_traffic_suspended=bool(mu.is_traffic_suspended),
                 is_security_locked=mu.is_security_locked,
+                is_admin_suspended=bool(mu.is_admin_suspended),
             )
             if not needs_external_unban or sid in self.media_clients:
                 extend_targets.append(
@@ -486,6 +487,7 @@ class CommunityRewardService:
                     is_banned=False,
                     is_traffic_suspended=bool(fresh_mu.is_traffic_suspended),
                     is_security_locked=fresh_mu.is_security_locked,
+                    is_admin_suspended=bool(fresh_mu.is_admin_suspended),
                 )
                 if (
                     fresh_mu.is_banned or fresh_mu.delete_at is not None

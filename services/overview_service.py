@@ -48,6 +48,7 @@ async def build_overview(app: Any, session: AsyncSession) -> OverviewDto:
             expired=counts.get("expired", 0),
             traffic_suspended=counts.get("traffic_suspended", 0),
             security_locked=counts.get("security_locked", 0),
+            admin_suspended=counts.get("admin_suspended", 0),
         ),
         expiring_count=expiring_count,
         expiring=[

@@ -226,6 +226,7 @@ class AccountService(AccountRegistration, AccountLifecycle):
                     is_banned=bool(media_user.is_banned),
                     is_traffic_suspended=bool(media_user.is_traffic_suspended),
                     is_security_locked=False,
+                    is_admin_suspended=bool(media_user.is_admin_suspended),
                 )
                 externally_disabled = bool(
                     media_info.Policy and media_info.Policy.IsDisabled
@@ -245,12 +246,18 @@ class AccountService(AccountRegistration, AccountLifecycle):
                             "恢复账号访问失败，账号仍处于安全锁定状态，请稍后再次重置密码。",
                         )
                 await self.media_repo.clear_security_lock(media_user)
-                if media_user.is_banned:
+                if media_user.is_admin_suspended:
+                    note = (
+                        "安全锁定已解除，但账号仍处于管理员停用状态，请联系管理员恢复。"
+                    )
+                elif media_user.is_banned:
                     note = "安全锁定已解除，但账号仍处于过期封禁状态，续期后即可使用。"
                 elif media_user.is_traffic_suspended:
                     note = "安全锁定已解除，但账号仍处于超流停用状态，恢复流量额度后即可使用。"
                 else:
                     note = "安全锁定已解除，账号可正常使用。请勿改回旧密码。"
+            elif media_user.is_admin_suspended:
+                note = "账号已被管理员停用，暂时无法登录，请联系管理员恢复。"
 
             media_name = media_user.media_name
 

@@ -63,6 +63,7 @@ class FakeTelegram:
         self.connected = True
         self.creator_id = 42
         self.group_admins: list[int] = []
+        self.members: set[int] = set()  # 可按昵称或用户名搜索到的群成员
         self.unreachable: set[int] = set()  # 向这些会话发送消息会失败
 
     async def connect(self) -> None:
@@ -82,6 +83,10 @@ class FakeTelegram:
 
     async def get_participant(self, _user_id: int) -> SimpleNamespace:
         return SimpleNamespace(participant=1)
+
+    async def find_users(self, text: str, *, by_username: bool = False) -> set[int]:
+        prefix = "name" if by_username else "user"
+        return {uid for uid in self.members if text in f"{prefix}{uid}"}
 
     async def get_chat_admins(self) -> list[ChatAdmin]:
         return [

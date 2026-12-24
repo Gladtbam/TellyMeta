@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-import ipaddress
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from core.config import genre_mapping
 from core.telegram_message import TelegramMessage
+from core.url_utils import is_public_http_url
 from models.radarr_webhook import MediaCover, MediaInfoDto
 
 
@@ -120,9 +120,6 @@ _HDR_LABEL_MAP: dict[str, str] = {
     "hlg": "HLG",
     "hyperloggamma": "HLG",
 }
-
-
-_PRIVATE_HOST_SUFFIXES = (".local", ".internal", ".lan", ".home", ".arpa", ".localhost")
 
 
 def _normalize_resolution(width: int | None, height: int | None) -> str:
@@ -437,37 +434,6 @@ def _format_media_spec_lines(spec: MediaTechSpec | None) -> str:
     return "\n".join(lines)
 
 
-def _is_public_http_url(raw_url: str | None) -> bool:
-    """判断给定 URL 是否为非内网公网 HTTP(S) 地址，防止通知外链泄露局域网或容器地址。"""
-    if not raw_url or not isinstance(raw_url, str):
-        return False
-    cleaned = raw_url.strip()
-    if not cleaned:
-        return False
-    parsed = urlsplit(cleaned)
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
-        return False
-    host = parsed.hostname.strip().lower().rstrip(".")
-    if not host or host == "localhost" or host.endswith(_PRIVATE_HOST_SUFFIXES):
-        return False
-    try:
-        ip_obj = ipaddress.ip_address(host)
-    except ValueError:
-        # 域名必须包含点号（排除如 emby / jellyfin 等 Docker 内部短主机名）
-        return "." in host
-    return bool(
-        ip_obj.is_global
-        and not (
-            ip_obj.is_private
-            or ip_obj.is_loopback
-            or ip_obj.is_link_local
-            or ip_obj.is_reserved
-            or ip_obj.is_multicast
-            or ip_obj.is_unspecified
-        )
-    )
-
-
 def _build_public_media_server_item_url(
     server_url: str | None,
     *,
@@ -476,7 +442,7 @@ def _build_public_media_server_item_url(
     media_server_id: str | None = None,
 ) -> str | None:
     """仅当媒体服务器 URL 为公网地址且具备有效 ``item_id`` 时，构造 Emby/Jellyfin 直达播放链接。"""
-    if not item_id or not str(item_id).strip() or not _is_public_http_url(server_url):
+    if not item_id or not str(item_id).strip() or not is_public_http_url(server_url):
         return None
     assert server_url is not None
     base = server_url.strip().rstrip("/")

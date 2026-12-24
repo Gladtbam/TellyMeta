@@ -80,6 +80,7 @@ from services.library_arrival import (
     complete_matching_requests_on_arrival,
     enrich_library_new_metadata,
 )
+from services.login_alert_service import LoginAlertService
 from services.media_auth_risk import record_media_auth_failure
 from services.notification_renderer import (
     EmbyLibraryNewPayload,
@@ -515,7 +516,7 @@ async def emby_webhook(
                 tmdb_id=enriched["tmdb_id"] or payload.item.tmdb_id,
                 tvdb_id=enriched["tvdb_id"],
                 imdb_id=enriched["imdb_id"],
-                server_url=server_instance.url,
+                server_url=server_instance.display_url,
                 item_id=payload.item.id,
                 media_server_id=payload.item.server_id,
                 image=enriched["image"],
@@ -557,12 +558,17 @@ async def emby_webhook(
             session=session,
         )
     elif isinstance(payload, UserLockedOutEvent):
+        status, buttons = await LoginAlertService(request.app, session).for_locked_out(
+            server_instance.id, payload.user.id
+        )
         await emit_notification_safely(
             notify_service.app,
             MediaUserLockedOutPayload(
                 server_name=client.server_name,
                 media_user_name=payload.user.name,
                 media_user_id=payload.user.id,
+                account_status=status,
+                buttons=buttons,
             ),
             server_id=server_instance.id,
             source_key=f"media_lockout:{server_instance.id}:{payload.user.id or payload.user.name}",
@@ -696,7 +702,7 @@ async def jellyfin(
                 tmdb_id=enriched["tmdb_id"],
                 tvdb_id=enriched["tvdb_id"],
                 imdb_id=enriched["imdb_id"],
-                server_url=server_instance.url or payload.server_url,
+                server_url=server_instance.display_url or payload.server_url,
                 item_id=payload.item_id,
                 media_server_id=payload.server_id,
                 image=enriched["image"],
@@ -769,12 +775,17 @@ async def jellyfin(
     elif payload.notification_type == NotificationType.USER_LOCKED_OUT and isinstance(
         payload, UserEvent
     ):
+        status, buttons = await LoginAlertService(request.app, session).for_locked_out(
+            server_instance.id, payload.user_id
+        )
         await emit_notification_safely(
             notify_service.app,
             MediaUserLockedOutPayload(
                 server_name=client.server_name,
                 media_user_name=payload.notification_username or payload.user_id,
                 media_user_id=payload.user_id,
+                account_status=status,
+                buttons=buttons,
             ),
             server_id=server_instance.id,
             source_key=f"media_lockout:{server_instance.id}:{payload.user_id or payload.notification_username}",

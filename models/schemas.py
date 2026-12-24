@@ -124,6 +124,7 @@ class ServerDto(BaseModel):
     name: str
     server_type: str
     url: str
+    public_url: str | None = None
     is_enabled: bool
 
     # 敏感字段脱敏处理
@@ -188,6 +189,7 @@ class ServerCreate(BaseModel):
     name: str
     server_type: str
     url: str
+    public_url: str | None = Field(default=None, max_length=255)
     api_key: str
     is_enabled: bool = True
     registration_mode: str = RegistrationMode.DEFAULT
@@ -243,6 +245,8 @@ class ServerUpdate(BaseModel):
 
     name: str | None = None
     url: str | None = None
+    # 空字符串表示清空，恢复为与 url 相同
+    public_url: str | None = Field(default=None, max_length=255)
     api_key: str | None = None  # 前端传 "****" 或 null 时忽略
     is_enabled: bool | None = None
 
@@ -696,6 +700,36 @@ class MediaDeviceDto(BaseModel):
     is_paused: bool
 
 
+type AccountState = Literal[
+    "active", "admin_suspended", "expired", "traffic_suspended", "security_locked"
+]
+
+
+class UserLookupAccountDto(BaseModel):
+    """用户查询结果中的媒体账号"""
+
+    server_id: int
+    server_name: str
+    server_type: str
+    media_name: str
+    state: AccountState
+
+
+class UserLookupItemDto(BaseModel):
+    """用户查询结果中的一位用户"""
+
+    user_id: int
+    name: str
+    accounts: list[UserLookupAccountDto]
+
+
+class UserLookupResponse(BaseModel):
+    """一页用户查询结果"""
+
+    items: list[UserLookupItemDto]
+    has_more: bool
+
+
 class OverviewServerDto(ServerStatusDto):
     """运营概览中的媒体服务器"""
 
@@ -732,6 +766,7 @@ class AccountCountsDto(BaseModel):
     expired: int
     traffic_suspended: int
     security_locked: int
+    admin_suspended: int
 
 
 class OverviewDto(BaseModel):
@@ -790,6 +825,9 @@ class MediaAccountDto(BaseModel):
     expires_at: datetime
     is_banned: bool
     is_security_locked: bool = False
+    is_admin_suspended: bool = False
+    # 本地状态正常但在媒体服务器上被停用（如多次输错密码），仅管理员查看用户卡片时检查
+    is_disabled_on_server: bool = False
     is_admin_bound: bool = False
     allow_subtitle_upload: bool = True
     allow_request: bool = True
@@ -979,6 +1017,15 @@ class AdminTrafficAdjustDto(BaseModel):
         if not self.reset_cycle_usage and round(self.delta_gib * BYTES_PER_GIB) == 0:
             raise ValueError("请指定非零的临时调额 GiB 或勾选清零当期已用流量")
         return self
+
+
+class AdminAccountStatusDto(BaseModel):
+    """管理员停用、恢复或解锁媒体账号的请求"""
+
+    action: Literal["suspend", "restore", "unlock"]
+    reason: str = Field(default="", max_length=200)
+    # 仅恢复已过期的账号时使用
+    extend_days: int | None = Field(default=None, ge=1, le=3650)
 
 
 class AdminActionResponse(BaseModel):

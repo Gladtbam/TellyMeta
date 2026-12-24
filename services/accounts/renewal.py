@@ -202,7 +202,11 @@ class AccountRenewal(AccountTraffic):
 
                 expires_str = format_local(media_user.expires_at, "%Y-%m-%d %H:%M:%S")
                 suspension_note = ""
-                if media_user.is_security_locked:
+                if media_user.is_admin_suspended:
+                    suspension_note = (
+                        "（提示：账号仍处于管理员停用状态，请联系管理员恢复使用）"
+                    )
+                elif media_user.is_security_locked:
                     suspension_note = (
                         "（提示：账号仍处于安全锁定状态，请重置密码以恢复使用）"
                     )
@@ -678,6 +682,7 @@ class AccountRenewal(AccountTraffic):
             is_banned=False,
             is_traffic_suspended=bool(media_user.is_traffic_suspended),
             is_security_locked=media_user.is_security_locked,
+            is_admin_suspended=bool(media_user.is_admin_suspended),
         )
         if not target_disabled and not (is_policy_disabled or media_user.is_banned):
             return None

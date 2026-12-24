@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.telegram_message import TelegramMessage
-from core.url_utils import is_same_host
+from core.url_utils import is_http_url, is_same_host
 from models.events import (
     NotificationRouteCategory,
     NotificationRouteScope,
@@ -57,12 +57,27 @@ _SPECIAL_UPDATE_FIELDS = {
     "default_user_policy",
     "qb_username",
     "qb_server_id",
+    "public_url",
 }
 
 
 def _serialize_path_mappings(mappings: list[PathMapping]) -> str:
     """序列化路径映射，忽略任一侧为空的未填写行。"""
     return json.dumps({m.remote: m.local for m in mappings if m.remote and m.local})
+
+
+def _normalize_public_url(raw: str | None) -> str | None:
+    """整理对外地址；未填写时返回 ``None``。
+
+    Raises:
+        ValueError: 不是完整的 http(s) 地址时抛出。
+    """
+    url = (raw or "").strip().rstrip("/")
+    if not url:
+        return None
+    if not is_http_url(url):
+        raise ValueError("对外地址需以 http:// 或 https:// 开头")
+    return url
 
 
 class ServerService:
@@ -133,6 +148,7 @@ class ServerService:
         """
         try:
             await self._check_qb_binding(data.qb_server_id)
+            public_url = _normalize_public_url(data.public_url)
             default_policy = self._serialize_default_policy(
                 data.default_user_policy, data.server_type
             )
@@ -141,7 +157,10 @@ class ServerService:
 
         try:
             server = await self.server_repo.add(
-                **data.model_dump(exclude={"default_user_policy", "path_mappings"}),
+                **data.model_dump(
+                    exclude={"default_user_policy", "path_mappings", "public_url"}
+                ),
+                public_url=public_url,
                 default_user_policy=default_policy,
                 path_mappings=_serialize_path_mappings(data.path_mappings),
             )
@@ -191,7 +210,7 @@ class ServerService:
         """将更新请求转换为待写入的列值。
 
         Raises:
-            ValueError: qBittorrent 绑定或默认策略不合法时抛出。
+            ValueError: 地址、qBittorrent 绑定或默认策略不合法时抛出。
         """
         changes = data.model_dump(exclude_none=True, exclude=_SPECIAL_UPDATE_FIELDS)
         # 空字符串表示表单未填写，不覆盖既有值
@@ -206,6 +225,8 @@ class ServerService:
         ):
             # 否则任何管理员都能把地址改成自己的服务器来取得已隐藏的密钥
             raise ValueError("更换了服务器地址，请重新填写 API Key 或密码")
+        if data.public_url is not None:
+            changes["public_url"] = _normalize_public_url(data.public_url)
         if data.qb_username is not None:
             changes["qb_username"] = data.qb_username.strip() or None
         if "qb_server_id" in data.model_fields_set:

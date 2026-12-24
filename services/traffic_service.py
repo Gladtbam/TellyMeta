@@ -428,22 +428,23 @@ class TrafficService(asyncio.DatagramProtocol):
             by_id: dict[int, ServerInstance] = {}
             by_name: dict[str, ServerInstance] = {}
             by_netloc: dict[str, ServerInstance] = {}
-            hostname_buckets: dict[str, list[ServerInstance]] = defaultdict(list)
+            hostname_buckets: dict[str, dict[int, ServerInstance]] = defaultdict(dict)
 
             for srv in servers:
                 by_id[srv.id] = srv
                 if srv.name:
                     by_name[srv.name.strip().lower()] = srv
-                if srv.url:
-                    parsed = urlparse(srv.url.strip())
+                # 反向代理记录的是对外域名；内网地址同样登记，兼容直接访问
+                for address in filter(None, (srv.url, srv.public_url)):
+                    parsed = urlparse(address.strip())
                     if parsed.netloc:
                         by_netloc[parsed.netloc.lower()] = srv
                     if parsed.hostname:
-                        hostname_buckets[parsed.hostname.lower()].append(srv)
+                        hostname_buckets[parsed.hostname.lower()][srv.id] = srv
 
             # 仅当同一 hostname 下唯一对应一台服务器时才允许无端口 Host 回退匹配
             by_hostname = {
-                host: items[0]
+                host: next(iter(items.values()))
                 for host, items in hostname_buckets.items()
                 if len(items) == 1
             }
@@ -875,6 +876,7 @@ class TrafficService(asyncio.DatagramProtocol):
             is_banned=bool(media_user.is_banned),
             is_traffic_suspended=True,
             is_security_locked=media_user.is_security_locked,
+            is_admin_suspended=bool(media_user.is_admin_suspended),
         )
         outcome = await sync_external_disabled_state(
             media_clients.get(server.id),

@@ -13,6 +13,14 @@ export function serverKind(type: string): ServerKind {
   return type === 'qbittorrent' ? 'downloader' : 'arr'
 }
 
+/** 本机、局域网与容器主机名；用于提醒填写对外地址，不要求覆盖全部内网写法。 */
+export function isPrivateUrl(url: string): boolean {
+  if (!URL.canParse(url)) return false
+  const { hostname } = new URL(url)
+  if (/^(127|10)\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\./.test(hostname)) return true
+  return !hostname.includes('.') || /\.(local|lan|home|internal)$/.test(hostname)
+}
+
 export type MediaServerType = 'emby' | 'jellyfin'
 
 /** 账号接口返回 `Emby`，服务器接口返回 `emby`；服务器已删除等无法识别的情况返回空。 */

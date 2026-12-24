@@ -52,6 +52,9 @@ _STABLE_CONNECTION_SECONDS = 60.0
 _RECONNECT_TIMEOUT_SECONDS = 120.0
 # 断线期间其它调用等待恢复的最长时间
 _ONLINE_WAIT_SECONDS = 30.0
+# 按昵称搜索群成员的数量与时间上限
+_MEMBER_SEARCH_LIMIT = 50
+_MEMBER_SEARCH_SECONDS = 5.0
 
 
 def _normalize_edit_buttons(buttons: MarkupLike | None) -> MarkupLike | None:
@@ -290,6 +293,24 @@ class TelethonClientWarper:
         except errors.PeerIdInvalidError as e:
             logger.error("无法获取 {} 的管理员：{}", self.chat_id, e)
         return sorted(admins, key=lambda admin: not admin.is_creator)
+
+    async def find_users(self, text: str, *, by_username: bool = False) -> set[int]:
+        """按昵称或用户名查找主群成员的 ID；``by_username`` 时也查找已退群的用户。"""
+        async with asyncio.timeout(_MEMBER_SEARCH_SECONDS):
+            await self._wait_until_online()
+            found = {
+                user.id
+                async for user in self.client.iter_participants(
+                    self.chat_id, search=text, limit=_MEMBER_SEARCH_LIMIT
+                )
+                if not user.bot
+            }
+            if by_username and not found:
+                with contextlib.suppress(ValueError, errors.UsernameInvalidError):
+                    entity = await self.client.get_entity(text)
+                    if isinstance(entity, User) and not entity.bot:
+                        found.add(entity.id)
+        return found
 
     async def get_participant(self, user_id: int) -> Any | None:
         """获取指定用户在主群中的成员信息

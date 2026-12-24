@@ -63,10 +63,14 @@ def test_upgrade_encrypt_rotate_and_downgrade(deployment: Deployment):
     deployment.key = NEW_KEY
     assert deployment.read() == EXPECTED_READ
 
+    encrypted = deployment.stored_secrets()
     deployment.key = ""
     deployment.alembic("downgrade", BEFORE_ENCRYPTION, check=False)
+    assert deployment.stored_secrets() == encrypted, "没有主密钥时回退应中止"
+    # SQLite 逐个提交迁移，中止时可能已回退较新的版本，重新升级即可恢复
     deployment.key = NEW_KEY
-    assert deployment.read() == EXPECTED_READ, "没有主密钥时回退应中止且不损坏数据"
+    deployment.alembic("upgrade", "head")
+    assert deployment.read() == EXPECTED_READ
 
     deployment.alembic("downgrade", BEFORE_ENCRYPTION)
     restored = deployment.query(

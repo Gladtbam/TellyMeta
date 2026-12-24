@@ -90,6 +90,35 @@ class MediaRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def find_by_media_user(
+        self, server_id: int, media_user_id: str
+    ) -> MediaUser | None:
+        """按媒体侧用户标识查找账号，兼容带与不带连字符的写法。"""
+        stmt = (
+            select(MediaUser)
+            .where(
+                MediaUser.server_id == server_id,
+                MediaUser.media_id.in_(expand_media_id_candidates(media_user_id)),
+            )
+            .limit(1)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def find_by_media_name(
+        self, server_id: int, media_name: str
+    ) -> MediaUser | None:
+        """按登录用户名查找账号，忽略大小写；有多个同名账号时返回 ``None``。"""
+        stmt = (
+            select(MediaUser)
+            .where(
+                MediaUser.server_id == server_id,
+                func.lower(MediaUser.media_name) == media_name.strip().lower(),
+            )
+            .limit(2)
+        )
+        matches = (await self.session.execute(stmt)).scalars().all()
+        return matches[0] if len(matches) == 1 else None
+
     async def find_user_id(self, server_id: int, media_user_id: str) -> int | None:
         """按媒体侧用户标识查找绑定的 Telegram 用户 ID，兼容带与不带连字符的写法。"""
         stmt = (

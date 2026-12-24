@@ -14,6 +14,7 @@ export interface ServerForm {
   server_type: string
   name: string
   url: string
+  public_url: string
   api_key: string
   is_enabled: boolean
 
@@ -84,6 +85,7 @@ export function newServerForm(): ServerForm {
     server_type: 'emby',
     name: '',
     url: '',
+    public_url: '',
     api_key: '',
     is_enabled: true,
     qb_username: '',
@@ -129,6 +131,7 @@ export function toServerForm(server: ServerConfig): ServerForm {
     server_type: server.server_type,
     name: server.name,
     url: server.url,
+    public_url: server.public_url ?? '',
     api_key: API_KEY_MASK,
     is_enabled: server.is_enabled,
     qb_username: server.qb_username ?? '',
@@ -211,6 +214,7 @@ export function toCreatePayload(form: ServerForm): Partial<ServerCreate> {
     case 'media':
       return {
         ...payload,
+        public_url: form.public_url.trim(),
         registration_mode: form.registration_mode,
         registration_count_limit: form.registration_count_limit ?? 0,
         registration_time_limit: localInputToTimestamp(form.registration_deadline),

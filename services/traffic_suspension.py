@@ -83,6 +83,7 @@ async def release_traffic_suspension_locked(
         is_banned=bool(account.is_banned),
         is_traffic_suspended=False,
         is_security_locked=account.is_security_locked,
+        is_admin_suspended=bool(account.is_admin_suspended),
     ):
         if server is None or not server.is_enabled:
             # 已停用或已下线服务器不再保留运行期客户端，跳过外部通信以避免产生无效告警

@@ -109,6 +109,7 @@ class AccountTraffic(AccountBase):
         new_pack_bytes = 0
         remaining_score = 0
         still_banned = False
+        still_admin_suspended = False
         next_reset_at: datetime | None = None
         total_cost = 0
         added_bytes = 0
@@ -174,6 +175,7 @@ class AccountTraffic(AccountBase):
                     return Result(False, "媒体账号状态已变更，已退回积分。")
 
                 still_banned = bool(fresh_mu.is_banned)
+                still_admin_suspended = bool(fresh_mu.is_admin_suspended)
                 release = await self._release_suspension_locked(
                     fresh_mu,
                     server,
@@ -254,6 +256,11 @@ class AccountTraffic(AccountBase):
             msg = (
                 f"流量包兑换成功（+{added_str}，消耗 {total_cost} 积分），"
                 f"当前流量包余额 {total_pack_str}，已为您立即解除超流停用。{reset_clause}"
+            )
+        elif still_admin_suspended:
+            msg = (
+                f"流量包兑换成功（+{added_str}，消耗 {total_cost} 积分），"
+                f"当前流量包余额 {total_pack_str}。{reset_clause}由于账号仍处于管理员停用状态，请联系管理员恢复。"
             )
         elif still_banned:
             msg = (
@@ -395,6 +402,7 @@ class AccountTraffic(AccountBase):
                     next_reset_at=fresh_mu.next_reset_at,
                     still_expiry_banned=cleared_while_banned,
                     still_security_locked=fresh_mu.is_security_locked,
+                    still_admin_suspended=bool(fresh_mu.is_admin_suspended),
                     economy=economy,
                 )
             admin_payload = AdminUserActionPayload(
@@ -431,6 +439,8 @@ class AccountTraffic(AccountBase):
             suffix = ""
             if unsuspended and fresh_mu.is_security_locked:
                 suffix = "，已清除超流停用标记（因账号处于安全锁定，外部保持禁用）"
+            elif unsuspended and fresh_mu.is_admin_suspended:
+                suffix = "，已清除超流停用标记（因账号被管理员停用，外部保持禁用）"
             elif unsuspended:
                 suffix = "，并已自动解除超流停用"
             elif cleared_while_banned:
@@ -556,6 +566,7 @@ class AccountTraffic(AccountBase):
                                 next_reset_at=fresh_mu.next_reset_at,
                                 still_expiry_banned=was_banned,
                                 still_security_locked=fresh_mu.is_security_locked,
+                                still_admin_suspended=bool(fresh_mu.is_admin_suspended),
                                 economy=EffectiveEconomyContext.from_cache(fresh_srv),
                             ),
                             user_id=uid,
@@ -652,6 +663,7 @@ class AccountTraffic(AccountBase):
                         next_reset_at=fresh_mu.next_reset_at,
                         still_expiry_banned=was_banned,
                         still_security_locked=fresh_mu.is_security_locked,
+                        still_admin_suspended=bool(fresh_mu.is_admin_suspended),
                         economy=EffectiveEconomyContext.from_cache(fresh_srv),
                     )
                 result_status = "released"
@@ -902,6 +914,7 @@ class AccountTraffic(AccountBase):
                             next_reset_at=fresh_mu.next_reset_at,
                             still_expiry_banned=was_banned,
                             still_security_locked=fresh_mu.is_security_locked,
+                            still_admin_suspended=bool(fresh_mu.is_admin_suspended),
                             economy=economy,
                         ),
                         user_id=uid,
@@ -1021,6 +1034,7 @@ class AccountTraffic(AccountBase):
                             next_reset_at=fresh_mu.next_reset_at,
                             still_expiry_banned=was_banned,
                             still_security_locked=fresh_mu.is_security_locked,
+                            still_admin_suspended=bool(fresh_mu.is_admin_suspended),
                             economy=EffectiveEconomyContext.from_cache(fresh_srv),
                         ),
                         user_id=uid,

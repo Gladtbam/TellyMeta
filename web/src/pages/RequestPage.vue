@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ImageOff, Search } from '@lucide/vue'
+import { ImageOff } from '@lucide/vue'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { call } from '@/api/client'
 import type { MediaItem } from '@/api/types'
 import BottomSheet from '@/components/BottomSheet.vue'
 import MyRequestList from '@/components/MyRequestList.vue'
 import RadioChips from '@/components/RadioChips.vue'
+import SearchBox from '@/components/SearchBox.vue'
 import SegmentedTabs from '@/components/SegmentedTabs.vue'
 import StateView from '@/components/StateView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
@@ -142,17 +143,7 @@ const toggleFollow = () =>
         @retry="libraries.load"
       />
       <template v-else>
-        <form class="search" role="search" @submit.prevent="search()">
-          <Search class="search__icon" :size="20" aria-hidden="true" />
-          <input
-            v-model="query"
-            class="input search__input"
-            type="search"
-            placeholder="影片或剧集名称"
-            aria-label="影片或剧集名称"
-            enterkeyhint="search"
-          />
-        </form>
+        <SearchBox v-model="query" label="影片或剧集名称" @search="search()" />
         <RadioChips
           v-if="libraries.data.value.length > 1"
           v-model="library"
@@ -226,25 +217,6 @@ const toggleFollow = () =>
 </template>
 
 <style scoped>
-.search {
-  position: relative;
-  margin-top: 16px;
-}
-
-.search__icon {
-  position: absolute;
-  top: 13px;
-  left: 14px;
-  color: var(--muted);
-  pointer-events: none;
-}
-
-.search__input {
-  min-height: 46px;
-  padding-left: 44px;
-  background: var(--surface);
-}
-
 .posters {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));

@@ -1,7 +1,17 @@
 <script setup lang="ts">
-import { Ban, Coins, Gauge, Trash2, TriangleAlert, UserMinus } from '@lucide/vue'
+import {
+  Ban,
+  CircleCheck,
+  CircleOff,
+  Coins,
+  Gauge,
+  LockOpen,
+  Trash2,
+  TriangleAlert,
+  UserMinus,
+} from '@lucide/vue'
 import { computed, ref } from 'vue'
-import { call } from '@/api/client'
+import { call, type Schemas } from '@/api/client'
 import type { MediaAccount } from '@/api/types'
 import AppCell from '@/components/AppCell.vue'
 import AppSection from '@/components/AppSection.vue'
@@ -12,6 +22,7 @@ import ServerLogo from '@/components/ServerLogo.vue'
 import StateView from '@/components/StateView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import SwitchCell from '@/components/SwitchCell.vue'
+import TextField from '@/components/TextField.vue'
 import {
   accountExpiry,
   accountStatus,
@@ -113,6 +124,82 @@ const perform = (key: keyof typeof ACTIONS) =>
     showResult(result.message, done)
   })
 
+type StatusAction = 'suspend' | 'restore' | 'unlock'
+
+/** 账号当前可执行的操作；安全锁定只能由用户重置密码解除，超流停用通过调整流量解除。 */
+function statusActions(account: MediaAccount): StatusAction[] {
+  if (account.is_admin_bound) return account.is_disabled_on_server ? ['unlock'] : []
+  if (account.is_admin_suspended) return ['restore']
+  if (account.is_banned) return ['restore', 'suspend']
+  return account.is_disabled_on_server ? ['unlock', 'suspend'] : ['suspend']
+}
+
+const STATUS_ACTIONS = {
+  suspend: { icon: CircleOff, label: () => '停用账号' },
+  restore: {
+    icon: CircleCheck,
+    label: (account: MediaAccount) => (account.is_admin_suspended ? '恢复账号' : '解封账号'),
+  },
+  unlock: { icon: LockOpen, label: () => '解除锁定' },
+} as const
+
+const statusOpen = ref(false)
+const statusAction = ref<'suspend' | 'restore'>('suspend')
+const statusAccount = ref<MediaAccount | null>(null)
+const statusReason = ref('')
+const extendDays = ref<number | null>(null)
+
+const statusFooter = computed(() => {
+  const account = statusAccount.value
+  if (!account) return ''
+  if (statusAction.value === 'suspend') {
+    return '停用后用户无法登录和播放，续期、重置密码都不会恢复，只能由管理员恢复。有效期照常计算，到期后仍会按规则删号。用户会收到通知。'
+  }
+  const parts = [
+    account.is_banned &&
+      (account.is_admin_suspended
+        ? '账号同时已过期。填写天数会一并延长有效期，留空则只解除管理员停用。'
+        : '账号已过期，从现在起延长有效期即可解封。'),
+    account.is_security_locked && '账号仍处于安全锁定，用户重置密码后才能使用。',
+    account.is_traffic_suspended && '账号仍处于超流停用，需要再调整流量。',
+    '用户会收到通知。',
+  ]
+  return parts.filter(Boolean).join('')
+})
+
+function openStatus(account: MediaAccount, action: StatusAction) {
+  if (action === 'unlock') return void changeStatus(account, { action, reason: '' })
+  statusAccount.value = account
+  statusAction.value = action
+  statusReason.value = ''
+  extendDays.value = account.is_banned && !account.is_admin_suspended ? 30 : null
+  statusOpen.value = true
+}
+
+const changeStatus = (account: MediaAccount, body: Schemas['AdminAccountStatusDto']) =>
+  run('status', async () => {
+    const result = await call(
+      'post',
+      '/api/miniapp/admin/user/{target_user_id}/accounts/{server_id}/status',
+      { path: { ...path.value, server_id: account.server_id }, body },
+    )
+    statusOpen.value = false
+    void load()
+    showResult(result.message, '账号状态已更新')
+  })
+
+function submitStatus() {
+  const account = statusAccount.value
+  if (!account) return
+  const isRestore = statusAction.value === 'restore'
+  if (isRestore && !account.is_admin_suspended && !extendDays.value) return showToast('请填写要延长的天数')
+  void changeStatus(account, {
+    action: statusAction.value,
+    reason: statusReason.value.trim(),
+    extend_days: isRestore && account.is_banned ? extendDays.value : null,
+  })
+}
+
 const scoreOpen = ref(false)
 const scoreChange = ref<number | null>(null)
 function openScore() {
@@ -204,9 +291,25 @@ const submitTraffic = () =>
             <StatusBadge :tone="accountTone(account)">{{ accountStatus(account) }}</StatusBadge>
           </div>
           <p v-for="line in accountLines(account)" :key="line" class="account__line">{{ line }}</p>
-          <button v-if="account.traffic_limited" type="button" class="text-button account__action" @click="openTraffic(account)">
-            <Gauge :size="16" aria-hidden="true" />调整本周期流量
-          </button>
+          <p v-if="account.is_disabled_on_server" class="account__line">
+            账号在媒体服务器上被停用，常见原因是多次输错密码。
+          </p>
+          <div class="account__actions">
+            <button
+              v-for="action in statusActions(account)"
+              :key="action"
+              type="button"
+              class="text-button account__action"
+              :disabled="busy !== null"
+              @click="openStatus(account, action)"
+            >
+              <component :is="STATUS_ACTIONS[action].icon" :size="16" aria-hidden="true" />
+              {{ STATUS_ACTIONS[action].label(account) }}
+            </button>
+            <button v-if="account.traffic_limited" type="button" class="text-button account__action" @click="openTraffic(account)">
+              <Gauge :size="16" aria-hidden="true" />调整本周期流量
+            </button>
+          </div>
         </div>
       </AppSection>
 
@@ -218,6 +321,40 @@ const submitTraffic = () =>
         <AppCell action tone="danger" :icon="Trash2" title="删除全部媒体账号" :busy="busy === 'del'" @click="perform('del')" />
       </AppSection>
     </template>
+
+    <BottomSheet
+      v-model="statusOpen"
+      :title="statusAccount ? STATUS_ACTIONS[statusAction].label(statusAccount) : ''"
+    >
+      <AppSection
+        :title="statusAccount ? `${statusAccount.media_name} · ${statusAccount.server_name}` : undefined"
+        :footer="statusFooter"
+      >
+        <template v-if="statusAction === 'restore' && statusAccount?.is_banned">
+          <NumberField
+            v-model="extendDays"
+            label="延长天数"
+            unit="天"
+            :min="1"
+            :max="3650"
+            :optional="statusAccount.is_admin_suspended"
+          />
+          <QuickValues v-model="extendDays" :values="[7, 30, 90, 365]" unit="天" />
+        </template>
+        <TextField v-model="statusReason" label="说明（可选）" placeholder="会一并发给用户" />
+      </AppSection>
+      <template #footer>
+        <button
+          type="button"
+          class="button"
+          :class="{ 'button--danger': statusAction === 'suspend' }"
+          :disabled="busy !== null"
+          @click="submitStatus"
+        >
+          {{ statusAccount ? `确认${STATUS_ACTIONS[statusAction].label(statusAccount).slice(0, 2)}` : '' }}
+        </button>
+      </template>
+    </BottomSheet>
 
     <BottomSheet v-model="scoreOpen" title="修改积分">
       <AppSection footer="正数增加积分，负数扣除积分。">
@@ -287,10 +424,16 @@ const submitTraffic = () =>
   font-size: 0.8125rem;
 }
 
+.account__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin-top: 6px;
+}
+
 .account__action {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-top: 6px;
 }
 </style>

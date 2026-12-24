@@ -1,16 +1,36 @@
+import type { Schemas } from '@/api/client'
 import type { MediaAccount, UserInfo } from '@/api/types'
 import { formatBytes, formatDate, formatDuration, formatPercent } from './format'
 
 export type Tone = 'ok' | 'warn' | 'danger' | 'info' | 'neutral'
 
 export function accountTone(account: MediaAccount): Tone {
-  return account.is_security_locked || account.is_banned || account.is_traffic_suspended
-    ? 'danger'
-    : 'ok'
+  return isRestricted(account) || account.is_disabled_on_server ? 'danger' : 'ok'
+}
+
+/** 存在任一本地停用原因，账号无法登录和播放。 */
+export function isRestricted(account: MediaAccount): boolean {
+  return (
+    account.is_admin_suspended ||
+    account.is_security_locked ||
+    account.is_banned ||
+    account.is_traffic_suspended
+  )
+}
+
+export type AccountState = Schemas['UserLookupAccountDto']['state']
+
+export const ACCOUNT_STATES: Record<AccountState, { label: string; tone: Tone }> = {
+  active: { label: '正常', tone: 'ok' },
+  admin_suspended: { label: '管理员停用', tone: 'danger' },
+  expired: { label: '已过期', tone: 'danger' },
+  traffic_suspended: { label: '超流停用', tone: 'danger' },
+  security_locked: { label: '安全锁定', tone: 'danger' },
 }
 
 /** 接口文案以表情开头供 Bot 消息使用，徽标已有状态圆点，仅保留文字。 */
 export function accountStatus(account: MediaAccount): string {
+  if (account.is_disabled_on_server) return '服务器已锁定'
   return account.status_text.replace(/^[^\p{L}\p{N}]+/u, '')
 }
 

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.time_utils import utc_now
 from models.orm import ServerInstance
+from services.login_alert_service import LoginAlertService
 from services.notification_renderer import (
     MediaAuthRiskPayload,
 )
@@ -73,6 +74,9 @@ async def record_media_auth_failure(
 
     if max_count >= _AUTH_RISK_THRESHOLD:
         identity = clean_ip or clean_user or "unknown"
+        status, buttons = await LoginAlertService(app, session).for_failed_logins(
+            server_instance.id, username
+        )
         await emit_notification_safely(
             notify_service.app,
             MediaAuthRiskPayload(
@@ -83,6 +87,8 @@ async def record_media_auth_failure(
                 remote_ip=remote_ip,
                 failure_count=max_count,
                 window_minutes=_AUTH_RISK_WINDOW_MINUTES,
+                account_status=status,
+                buttons=buttons,
             ),
             server_id=server_instance.id,
             source_key=f"media_auth_risk:{server_instance.id}:{identity}",

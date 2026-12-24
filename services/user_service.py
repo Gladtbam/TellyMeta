@@ -594,6 +594,7 @@ class UserService:
                 restrictions = [
                     (emoji, label)
                     for active, emoji, label in (
+                        (mu.is_admin_suspended, "⛔", "管理员停用"),
                         (mu.is_security_locked, "🔒", "安全锁定"),
                         (mu.is_banned, "🚫", "封禁"),
                         (is_traffic_suspended, "⛔", "超流停用"),
@@ -614,15 +615,15 @@ class UserService:
                         "server_name": (
                             server.name if server else f"Server {mu.server_id}"
                         ),
-                        "server_url": (
-                            server.url if server and server.url else "Unknown"
-                        ),
+                        "server_url": (server.display_url if server else "")
+                        or "Unknown",
                         "server_type": (
                             server.server_type.capitalize() if server else "Undefined"
                         ),
                         "status_text": status_text,
                         "is_banned": mu.is_banned,
                         "is_security_locked": mu.is_security_locked,
+                        "is_admin_suspended": bool(mu.is_admin_suspended),
                         "is_admin_bound": is_admin_bound,
                         "media_name": mu.media_name,
                         "expires_at": mu.expires_at,
@@ -753,7 +754,7 @@ class UserService:
                     "server_type": (
                         srv.server_type.capitalize() if srv.server_type else "Unknown"
                     ),
-                    "server_url": srv.url or "",
+                    "server_url": srv.display_url,
                     "registration_mode": mode,
                     "can_register": can_register,
                     "reason": reason,

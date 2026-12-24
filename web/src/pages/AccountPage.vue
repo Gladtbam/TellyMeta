@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  Ban,
   CalendarSync,
   EyeOff,
   Film,
@@ -111,6 +112,9 @@ const renew = () =>
 
 function unsuspendHint(): string {
   if (!account.value?.is_traffic_suspended) return ''
+  if (account.value.is_admin_suspended) {
+    return '\n兑换后会解除超流停用，但账号已被管理员停用，需要联系管理员恢复。'
+  }
   if (account.value.is_security_locked) {
     return '\n兑换后会解除超流停用，但账号仍处于安全锁定，需要重置密码才能播放。'
   }
@@ -228,6 +232,13 @@ const removeAccount = () =>
         <h1 class="page__title">{{ account.server_name }}</h1>
         <StatusBadge :tone="accountTone(account)">{{ accountStatus(account) }}</StatusBadge>
       </header>
+
+      <AppSection v-if="account.is_admin_suspended">
+        <p class="notice notice--danger">
+          <Ban :size="20" aria-hidden="true" />
+          此账号已被管理员停用，暂时无法登录和播放。续期或重置密码不会恢复，请联系管理员。
+        </p>
+      </AppSection>
 
       <AppSection v-if="account.is_security_locked">
         <p class="notice notice--danger">

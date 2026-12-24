@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local
@@ -201,6 +201,8 @@ class MediaAuthRiskPayload:
     remote_ip: str = ""
     failure_count: int = 1
     window_minutes: int = 5
+    account_status: str = ""
+    buttons: list[Any] | None = None
     action_url: str | None = None
 
 
@@ -213,6 +215,8 @@ class MediaUserLockedOutPayload:
     server_name: str
     media_user_name: str
     media_user_id: str = ""
+    account_status: str = ""
+    buttons: list[Any] | None = None
     action_url: str | None = None
 
 
@@ -694,6 +698,12 @@ def _render_arr_test(payload: ArrTestPayload) -> RenderedNotification:
 _MAX_NAME_LENGTH = 64
 
 
+def _render_account_status(status: str) -> str:
+    if not status:
+        return ""
+    return TelegramMessage.render_html(t"📌 <b>账号情况</b>: {status}")
+
+
 def _render_media_auth_risk(payload: MediaAuthRiskPayload) -> RenderedNotification:
     """按 Notifiarr 紧凑运维卡片风格渲染 MEDIA_AUTH_RISK 登录认证风险告警。"""
     user_display = _truncate_text(payload.username, _MAX_NAME_LENGTH) or "未知"
@@ -727,6 +737,7 @@ def _render_media_auth_risk(payload: MediaAuthRiskPayload) -> RenderedNotificati
                 t"👤 <b>尝试账号</b>: <code>{user_display}</code> · ⚠️ <code>{fail_str}</code>"
             ),
             net_line,
+            _render_account_status(payload.account_status),
         ],
         TelegramMessage.render_html(
             t"🖥️ <code>{payload.server_name}</code> · #运维告警 #安全风控"
@@ -736,6 +747,7 @@ def _render_media_auth_risk(payload: MediaAuthRiskPayload) -> RenderedNotificati
         NotificationEvent.MEDIA_AUTH_RISK,
         title=f"认证风控告警：{payload.server_name}",
         telegram_html=html_text,
+        buttons=payload.buttons,
         action_url=payload.action_url,
     )
 
@@ -754,6 +766,7 @@ def _render_media_user_locked_out(
         🔒 <b>媒体账号已被服务器锁定</b>
 
         👤 <b>媒体账号</b>: <code>{_truncate_text(payload.media_user_name, _MAX_NAME_LENGTH)}</code>{id_part:raw}
+        {_render_account_status(payload.account_status):raw}
 
         🖥️ <code>{payload.server_name}</code> · #运维告警 #账号锁定""",
         collapse_blank_lines=True,
@@ -762,6 +775,7 @@ def _render_media_user_locked_out(
         NotificationEvent.MEDIA_USER_LOCKED_OUT,
         title=f"账号锁定告警：{payload.server_name} / {payload.media_user_name}",
         telegram_html=html_text,
+        buttons=payload.buttons,
         action_url=payload.action_url,
     )
 

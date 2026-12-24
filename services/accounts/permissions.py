@@ -62,6 +62,7 @@ class AccountPermissions(AccountBase):
                 is_banned=bool(account.is_banned),
                 is_traffic_suspended=bool(account.is_traffic_suspended),
                 is_security_locked=account.is_security_locked,
+                is_admin_suspended=bool(account.is_admin_suspended),
             )
 
         # 2. 修改 NSFW 相关字段

@@ -10,6 +10,7 @@ import {
   Settings,
   Trophy,
   UserRound,
+  UserSearch,
 } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -171,6 +172,7 @@ function redeem() {
         <AppCell v-if="visible?.points" to="/scores" :icon="ReceiptText" title="积分明细" />
         <AppCell v-if="user.leaderboards?.length" to="/leaderboards" :icon="Trophy" title="榜单" />
         <AppCell v-if="user.is_admin" to="/overview" :icon="LayoutDashboard" title="运营概览" />
+        <AppCell v-if="user.is_admin" to="/users" :icon="UserSearch" title="查找用户" />
       </AppSection>
 
       <AppSection

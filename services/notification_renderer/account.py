@@ -234,6 +234,7 @@ class TrafficUnsuspendedPayload:
     next_reset_at: datetime | None = None
     still_expiry_banned: bool = False
     still_security_locked: bool = False
+    still_admin_suspended: bool = False
     detail: str = ""
     economy: EffectiveEconomyContext = field(default_factory=EffectiveEconomyContext)
     action_url: str | None = None
@@ -252,6 +253,8 @@ class AdminUserActionPayload:
         "ban",
         "kick",
         "delete",
+        "suspend",
+        "restore",
         "other",
     ]
     target_user_id: int
@@ -993,12 +996,19 @@ def _render_traffic_unsuspended(
             )
         )
 
-    if payload.still_security_locked and payload.still_expiry_banned:
-        status_footer = "超流停用标记已清除；但该账号当前仍处于安全锁定与过期封禁状态，需重置密码并续期后才能恢复播放。"
-    elif payload.still_security_locked:
-        status_footer = "超流停用标记已清除；但该账号当前仍处于安全锁定状态，需重置密码后才能恢复播放。"
-    elif payload.still_expiry_banned:
-        status_footer = "超流停用标记已清除（超流停用本身不会触发删号）；但该账号当前仍处于过期封禁状态，需续期后才能恢复播放。"
+    remaining = [
+        (label, remedy)
+        for active, label, remedy in (
+            (payload.still_admin_suspended, "管理员停用", "联系管理员"),
+            (payload.still_security_locked, "安全锁定", "重置密码"),
+            (payload.still_expiry_banned, "过期封禁", "续期"),
+        )
+        if active
+    ]
+    if remaining:
+        labels = "与".join(label for label, _ in remaining)
+        remedies = "并".join(remedy for _, remedy in remaining)
+        status_footer = f"超流停用标记已清除；但该账号当前仍处于{labels}状态，需{remedies}后才能恢复播放。"
     else:
         status_footer = "超流停用不会触发删号，您的播放权限已恢复，祝观影愉快！"
     detail_block = "\n".join(detail_lines)
@@ -1028,6 +1038,8 @@ _ADMIN_ACTION_LABELS: dict[str, tuple[str, str]] = {
     "ban": ("🚫", "管理员账号封禁通知"),
     "kick": ("👢", "管理员移出群组通知"),
     "delete": ("🗑️", "管理员删除账号通知"),
+    "suspend": ("⛔", "管理员停用媒体账号通知"),
+    "restore": ("✅", "管理员恢复媒体账号通知"),
     "other": ("🛡️", "管理员账号管理回执"),
 }
 
@@ -1109,11 +1121,18 @@ def _render_admin_user_action(payload: AdminUserActionPayload) -> RenderedNotifi
         )
 
     detail_block = "\n".join(lines)
+    footer = (
+        "停用期间无法登录和播放，有效期照常计算。恢复需要由管理员操作。"
+        if payload.action_type == "suspend"
+        else ""
+    )
     html_text = TelegramMessage.render_html(
         t"""\
         {emoji} <b>{header}</b>
 
-        {detail_block:raw}""",
+        {detail_block:raw}
+
+        {footer}""",
         collapse_blank_lines=True,
     )
     scope_suffix = (
