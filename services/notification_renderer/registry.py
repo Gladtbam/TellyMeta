@@ -23,11 +23,13 @@ from services.notification_renderer.account import (
     TrafficUnsuspendedPayload,
     WatchTimeRenewalEligiblePayload,
     _render_account_deleted,
+    _render_account_deleted_for_admin,
     _render_admin_user_action,
     _render_auto_renew_failed,
     _render_auto_renew_success,
     _render_billing_cycle_reset,
     _render_expiry_ban,
+    _render_expiry_ban_for_admin,
     _render_grace_delete_reminder,
     _render_pre_expiry_reminder,
     _render_security_locked,
@@ -306,6 +308,15 @@ _RENDERERS: dict[NotificationEvent, Callable[[Any], RenderedNotification]] = {
 }
 
 
+# 同时发给用户与管理员的事件：用户版本以“您”称呼且不含身份，管理员需要单独的版本
+_ADMIN_RENDERERS: dict[
+    NotificationEvent, Callable[[Any, int, str], RenderedNotification]
+] = {
+    NotificationEvent.EXPIRY_BAN: _render_expiry_ban_for_admin,
+    NotificationEvent.ACCOUNT_DELETED: _render_account_deleted_for_admin,
+}
+
+
 # 模块加载期强制校验所有 NotificationEvent 均已注册对应强类型渲染器
 assert len(_RENDERERS) == len(NotificationEvent) and set(_RENDERERS) == set(
     NotificationEvent
@@ -332,3 +343,15 @@ class NotificationRenderer:
         if renderer is None:
             raise ValueError(f"未注册通知事件渲染器: {payload.event.value}")
         return renderer(payload)
+
+    @staticmethod
+    def has_admin_version(event: NotificationEvent) -> bool:
+        """返回事件是否有单独的管理员版本。"""
+        return event in _ADMIN_RENDERERS
+
+    @staticmethod
+    def render_for_admin(
+        payload: NotificationPayload, *, user_id: int, user_name: str
+    ) -> RenderedNotification:
+        """渲染发给管理员的版本，并写明所属的 Telegram 用户。"""
+        return _ADMIN_RENDERERS[payload.event](payload, user_id, user_name)

@@ -2,6 +2,7 @@
 
 import inspect
 import itertools
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -12,6 +13,7 @@ from sqlalchemy import text
 
 import bot.admin
 from core.database import async_session
+from core.time_utils import utc_now
 from services.notification_renderer import DbBackupFailedPayload
 from services.notification_service import NotificationService
 from tests.support import AppEnv, login
@@ -120,6 +122,63 @@ async def test_escalation_uses_selected_admins(routes: RouteApi):
     saved = await routes.save("chat_or_channel", **chat)
     assert saved["admin_ids"] == [], "没有私聊时不保留接收人"
     assert await routes.alert() == [CHAT]
+
+
+async def expire_account(routes: RouteApi) -> dict[int, list[str]]:
+    """让用户 9 的账号到期封禁，再在宽限期结束后删除；按会话返回收到的消息。"""
+    env = routes.env
+    server_id, media = await env.add_media_server("emby", name="影音 & 服务器")
+    media_id = media.add_user("nine")
+    now = utc_now()
+    await env.add_account(9, server_id, media_id)
+    await env.update_account(9, server_id, expires_at=now - timedelta(minutes=1))
+    assert await env.account_call("ban_expired_account", 9, server_id) == "banned"
+    await env.update_account(9, server_id, delete_at=now - timedelta(minutes=1))
+    result = await env.account_call("delete_expired_banned_account", 9, server_id)
+    assert result == "deleted"
+    await NotificationService(env.app).runtime.drain(10)
+
+    messages: dict[int, list[str]] = {}
+    for name, args, kwargs in env.telegram.calls:
+        if name == "send_message":
+            messages.setdefault(kwargs["chat_id"], []).append(str(args or kwargs))
+    return messages
+
+
+async def test_admins_get_their_own_version_of_expiry_notices(
+    routes: RouteApi, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(
+        routes.env.telegram, "get_user_name", AsyncMock(return_value="<b>小明</b>")
+    )
+    await routes.save("admin_dm_group", category="account_lifecycle", admin_ids=[2])
+    messages = await expire_account(routes)
+
+    assert messages.keys() == {2, 9}
+    assert len(messages[2]) == len(messages[9]) == 2
+    for text_ in messages[2]:
+        assert "您" not in text_
+        assert "tg://user?id=9" in text_ and "&lt;b&gt;小明&lt;/b&gt;" in text_
+        assert "u9" in text_ and "影音 &amp; 服务器" in text_
+    for text_ in messages[9]:
+        assert "tg://user" not in text_ and "小明" not in text_
+    banned, deleted = messages[9]
+    assert "您的媒体账号因有效期到期未续期已被禁用" in banned
+    assert "媒体账号已删除" in deleted
+
+
+async def test_expiry_notices_go_only_to_the_user_by_default(routes: RouteApi):
+    assert (await expire_account(routes)).keys() == {9}
+
+
+async def test_admin_notice_is_sent_when_name_is_unknown(
+    routes: RouteApi, monkeypatch: pytest.MonkeyPatch
+):
+    lookup = AsyncMock(side_effect=ConnectionError)
+    monkeypatch.setattr(routes.env.telegram, "get_user_name", lookup)
+    await routes.save("admin_dm_group", category="account_lifecycle", admin_ids=[2])
+    messages = await expire_account(routes)
+    assert len(messages[2]) == 2 and all("ID 9" in text_ for text_ in messages[2])
 
 
 async def test_server_route_overrides_global(routes: RouteApi):

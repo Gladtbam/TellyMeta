@@ -555,47 +555,49 @@ class NotificationService:
             self.runtime.clear_cooldown((error_event.value, effective_source))
 
         rendered = NotificationRenderer.render(payload)
+        target_user_id = (
+            user_id if user_id is not None else getattr(payload, "target_user_id", None)
+        )
         enqueued = False
         if spec.audience != NotificationAudience.USER_DM:
             enqueued = await self._emit_to_route(
                 spec,
                 category,
+                payload,
                 rendered,
+                user_id=target_user_id,
                 source_key=effective_source,
                 server_id=server_id,
                 session=session,
             )
 
-        if spec.audience in (NotificationAudience.USER_DM, NotificationAudience.BOTH):
-            target_user_id = (
-                user_id
-                if user_id is not None
-                else getattr(payload, "target_user_id", None)
-            )
-            if (
-                isinstance(target_user_id, int)
-                and target_user_id > 0
-                and await self._is_user_dm_allowed(target_user_id, spec, session)
-            ):
-                self.runtime.enqueue(
-                    self._build_dm_job(
-                        spec,
-                        rendered,
-                        category=category,
-                        user_id=target_user_id,
-                        server_id=server_id,
-                        skip_inbox_fallback=skip_inbox_fallback,
-                    )
+        if (
+            spec.audience in (NotificationAudience.USER_DM, NotificationAudience.BOTH)
+            and isinstance(target_user_id, int)
+            and target_user_id > 0
+            and await self._is_user_dm_allowed(target_user_id, spec, session)
+        ):
+            self.runtime.enqueue(
+                self._build_dm_job(
+                    spec,
+                    rendered,
+                    category=category,
+                    user_id=target_user_id,
+                    server_id=server_id,
+                    skip_inbox_fallback=skip_inbox_fallback,
                 )
-                enqueued = True
+            )
+            enqueued = True
         return enqueued
 
     async def _emit_to_route(
         self,
         spec: NotificationEventSpec,
         category: NotificationRouteCategory,
+        payload: NotificationPayload,
         rendered: RenderedNotification,
         *,
+        user_id: int | None,
         source_key: str,
         server_id: int | None,
         session: AsyncSession | None,
@@ -633,6 +635,15 @@ class NotificationService:
                 cooldown.expires_at = previous.expires_at
         if targets is None:
             return False
+        if (
+            targets
+            and user_id is not None
+            and NotificationRenderer.has_admin_version(spec.event)
+        ):
+            [user_name] = await resolve_tg_display_names(self.app, [user_id])
+            rendered = NotificationRenderer.render_for_admin(
+                payload, user_id=user_id, user_name=user_name
+            )
 
         batch = None
         if category == NotificationRouteCategory.OPS_ALERT:

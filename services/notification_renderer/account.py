@@ -552,6 +552,38 @@ def _render_expiry_ban(payload: ExpiryBanPayload) -> RenderedNotification:
     )
 
 
+def _render_expiry_ban_for_admin(
+    payload: ExpiryBanPayload, user_id: int, user_name: str
+) -> RenderedNotification:
+    """渲染 EXPIRY_BAN 的管理员版本。"""
+    exp_str = format_local(payload.expires_at, "%Y-%m-%d %H:%M:%S")
+    delete_line = (
+        TelegramMessage.render_html(
+            t"预计删除时间: <code>{format_local(payload.delete_at, '%Y-%m-%d %H:%M:%S')}</code>"
+        )
+        if payload.delete_at is not None
+        else ""
+    )
+    html_text = TelegramMessage.render_html(
+        t"""\
+        🚫 <b>用户媒体账号已过期封禁</b>
+
+        用户: <a href="tg://user?id={user_id}">{user_name}</a> (<code>{user_id}</code>)
+        服务器: <code>{payload.server_name}</code>
+        媒体账号: <code>{payload.media_name}</code>
+        到期时间: <code>{exp_str}</code>
+        {delete_line:raw}
+
+        该账号到期未续期，已自动停用。用户在删除前续期即可恢复，逾期将自动删除。""",
+        collapse_blank_lines=True,
+    )
+    return _make_rendered(
+        NotificationEvent.EXPIRY_BAN,
+        title=f"用户账号已过期封禁：{payload.server_name} / {payload.media_name}",
+        telegram_html=html_text,
+    )
+
+
 def _render_grace_delete_reminder(
     payload: GraceDeleteReminderPayload,
 ) -> RenderedNotification:
@@ -632,6 +664,38 @@ def _render_account_deleted(payload: AccountDeletedPayload) -> RenderedNotificat
         title=f"媒体账号已删除：{payload.server_name} / {payload.media_name}",
         telegram_html=html_text,
         action_url=payload.action_url or "miniapp.html?tab=accounts#accounts",
+    )
+
+
+def _render_account_deleted_for_admin(
+    payload: AccountDeletedPayload, user_id: int, user_name: str
+) -> RenderedNotification:
+    """渲染 ACCOUNT_DELETED 的管理员版本。"""
+    deleted_line = (
+        TelegramMessage.render_html(
+            t"删除时间: <code>{format_local(payload.deleted_at, '%Y-%m-%d %H:%M:%S')}</code>"
+        )
+        if payload.deleted_at is not None
+        else ""
+    )
+    reason_text = payload.reason.strip() or "过期封禁宽限期届满未续期"
+    html_text = TelegramMessage.render_html(
+        t"""\
+        🗑️ <b>用户媒体账号已删除</b>
+
+        用户: <a href="tg://user?id={user_id}">{user_name}</a> (<code>{user_id}</code>)
+        服务器: <code>{payload.server_name}</code>
+        媒体账号: <code>{payload.media_name}</code>
+        删除原因: <code>{reason_text}</code>
+        {deleted_line:raw}
+
+        媒体服务器上的账户和本地绑定记录已自动清理。""",
+        collapse_blank_lines=True,
+    )
+    return _make_rendered(
+        NotificationEvent.ACCOUNT_DELETED,
+        title=f"用户媒体账号已删除：{payload.server_name} / {payload.media_name}",
+        telegram_html=html_text,
     )
 
 
