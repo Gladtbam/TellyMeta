@@ -4,6 +4,7 @@ from fastapi import Depends, Header, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from clients.ai_client import AIClientWarper
+from clients.media_service import MediaService
 from clients.qb_client import QbittorrentClient
 from clients.radarr_client import RadarrClient
 from clients.sonarr_client import SonarrClient
@@ -13,7 +14,6 @@ from core.database import get_db
 from core.telegram_manager import TelethonClientWarper
 from models.orm import ServerInstance
 from repositories.server_repo import ServerRepository
-from services.media_service import MediaService
 from services.notification_service import NotificationService
 
 

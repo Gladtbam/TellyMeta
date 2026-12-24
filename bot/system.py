@@ -20,8 +20,8 @@ from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
 from core.telegram_message import TelegramMessage
 from repositories.config_repo import ConfigRepository
-from services.game_service import (
-    GameService,
+from services.game_service import GameService
+from services.games.common import (
     extract_message_topic_id,
     get_or_create_chat_drop_state,
 )

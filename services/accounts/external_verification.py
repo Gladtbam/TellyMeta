@@ -15,7 +15,7 @@ from clients.base_client import USER_AGENT
 from core.safe_expr import evaluate_safe_expression
 from models.orm import ServerInstance
 from services.accounts.base import AccountBase
-from services.user_service import Result
+from services.result import Result
 
 _URL_PATTERN = re.compile(r"(https?)://([^/?#]+)(.*)", re.IGNORECASE | re.DOTALL)
 

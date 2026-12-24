@@ -9,10 +9,8 @@ from loguru import logger
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.scheduler_jobs import remove_server_lifecycle_jobs
 from core.telegram_message import TelegramMessage
 from core.url_utils import is_same_host
-from core.user_policy import serialize_server_default_user_policy
 from models.events import (
     NotificationRouteCategory,
     NotificationRouteScope,
@@ -25,23 +23,25 @@ from models.schemas import (
     ServerCreate,
     ServerUpdate,
 )
+from models.user_policy import serialize_server_default_user_policy
 from repositories.notification_repo import NotificationRouteRepository
 from repositories.server_repo import ServerRepository
 from services.account_service import AccountService
 from services.accounts.traffic import format_traffic_release_summary
+from services.job_schedule import (
+    remove_server_lifecycle_jobs,
+    remove_server_translate_jobs,
+)
 from services.registration_announcement_service import (
     CloseReason,
     close_pinned_announcement_before_delete,
     sync_registration_announcement,
 )
+from services.result import Result
 from services.server_clients import register_server_client, release_server_client
 from services.traffic_service import invalidate_traffic_server_cache
-from services.user_service import Result
-from services.watch_time_service import (
-    remove_emby_heartbeat_job,
-    stop_watch_time_tracking,
-)
-from workers.translator_worker import remove_server_translate_jobs
+from services.watch_time.heartbeat import remove_emby_heartbeat_job
+from services.watch_time_service import stop_watch_time_tracking
 
 _MASKED_API_KEY = "******"
 _CONNECT_ERRORS = (httpx2.HTTPError, httpx2.InvalidURL, ValueError, OSError)

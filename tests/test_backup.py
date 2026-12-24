@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from core import backup, scheduler_jobs
+from jobs import maintenance
+from services import backup_service as backup
 from tests.deployment import (
     BEFORE_ENCRYPTION,
     EXPECTED_READ,
@@ -130,7 +131,9 @@ def test_unmounted_disk_is_reported(sqlite: Deployment, tmp_path: Path):
     expired = sqlite.directory / "backups" / "tellymeta_20200101.db"
     expired.touch()
     os.utime(expired, (0, 0))
-    code = "import asyncio, core.backup as b; asyncio.run(b.backup_database())"
+    code = (
+        "import asyncio, services.backup_service as b; asyncio.run(b.backup_database())"
+    )
     assert "同一块磁盘" in sqlite.run_code(code).stderr
     assert not expired.exists()
 
@@ -238,9 +241,9 @@ async def test_failure_sends_alert(monkeypatch: pytest.MonkeyPatch):
         alerts.append(payload)
         return True
 
-    monkeypatch.setattr(scheduler_jobs, "backup_database", fail)
-    monkeypatch.setattr(scheduler_jobs, "emit_notification_safely", capture)
-    await scheduler_jobs.auto_backup_db()
+    monkeypatch.setattr(maintenance, "backup_database", fail)
+    monkeypatch.setattr(maintenance, "emit_notification_safely", capture)
+    await maintenance.auto_backup_db()
     [alert] = alerts
     assert alert.error_message == "disk full"
 

@@ -1,8 +1,5 @@
 import asyncio
-from collections import deque
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +8,7 @@ from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from clients.ai_client import AIClientWarper
+from clients.media_service import MediaService
 from clients.qb_client import QbittorrentClient
 from clients.radarr_client import RadarrClient
 from clients.sonarr_client import SonarrClient
@@ -18,20 +16,7 @@ from clients.tmdb_client import TmdbClient
 from clients.tvdb_client import TvdbClient
 from core.config import get_settings
 from core.database import get_db
-from core.dependencies import (
-    get_ai_client,
-    get_media_clients,
-    get_notification_service,
-    get_qb_clients,
-    get_radarr_clients,
-    get_server_by_token,
-    get_sonarr_clients,
-    get_task_queue,
-    get_tmdb_client,
-    get_tvdb_client,
-)
 from core.task_utils import create_background_task
-from core.time_utils import utc_now
 from models.emby_webhook import (
     EmbyPayload,
     LibraryDeletedEvent,
@@ -53,59 +38,62 @@ from models.jellyfin_webhook import (
     TaskEvent,
     UserEvent,
 )
-from models.orm import MediaRequest, ServerInstance
-from models.protocols import BaseItem
+from models.orm import ServerInstance
 from models.radarr_webhook import (
     RadarrPayload,
     RadarrWebhookAddedPayload,
     RadarrWebhookDownloadPayload,
     RadarrWebhookGrabPayload,
-    RadarrWebhookHealthPayload,
-    RadarrWebhookManualInteractionPayload,
     RadarrWebhookMovieDeletePayload,
     RadarrWebhookMovieFileDeletePayload,
     RadarrWebhookRenamePayload,
-    RadarrWebhookTestPayload,
 )
 from models.sonarr_webhook import (
     SonarrPayload,
     SonarrWebhookDownloadPayload,
     SonarrWebhookEpisodeDeletePayload,
     SonarrWebhookGrabPayload,
-    SonarrWebhookHealthPayload,
-    SonarrWebhookManualInteractionPayload,
     SonarrWebhookRenamePayload,
     SonarrWebhookSeriesAddPayload,
     SonarrWebhookSeriesDeletePayload,
-    SonarrWebhookTestPayload,
 )
 from repositories.config_repo import ConfigRepository
-from repositories.request_repo import RequestRepository
-from repositories.server_repo import ServerRepository
-from services.media_service import MediaService
+from routes.dependencies import (
+    get_ai_client,
+    get_media_clients,
+    get_notification_service,
+    get_qb_clients,
+    get_radarr_clients,
+    get_server_by_token,
+    get_sonarr_clients,
+    get_task_queue,
+    get_tmdb_client,
+    get_tvdb_client,
+)
+from services.arr_events import (
+    emit_arr_common_event,
+    finalize_arr_download_ops,
+    resolve_mkv_task_target,
+)
+from services.library_arrival import (
+    ArrivalMediaContext,
+    complete_matching_requests_on_arrival,
+    enrich_library_new_metadata,
+)
+from services.media_auth_risk import record_media_auth_failure
 from services.notification_renderer import (
-    ArrHealthIssuePayload,
-    ArrHealthRestoredPayload,
-    ArrManualInteractionPayload,
-    ArrTestPayload,
-    EffectiveEconomyContext,
     EmbyLibraryNewPayload,
     JellyfinLibraryNewPayload,
-    MediaAuthRiskPayload,
     MediaLibraryDeletedPayload,
     MediaSubtitleFailedPayload,
     MediaSystemTestPayload,
     MediaTaskFailedPayload,
-    MediaTechSpec,
     MediaUserLockedOutPayload,
-    MkvPathUnmappedPayload,
-    QbShareLimitFailedPayload,
     RadarrDeletePayload,
     RadarrDownloadPayload,
     RadarrGrabPayload,
     RadarrMovieAddPayload,
     RadarrRenamePayload,
-    RequestCompletedPayload,
     SonarrDeletePayload,
     SonarrDownloadPayload,
     SonarrGrabPayload,
@@ -118,17 +106,13 @@ from services.notification_service import (
     NotificationService,
     emit_notification_safely,
 )
-from services.request_service import (
-    notify_request_followers,
-    sync_request_topic_card_status,
-)
 from services.traffic_service import record_traffic_webhook_session
-from services.watch_time_service import (
+from services.watch_time.events import (
     NormalizedPlaybackEvent,
-    WatchTimeService,
     normalize_emby_playback_event,
     normalize_jellyfin_playback_event,
 )
+from services.watch_time_service import WatchTimeService
 from workers.mkv_worker import MkvTask
 from workers.nfo_worker import (
     create_episode_nfo,
@@ -142,373 +126,9 @@ from workers.translator_worker import (
 )
 
 router = APIRouter()
+
+
 settings = get_settings()
-
-
-def _parse_positive_int(raw: Any) -> int | None:
-    """将外部 Provider ID 安全解析为正整数，无效值返回 None。"""
-    if raw is None or isinstance(raw, bool):
-        return None
-    try:
-        val = int(str(raw).strip())
-        return val if val > 0 else None
-    except ValueError, TypeError:
-        return None
-
-
-def _extract_provider_ids_from_mapping(
-    mapping: Mapping[str, Any] | None, *, jellyfin_extra: bool = False
-) -> tuple[int | None, int | None]:
-    """大小写不敏感提取 TMDB 与 TVDB 正整数 ID。"""
-    if not mapping:
-        return None, None
-    tmdb_keys = {"provider_tmdb"} if jellyfin_extra else {"tmdb"}
-    tvdb_keys = {"provider_tvdb"} if jellyfin_extra else {"tvdb"}
-    tmdb_id: int | None = None
-    tvdb_id: int | None = None
-    for key, value in mapping.items():
-        lower_key = str(key).strip().lower()
-        if tmdb_id is None and lower_key in tmdb_keys:
-            tmdb_id = _parse_positive_int(value)
-        elif tvdb_id is None and lower_key in tvdb_keys:
-            tvdb_id = _parse_positive_int(value)
-    return tmdb_id, tvdb_id
-
-
-async def _safe_get_item_image(
-    client: MediaService,
-    item_id: str,
-    *,
-    fallback_item_id: str | None = None,
-) -> bytes | None:
-    """非致命抓取媒体项海报图片字节；主项无图时自动回退至父级剧集海报。"""
-    for candidate in dict.fromkeys(filter(None, (item_id, fallback_item_id))):
-        try:
-            if image := await client.get_item_image(candidate, "Primary"):
-                return image
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            logger.debug("回查媒体项 {} 图片异常（已降级无图发送）: {}", candidate, exc)
-    return None
-
-
-async def _safe_get_item_info(client: MediaService, item_id: str) -> BaseItem | None:
-    """非致命回查媒体项完整详情，供补齐外部 ID、片长、评分与流派。"""
-    if not item_id:
-        return None
-    try:
-        return await client.get_item_info(item_id)
-    except Exception as exc:  # pylint: disable=broad-exception-caught
-        logger.warning("回查媒体项详情失败 (item_id={}): {}", item_id, exc)
-        return None
-
-
-def _extract_str_provider_ids(
-    mapping: Mapping[str, Any] | None, *, jellyfin_extra: bool = False
-) -> tuple[str | None, str | None, str | None]:
-    """大小写不敏感提取 TMDB / TVDB / IMDb 字符串标识。"""
-    if not mapping:
-        return None, None, None
-    tmdb_keys = {"provider_tmdb"} if jellyfin_extra else {"tmdb"}
-    tvdb_keys = {"provider_tvdb"} if jellyfin_extra else {"tvdb"}
-    imdb_keys = {"provider_imdb"} if jellyfin_extra else {"imdb"}
-    tmdb_id: str | None = None
-    tvdb_id: str | None = None
-    imdb_id: str | None = None
-    for raw_k, raw_v in mapping.items():
-        if raw_v is None:
-            continue
-        val = str(raw_v).strip()
-        if not val:
-            continue
-        lk = str(raw_k).strip().lower()
-        if tmdb_id is None and lk in tmdb_keys:
-            tmdb_id = val
-        elif tvdb_id is None and lk in tvdb_keys:
-            tvdb_id = val
-        elif imdb_id is None and lk in imdb_keys:
-            imdb_id = val
-    return tmdb_id, tvdb_id, imdb_id
-
-
-async def _enrich_library_new_metadata(
-    *,
-    notify_service: NotificationService,
-    event: NotificationEvent,
-    server_id: int,
-    session: AsyncSession,
-    client: MediaService,
-    item_id: str,
-    item_type: str,
-    series_id: str | None,
-    initial_run_time_ticks: int | None,
-    initial_community_rating: float | None,
-    initial_genres: list[str],
-    initial_providers: Mapping[str, Any] | None,
-    jellyfin_extra: bool,
-    initial_critic_rating: float | None = None,
-    initial_official_rating: str | None = None,
-    initial_media_spec: MediaTechSpec | None = None,
-    initial_size_bytes: int | None = None,
-) -> dict[str, Any]:
-    """仅当目标服务器开启入库通知路由时，非致命补齐片长、评分、分级、音视频规格、外链与海报字节。"""
-    tmdb_id, tvdb_id, imdb_id = _extract_str_provider_ids(
-        initial_providers, jellyfin_extra=jellyfin_extra
-    )
-    run_time_ticks = initial_run_time_ticks
-    community_rating = initial_community_rating
-    critic_rating = initial_critic_rating
-    official_rating = initial_official_rating
-    genres = list(initial_genres)
-    media_spec = initial_media_spec
-    size_bytes = initial_size_bytes
-    image: bytes | None = None
-
-    def _collect() -> dict[str, Any]:
-        return {
-            "run_time_ticks": run_time_ticks,
-            "community_rating": community_rating,
-            "critic_rating": critic_rating,
-            "official_rating": official_rating,
-            "genres": tuple(genres),
-            "media_spec": media_spec,
-            "size_bytes": size_bytes,
-            "tmdb_id": tmdb_id,
-            "tvdb_id": tvdb_id,
-            "imdb_id": imdb_id,
-            "image": image,
-        }
-
-    if not await notify_service.has_route_targets(
-        event, server_id=server_id, session=session
-    ):
-        return _collect()
-
-    def _merge_info(
-        info: Any,
-        *,
-        prefer_providers: bool = False,
-        include_runtime: bool = True,
-        include_media_spec: bool = True,
-    ) -> None:
-        nonlocal run_time_ticks, community_rating, critic_rating, official_rating
-        nonlocal genres, media_spec, size_bytes, tmdb_id, tvdb_id, imdb_id
-        if info is None:
-            return
-        if include_runtime and run_time_ticks is None:
-            rt = getattr(info, "RunTimeTicks", None)
-            if isinstance(rt, int) and not isinstance(rt, bool) and rt > 0:
-                run_time_ticks = rt
-        if community_rating is None:
-            cr = getattr(info, "CommunityRating", None)
-            if isinstance(cr, (int, float)) and not isinstance(cr, bool) and cr > 0:
-                community_rating = float(cr)
-        if critic_rating is None:
-            ct = getattr(info, "CriticRating", None)
-            if isinstance(ct, (int, float)) and not isinstance(ct, bool) and ct > 0:
-                critic_rating = float(ct)
-        if not official_rating:
-            off = getattr(info, "OfficialRating", None)
-            if isinstance(off, str) and off.strip():
-                official_rating = off.strip()
-        if not genres:
-            raw_g = getattr(info, "Genres", None)
-            if isinstance(raw_g, list):
-                genres = [str(g).strip() for g in raw_g if str(g).strip()]
-        if include_media_spec and media_spec is None:
-            extracted_spec = extract_emby_media_spec(info)
-            if extracted_spec is not None:
-                media_spec = extracted_spec
-        if include_media_spec and size_bytes is None:
-            raw_size = getattr(info, "Size", None)
-            if (
-                isinstance(raw_size, int)
-                and not isinstance(raw_size, bool)
-                and raw_size > 0
-            ):
-                size_bytes = raw_size
-            else:
-                raw_sources = getattr(info, "MediaSources", None)
-                if isinstance(raw_sources, list):
-                    for src in raw_sources:
-                        src_size = getattr(src, "Size", None)
-                        if (
-                            isinstance(src_size, int)
-                            and not isinstance(src_size, bool)
-                            and src_size > 0
-                        ):
-                            size_bytes = src_size
-                            break
-        prov = getattr(info, "ProviderIds", None)
-        if isinstance(prov, Mapping):
-            p_tmdb, p_tvdb, p_imdb = _extract_str_provider_ids(prov)
-            if prefer_providers:
-                tmdb_id = p_tmdb or tmdb_id
-                tvdb_id = p_tvdb or tvdb_id
-                imdb_id = p_imdb or imdb_id
-            else:
-                tmdb_id = tmdb_id or p_tmdb
-                tvdb_id = tvdb_id or p_tvdb
-                imdb_id = imdb_id or p_imdb
-
-    lower_type = item_type.strip().lower()
-    is_child_tv = lower_type in ("episode", "season")
-    # 剧集单集/季优先回查父级 Series 补齐流派、剧集评分、分级与剧集级外链（片长与音视频规格保留由单集自身提供）
-    if is_child_tv and series_id:
-        series_info = await _safe_get_item_info(client, str(series_id))
-        _merge_info(
-            series_info,
-            prefer_providers=True,
-            include_runtime=False,
-            include_media_spec=False,
-        )
-
-    need_item_info = (
-        run_time_ticks is None
-        or community_rating is None
-        or not genres
-        or media_spec is None
-        or (tmdb_id is None and tvdb_id is None and imdb_id is None)
-    )
-    if need_item_info and item_id:
-        item_info = await _safe_get_item_info(client, str(item_id))
-        _merge_info(item_info, prefer_providers=False, include_media_spec=True)
-
-    image = await _safe_get_item_image(
-        client,
-        str(item_id),
-        fallback_item_id=str(series_id) if series_id else None,
-    )
-    return _collect()
-
-
-@dataclass(frozen=True, slots=True)
-class _ArrivalMediaContext:
-    """入库媒体标识解析上下文，收敛媒体项字段并消除跨函数散装参数。"""
-
-    item_id: str
-    item_type: str
-    series_id: str | None
-    payload_providers: Mapping[str, Any] | None
-    jellyfin_extra: bool
-    fallback_title: str
-    fallback_year: int | None
-
-
-async def _resolve_arrival_media_identifiers(
-    client: Any,
-    ctx: _ArrivalMediaContext,
-) -> tuple[int | None, int | None, str, int | None]:
-    """解析入库媒体的 TMDB/TVDB ID；剧集单集与季优先回查父级 Series 防止使用单集 ID。"""
-    lower_type = ctx.item_type.strip().lower()
-    tmdb_id: int | None = None
-    tvdb_id: int | None = None
-    title = ctx.fallback_title
-    year = ctx.fallback_year
-
-    if lower_type in ("episode", "season") and ctx.series_id:
-        series_info = await _safe_get_item_info(client, str(ctx.series_id))
-        if series_info is not None:
-            tmdb_id, tvdb_id = _extract_provider_ids_from_mapping(
-                series_info.ProviderIds
-            )
-            title = (series_info.Name or "").strip() or title
-            year = getattr(series_info, "ProductionYear", None) or year
-
-    if tmdb_id is None and tvdb_id is None:
-        tmdb_id, tvdb_id = _extract_provider_ids_from_mapping(
-            ctx.payload_providers, jellyfin_extra=ctx.jellyfin_extra
-        )
-
-    if tmdb_id is None and tvdb_id is None and ctx.item_id:
-        item_info = await _safe_get_item_info(client, str(ctx.item_id))
-        if item_info is not None:
-            tmdb_id, tvdb_id = _extract_provider_ids_from_mapping(item_info.ProviderIds)
-
-    return tmdb_id, tvdb_id, title, year
-
-
-async def _complete_matching_requests_on_arrival(
-    *,
-    session: AsyncSession,
-    notify_service: NotificationService,
-    server_instance: ServerInstance,
-    client: MediaService,
-    media_ctx: _ArrivalMediaContext,
-) -> None:
-    """在 Emby/Jellyfin 真实入库时原子认领已批准求片，单次触发 REQUEST_COMPLETED 并同步审核卡片。"""
-    if not isinstance(session, AsyncSession):
-        return
-    repo = RequestRepository(session)
-    if not await repo.has_uncompleted_approved(server_instance.id):
-        return
-
-    tmdb_id, tvdb_id, title, year = await _resolve_arrival_media_identifiers(
-        client, media_ctx
-    )
-    lower_type = media_ctx.item_type.strip().lower()
-    exact_matches: list[tuple[str, int]] = []
-    non_radarr_tmdb_id: int | None = None
-    if lower_type == "movie":
-        if tmdb_id is not None:
-            exact_matches.append(("tmdb", tmdb_id))
-    elif lower_type in ("series", "season", "episode"):
-        if tvdb_id is not None:
-            exact_matches.append(("tvdb", tvdb_id))
-        non_radarr_tmdb_id = tmdb_id
-    else:
-        if tvdb_id is not None:
-            exact_matches.append(("tvdb", tvdb_id))
-        if tmdb_id is not None:
-            exact_matches.append(("tmdb", tmdb_id))
-
-    claimed_requests: list[MediaRequest] = await repo.claim_approved_for_completion(
-        media_server_id=server_instance.id,
-        exact_matches=exact_matches,
-        non_radarr_tmdb_id=non_radarr_tmdb_id,
-    )
-    if not claimed_requests:
-        return
-
-    economy = EffectiveEconomyContext.from_cache(server_instance)
-    for req in claimed_requests:
-        media_title = req.title or title or str(req.media_id)
-        payload = RequestCompletedPayload(
-            server_name=client.server_name,
-            media_title=media_title,
-            library_name=req.library_name,
-            media_year=year,
-            item_type=media_ctx.item_type or None,
-            reserved_cost=req.reserved_cost,
-            request_id=req.id,
-            economy=economy,
-        )
-        await emit_notification_safely(
-            notify_service.app,
-            payload,
-            user_id=req.user_id,
-            server_id=req.media_server_id,
-            session=session,
-        )
-        await notify_request_followers(
-            notify_service.app,
-            session,
-            req,
-            replace(payload, reserved_cost=0, is_follower=True),
-        )
-        await sync_request_topic_card_status(
-            notify_service,
-            req,
-            stage="completed",
-            server_name=client.server_name,
-            media_title=media_title,
-            economy=economy,
-            session=session,
-            approver_name=req.approver_name,
-        )
-
-
-_AUTH_RISK_THRESHOLD = 3
-_AUTH_RISK_WINDOW_MINUTES = 5
 
 
 def _get_extra_ci(mapping: Mapping[str, Any] | None, keys: tuple[str, ...]) -> Any:
@@ -520,308 +140,6 @@ def _get_extra_ci(mapping: Mapping[str, Any] | None, keys: tuple[str, ...]) -> A
         if str(k).strip().lower() in target_set and v not in (None, ""):
             return v
     return None
-
-
-async def _emit_arr_common_event(
-    payload: Any,
-    *,
-    server_instance: ServerInstance,
-    server_name: str,
-    notify_service: NotificationService,
-    session: AsyncSession,
-) -> bool:
-    """统一处理 Sonarr / Radarr 共用的运维告警与测试事件（人工干预/健康检查/测试）。"""
-    if isinstance(
-        payload,
-        (SonarrWebhookManualInteractionPayload, RadarrWebhookManualInteractionPayload),
-    ):
-        dl_title = payload.downloadInfo.title if payload.downloadInfo else ""
-        dedupe_part = payload.downloadId or dl_title or "manual"
-        await emit_notification_safely(
-            notify_service.app,
-            ArrManualInteractionPayload.from_webhook(payload, server_name=server_name),
-            server_id=server_instance.id,
-            source_key=f"arr_manual:{server_instance.id}:{dedupe_part}",
-            session=session,
-        )
-        return True
-
-    if isinstance(payload, (SonarrWebhookHealthPayload, RadarrWebhookHealthPayload)):
-        health_source = f"arr_health:{server_instance.id}:{payload.type}"
-        if payload.eventType == "Health":
-            if (payload.level or "").strip().lower() != "ok":
-                await emit_notification_safely(
-                    notify_service.app,
-                    ArrHealthIssuePayload.from_webhook(
-                        payload, server_name=server_name
-                    ),
-                    server_id=server_instance.id,
-                    source_key=health_source,
-                    session=session,
-                )
-        elif payload.eventType == "HealthRestored":
-            await emit_notification_safely(
-                notify_service.app,
-                ArrHealthRestoredPayload.from_webhook(payload, server_name=server_name),
-                server_id=server_instance.id,
-                source_key=health_source,
-                session=session,
-            )
-        return True
-
-    if isinstance(payload, (SonarrWebhookTestPayload, RadarrWebhookTestPayload)):
-        await emit_notification_safely(
-            notify_service.app,
-            ArrTestPayload.from_webhook(payload, server_name=server_name),
-            server_id=server_instance.id,
-            session=session,
-        )
-        return True
-
-    return False
-
-
-async def _record_media_auth_failure_and_emit_risk(
-    request: Request,
-    *,
-    server_instance: ServerInstance,
-    server_name: str,
-    username: str,
-    remote_ip: str,
-    client_name: str,
-    device_name: str,
-    notify_service: NotificationService,
-    session: AsyncSession,
-) -> None:
-    """按 5 分钟滑动窗口聚合媒体服登录失败次数，达到 >=3 次阈值后触发风控告警。"""
-    state = getattr(request.app, "state", None)
-    if state is None:
-        return
-    cache: dict[tuple[int, str], deque[datetime]] | None = getattr(
-        state, "media_auth_failures", None
-    )
-    if cache is None:
-        cache = {}
-        state.media_auth_failures = cache
-
-    now = utc_now()
-    cutoff = now - timedelta(minutes=_AUTH_RISK_WINDOW_MINUTES)
-
-    buckets: list[tuple[int, str]] = []
-    clean_user = username.strip().lower()
-    clean_ip = remote_ip.strip()
-    if clean_user:
-        buckets.append((server_instance.id, f"user:{clean_user}"))
-    if clean_ip:
-        buckets.append((server_instance.id, f"ip:{clean_ip}"))
-    if not buckets:
-        buckets.append((server_instance.id, "unknown"))
-
-    max_count = 0
-    for key in buckets:
-        window_q = cache.setdefault(key, deque())
-        while window_q and window_q[0] < cutoff:
-            window_q.popleft()
-        window_q.append(now)
-        if len(window_q) > max_count:
-            max_count = len(window_q)
-
-    # 控制内存上限：顺手清理过期空桶
-    if len(cache) > 512:
-        stale_keys = [k for k, dq in cache.items() if not dq or dq[-1] < cutoff]
-        for k in stale_keys:
-            cache.pop(k, None)
-
-    if max_count >= _AUTH_RISK_THRESHOLD:
-        identity = clean_ip or clean_user or "unknown"
-        await emit_notification_safely(
-            notify_service.app,
-            MediaAuthRiskPayload(
-                server_name=server_name,
-                username=username,
-                client_name=client_name,
-                device_name=device_name,
-                remote_ip=remote_ip,
-                failure_count=max_count,
-                window_minutes=_AUTH_RISK_WINDOW_MINUTES,
-            ),
-            server_id=server_instance.id,
-            source_key=f"media_auth_risk:{server_instance.id}:{identity}",
-            session=session,
-        )
-
-
-def _resolve_mkv_task_target(
-    remote_path: str,
-    client: SonarrClient | RadarrClient,
-    server_instance: ServerInstance | None = None,
-) -> tuple[bool, Path | None, str | None]:
-    """根据全局配置、服务器级 MKV 开关、排除关键词与路径映射判断是否应入队 MKV 清理。
-
-    Args:
-        remote_path: Sonarr/Radarr Webhook 上报的远端媒体文件路径。
-        client: 对应的 Arr 客户端实例（用于执行路径映射）。
-        server_instance: 可选来源服务器实例，用于校验服务器级 ``enable_mkv_process`` 开关。
-
-    Returns:
-        ``(是否入队, 本地路径, 诊断信息)`` 三元组；全局或单服关闭时返回 ``(False, None, None)``。
-    """
-    if (
-        ConfigRepository.cache.get(ConfigRepository.KEY_ENABLE_MKV_PROCESS, "true")
-        != "true"
-    ):
-        return False, None, None
-    if server_instance is not None and not bool(
-        getattr(server_instance, "enable_mkv_process", True)
-    ):
-        return False, None, None
-    if Path(remote_path).suffix.lower() != ".mkv":
-        # 输出为 MKV 格式，替换其他格式的文件会使扩展名与内容不符
-        return False, None, None
-
-    exclude_keywords = ConfigRepository.parse_exclude_keywords(
-        ConfigRepository.cache.get(ConfigRepository.KEY_MKV_EXCLUDE_KEYWORDS, "")
-    )
-    if any(kw in remote_path for kw in exclude_keywords):
-        return False, None, None
-
-    mapped_path = client.map_remote_path(remote_path)
-    if client.path_mappings and not mapped_path and not Path(remote_path).exists():
-        return (
-            False,
-            None,
-            f"MKV 路径映射失败（未匹配任何本地映射规则，且本机不存在同名路径）: {remote_path}",
-        )
-
-    local_path = mapped_path or remote_path
-    if any(kw in local_path for kw in exclude_keywords):
-        return False, None, None
-
-    return True, Path(local_path), None
-
-
-async def _emit_mkv_unmapped_alert(
-    *,
-    notify_service: NotificationService,
-    server_id: int | None,
-    server_name: str,
-    remote_path: str,
-    diagnostic: str,
-    session: AsyncSession | None = None,
-) -> None:
-    """发射 MKV 路径未映射跳过处理运维告警。"""
-    try:
-        await emit_notification_safely(
-            notify_service.app,
-            MkvPathUnmappedPayload(
-                server_name=server_name,
-                remote_path=remote_path,
-                diagnostic=diagnostic,
-            ),
-            server_id=server_id,
-            source_key=f"mkv_unmapped:{server_id}:{remote_path}",
-            session=session,
-        )
-    except Exception as exc:  # pylint: disable=broad-exception-caught
-        logger.warning("发射 MKV 路径映射告警失败: {}", exc)
-
-
-async def _run_qb_share_limit(
-    *,
-    qb_client: QbittorrentClient,
-    torrent_hash: str,
-    seeding_time_limit: int,
-    arr_server_id: int,
-    arr_server_name: str,
-    qb_server_id: int,
-    qb_server_name: str,
-    notify_service: NotificationService,
-) -> None:
-    """后台设置 qBittorrent 做种分享限制，失败时记录日志并向运维告警通道发射异常事件。"""
-    try:
-        await qb_client.torrents_set_share_limits(
-            torrent_hash=torrent_hash,
-            seeding_time_limit=seeding_time_limit,
-        )
-    except Exception as exc:  # pylint: disable=broad-exception-caught
-        logger.error(
-            "设置 qBittorrent 做种限制失败: arr={}, qb={}, hash={}, err={}",
-            arr_server_name,
-            qb_server_name,
-            torrent_hash,
-            exc,
-        )
-        # 后台任务独立运行于请求会话之外，不传入已结束的 request session；路由归属目标 qB 实例
-        await emit_notification_safely(
-            notify_service.app,
-            QbShareLimitFailedPayload(
-                server_name=arr_server_name,
-                qb_server_name=qb_server_name,
-                download_id=torrent_hash,
-                error_message=str(exc) or type(exc).__name__,
-            ),
-            server_id=qb_server_id,
-            source_key=f"qb_share_limit:{qb_server_id}",
-        )
-
-
-async def _finalize_arr_download_ops(
-    *,
-    server_instance: ServerInstance,
-    server_name: str,
-    download_id: str | None,
-    qb_clients: dict[int, QbittorrentClient],
-    notify_service: NotificationService,
-    session: AsyncSession,
-    unmapped_remote_path: str | None,
-    unmapped_diag: str | None,
-) -> None:
-    """完成 Arr 下载事件的 qB 参数查询、MKV 未映射告警与只读事务收口后再拉起后台 qB 任务。"""
-    qb_task_coro = None
-    if download_id and server_instance.qb_server_id:
-        qb_client = qb_clients.get(server_instance.qb_server_id)
-        if qb_client:
-            qb_server = await ServerRepository(session).get_by_id(
-                server_instance.qb_server_id
-            )
-            seeding_limit = qb_server.qb_torrent_limit if qb_server else 43200
-            qb_server_name = (
-                qb_server.name if qb_server else f"qB-{server_instance.qb_server_id}"
-            )
-            arr_server_name = (
-                getattr(server_instance, "name", "") or f"Arr-{server_instance.id}"
-            )
-            qb_task_coro = _run_qb_share_limit(
-                qb_client=qb_client,
-                torrent_hash=download_id,
-                seeding_time_limit=seeding_limit,
-                arr_server_id=int(server_instance.id),
-                arr_server_name=arr_server_name,
-                qb_server_id=int(server_instance.qb_server_id),
-                qb_server_name=qb_server_name,
-                notify_service=notify_service,
-            )
-
-    if unmapped_diag and unmapped_remote_path is not None:
-        await _emit_mkv_unmapped_alert(
-            notify_service=notify_service,
-            server_id=getattr(server_instance, "id", None),
-            server_name=server_name,
-            remote_path=unmapped_remote_path,
-            diagnostic=unmapped_diag,
-            session=session,
-        )
-
-    # 在拉起后台协程与请求收尾前关闭只读事务快照，避免 session.close() 回滚与后台日志写入竞争内存连接池
-    if (
-        isinstance(session, AsyncSession)
-        and session.in_transaction()
-        and not (session.new or session.dirty or session.deleted)
-    ):
-        await session.rollback()
-
-    if qb_task_coro is not None:
-        create_background_task(qb_task_coro)
 
 
 @router.post("/webhook/sonarr", status_code=202)
@@ -872,7 +190,7 @@ async def sonarr_webhook(
         unmapped_diag: str | None = None
         if payload.episodeFile and payload.episodeFile.path:
             remote_path = payload.episodeFile.path
-            should_mkv, mkv_local_path, mkv_diag = _resolve_mkv_task_target(
+            should_mkv, mkv_local_path, mkv_diag = resolve_mkv_task_target(
                 remote_path, client, server_instance
             )
             if mapped_path := client.to_local_path(remote_path):
@@ -903,7 +221,7 @@ async def sonarr_webhook(
             session=session,
         )
 
-        await _finalize_arr_download_ops(
+        await finalize_arr_download_ops(
             server_instance=server_instance,
             server_name=client.server_name,
             download_id=payload.downloadId,
@@ -937,7 +255,7 @@ async def sonarr_webhook(
             session=session,
         )
     else:
-        await _emit_arr_common_event(
+        await emit_arr_common_event(
             payload,
             server_instance=server_instance,
             server_name=client.server_name,
@@ -973,7 +291,7 @@ async def radarrarr_webhook(
         unmapped_diag: str | None = None
         if payload.movieFile and payload.movieFile.path:
             remote_path = payload.movieFile.path
-            should_mkv, mkv_local_path, mkv_diag = _resolve_mkv_task_target(
+            should_mkv, mkv_local_path, mkv_diag = resolve_mkv_task_target(
                 remote_path, client, server_instance
             )
             if mapped_path := client.to_local_path(remote_path):
@@ -1007,7 +325,7 @@ async def radarrarr_webhook(
             session=session,
         )
 
-        await _finalize_arr_download_ops(
+        await finalize_arr_download_ops(
             server_instance=server_instance,
             server_name=client.server_name,
             download_id=payload.downloadId,
@@ -1059,7 +377,7 @@ async def radarrarr_webhook(
             session=session,
         )
     else:
-        await _emit_arr_common_event(
+        await emit_arr_common_event(
             payload,
             server_instance=server_instance,
             server_name=client.server_name,
@@ -1163,7 +481,7 @@ async def emby_webhook(
         if ai_client and getattr(server_instance, "enable_llm_translate", True):
             await add_translate_media_item(server_instance.id, payload.item.id, days=1)
 
-        enriched = await _enrich_library_new_metadata(
+        enriched = await enrich_library_new_metadata(
             notify_service=notify_service,
             event=NotificationEvent.EMBY_LIBRARY_NEW,
             server_id=server_instance.id,
@@ -1205,12 +523,12 @@ async def emby_webhook(
             server_id=server_instance.id,
             session=session,
         )
-        await _complete_matching_requests_on_arrival(
+        await complete_matching_requests_on_arrival(
             session=session,
             notify_service=notify_service,
             server_instance=server_instance,
             client=client,
-            media_ctx=_ArrivalMediaContext(
+            media_ctx=ArrivalMediaContext(
                 item_id=payload.item.id,
                 item_type=payload.item.type,
                 series_id=payload.item.series_id,
@@ -1252,8 +570,8 @@ async def emby_webhook(
         )
     elif isinstance(payload, UserAuthenticationFailedEvent):
         dev = payload.device_info
-        await _record_media_auth_failure_and_emit_risk(
-            request,
+        await record_media_auth_failure(
+            request.app,
             server_instance=server_instance,
             server_name=client.server_name,
             username=(dev.last_user_name if dev and dev.last_user_name else ""),
@@ -1347,7 +665,7 @@ async def jellyfin(
             if payload.genres
             else []
         )
-        enriched = await _enrich_library_new_metadata(
+        enriched = await enrich_library_new_metadata(
             notify_service=notify_service,
             event=NotificationEvent.JELLYFIN_LIBRARY_NEW,
             server_id=server_instance.id,
@@ -1386,12 +704,12 @@ async def jellyfin(
             server_id=server_instance.id,
             session=session,
         )
-        await _complete_matching_requests_on_arrival(
+        await complete_matching_requests_on_arrival(
             session=session,
             notify_service=notify_service,
             server_instance=server_instance,
             client=client,
-            media_ctx=_ArrivalMediaContext(
+            media_ctx=ArrivalMediaContext(
                 item_id=payload.item_id,
                 item_type=payload.item_type,
                 series_id=payload.series_id,
@@ -1466,8 +784,8 @@ async def jellyfin(
         isinstance(payload, AuthenticationEvent)
         and payload.notification_type == NotificationType.AUTHENTICATION_FAILURE
     ):
-        await _record_media_auth_failure_and_emit_risk(
-            request,
+        await record_media_auth_failure(
+            request.app,
             server_instance=server_instance,
             server_name=client.server_name,
             username=payload.username or payload.notification_username or "",

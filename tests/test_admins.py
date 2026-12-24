@@ -12,8 +12,8 @@ from telethon.tl.types import (
     User,
 )
 
+from bootstrap.initialization import initialize_admin
 from core.database import async_session
-from core.initialization import initialize_admin
 from core.telegram_manager import TelethonClientWarper
 from repositories.telegram_repo import TelegramRepository
 from tests.support import AppEnv, login

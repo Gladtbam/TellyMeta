@@ -19,12 +19,6 @@ from core.economy_policy import (
     sync_traffic_alert_flags,
 )
 from core.media_utils import get_account_lock
-from core.scheduler_jobs import (
-    clear_traffic_unsuspend_job,
-    remove_account_lifecycle_jobs,
-    schedule_account_lifecycle_jobs,
-    schedule_traffic_unsuspend_retry,
-)
 from core.time_utils import format_local
 from models.nginx import format_traffic_bytes
 from models.orm import MediaUser, ScoreReason, ServerInstance
@@ -34,6 +28,12 @@ from services.accounts.base import (
     AccountBase,
     PendingNotification,
 )
+from services.job_schedule import (
+    clear_traffic_unsuspend_job,
+    remove_account_lifecycle_jobs,
+    schedule_account_lifecycle_jobs,
+    schedule_traffic_unsuspend_retry,
+)
 from services.notification_renderer import (
     AdminUserActionPayload,
     BatchTrafficReleaseSummaryPayload,
@@ -41,12 +41,12 @@ from services.notification_renderer import (
     EffectiveEconomyContext,
     TrafficUnsuspendedPayload,
 )
+from services.result import Result
 from services.traffic_suspension import (
     SuspensionRelease,
     SuspensionStatus,
     release_traffic_suspension_locked,
 )
-from services.user_service import Result
 
 
 def format_traffic_release_summary(

@@ -9,15 +9,15 @@ from typing import Any
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from clients.media_service import MediaService
 from core.time_utils import utc_now
 from models.schemas import AnnouncementDto, AnnouncementPublishDto, ServerStatusDto
 from repositories.config_repo import ConfigRepository
 from repositories.media_repo import MediaRepository
 from repositories.server_repo import ServerRepository
-from services.media_service import MediaService
 from services.notification_renderer import ServiceAnnouncementPayload
 from services.notification_service import NotificationService
-from services.user_service import Result
+from services.result import Result
 
 PROBE_TTL_SECONDS = 60.0
 

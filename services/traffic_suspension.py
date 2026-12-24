@@ -6,12 +6,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from core.scheduler_jobs import clear_traffic_unsuspend_job
-from services.media_service import (
+from services.external_accounts import (
     ExternalDisableSyncResult,
     compute_external_disabled_state,
     sync_external_disabled_state,
 )
+from services.job_schedule import clear_traffic_unsuspend_job
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

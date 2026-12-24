@@ -19,19 +19,7 @@ from clients.tmdb_client import TmdbClient
 from clients.tvdb_client import TvdbClient
 from core.config import get_settings
 from core.database import get_db
-from core.dependencies import (
-    get_notification_service,
-    get_radarr_clients,
-    get_sonarr_clients,
-    get_tmdb_client,
-    get_tvdb_client,
-)
 from core.time_utils import utc_now
-from core.user_policy import (
-    parse_server_default_user_policy,
-    serialize_server_default_user_policy,
-)
-from core.webapp_auth import validate_admin_access
 from models.events import (
     ADMIN_DM_ALLOWED_CATEGORIES,
     DEFAULT_GLOBAL_ROUTE_TARGETS,
@@ -97,12 +85,24 @@ from models.schemas import (
     TrafficConfigUpdateDto,
     WatchTimeConfigUpdateDto,
 )
+from models.user_policy import (
+    parse_server_default_user_policy,
+    serialize_server_default_user_policy,
+)
 from repositories.config_repo import ConfigRepository
 from repositories.notification_repo import (
     NotificationRouteRepository,
     OpsAlertRepository,
 )
 from repositories.server_repo import ServerRepository
+from routes.auth import validate_admin_access
+from routes.dependencies import (
+    get_notification_service,
+    get_radarr_clients,
+    get_sonarr_clients,
+    get_tmdb_client,
+    get_tvdb_client,
+)
 from services.account_service import AccountService
 from services.admin_binding_service import AdminBindingService
 from services.game_service import GameService
@@ -110,6 +110,9 @@ from services.notification_service import (
     NotificationService,
     resolve_server_route_precedence,
     resolve_tg_display_names,
+)
+from services.points_discount_announcement_service import (
+    sync_points_discount_announcement,
 )
 from services.security_lock_service import SecurityLockService
 from services.server_service import ServerService
@@ -541,10 +544,6 @@ async def toggle_system_setting_endpoint(
     repo = ConfigRepository(session)
     new_value = await repo.get_settings(db_key)
     if key == "enable_points":
-        from services.points_discount_announcement_service import (
-            sync_points_discount_announcement,
-        )
-
         # 全局积分开关变动时同步折扣公告与调度（关闭时立即取消置顶并标记结束）
         await sync_points_discount_announcement(
             request.app,

@@ -12,20 +12,20 @@ from httpx2 import (
 )
 from loguru import logger
 
+from clients.media_service import MediaService
 from core.media_utils import get_account_lock
-from core.scheduler_jobs import schedule_account_lifecycle_jobs
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local, utc_now
-from core.user_policy import (
+from models.orm import RegistrationMode, ScoreReason
+from models.user_policy import (
     build_default_user_policy_patch,
     merge_user_policy,
     parse_server_default_user_policy,
 )
-from models.orm import RegistrationMode, ScoreReason
 from repositories.config_repo import ConfigRepository
 from services.accounts.external_verification import ExternalVerification
 from services.accounts.permissions import AccountPermissions
-from services.media_service import MediaService
+from services.job_schedule import schedule_account_lifecycle_jobs
 from services.notification_renderer import (
     EffectiveEconomyContext,
     SelfActionReceiptPayload,
@@ -34,7 +34,7 @@ from services.registration_announcement_service import (
     parse_registration_deadline,
     sync_registration_announcement,
 )
-from services.user_service import Result
+from services.result import Result
 
 # 创建账号超时后媒体服务器可能仍在处理，间隔多久再查一次、最多查几次
 _CREATED_LOOKUP_INTERVAL_SECONDS = 5.0

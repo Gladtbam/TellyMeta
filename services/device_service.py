@@ -3,10 +3,10 @@
 import httpx2
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from clients.media_service import MediaDevice, MediaService
 from core.errors import ApiError
 from models.schemas import MediaDeviceDto
 from repositories.media_repo import MediaRepository
-from services.media_service import MediaDevice, MediaService
 
 
 def _server_unavailable() -> ApiError:

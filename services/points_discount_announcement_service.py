@@ -14,6 +14,11 @@ from core.telegram_message import TelegramMessage
 from core.time_utils import format_local, utc_now
 from repositories.config_repo import ConfigRepository
 from repositories.telegram_repo import TelegramRepository
+from services.job_schedule import (
+    remove_points_discount_jobs,
+    schedule_points_discount_end_job,
+    schedule_points_discount_start_job,
+)
 
 DiscountCloseReason = Literal["manual", "expired", "points_disabled", "pin_disabled"]
 
@@ -88,11 +93,6 @@ def render_discount_closed_announcement(
 
 def _sync_discount_schedules(app: Any, snapshot: PointsDiscountSnapshot) -> None:
     """按最新折扣起止时间同步或清理 APScheduler 定时开始/结束任务。"""
-    from core.scheduler_jobs import (
-        remove_points_discount_jobs,
-        schedule_points_discount_end_job,
-        schedule_points_discount_start_job,
-    )
 
     scheduler = getattr(getattr(app, "state", None), "scheduler", None)
     if scheduler is None:

@@ -10,11 +10,13 @@ from loguru import logger
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from clients.media_service import MediaService
 from core.billing_anchor import backfill_billing_cycle
 from core.config import get_settings
 from core.economy_policy import (
     DEFAULT_TRAFFIC_PACK_COST_SCORE,
     DEFAULT_TRAFFIC_PACK_SIZE_GIB,
+    DEFAULT_TRAFFIC_PACK_UNIT_BYTES,
     LUCKY_REWARD_SPEC_MAP,
     LuckyRewardCategory,
     LuckyRewardKind,
@@ -33,9 +35,6 @@ from core.economy_policy import (
     is_watch_time_effective,
 )
 from core.media_utils import get_account_lock
-from core.scheduler_jobs import (
-    remove_account_lifecycle_jobs,
-)
 from core.telegram_message import TelegramMessage
 from core.time_utils import (
     format_local,
@@ -53,32 +52,28 @@ from models.orm import (
     TelegramUser,
 )
 from repositories.code_repo import CodeRepository
-from repositories.config_repo import (
-    DEFAULT_TRAFFIC_PACK_UNIT_BYTES,
-    ConfigRepository,
-)
+from repositories.config_repo import ConfigRepository
 from repositories.media_repo import MediaRepository
 from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
-from services.media_service import (
-    MediaService,
-    delete_external_account,
+from services.external_accounts import delete_external_account
+from services.job_schedule import (
+    remove_account_lifecycle_jobs,
 )
+from services.notification_renderer import (
+    AdminUserActionPayload,
+    EffectiveEconomyContext,
+)
+from services.notification_service import (
+    emit_notification_safely,
+    resolve_tg_display_name,
+)
+from services.request_service import RequestService
+from services.result import Result
 from services.reward_service import CommunityRewardService, UserRewardEligibility
-from services.watch_time_service import evaluate_watch_time_renewal
+from services.watch_time.renewal import evaluate_watch_time_renewal
 
 settings = get_settings()
-
-
-@dataclass
-class Result:
-    """封装服务方法的结果，用于返回给 Handler 处理器。"""
-
-    success: bool
-    message: str = ""
-    private_message: str | int | None = None
-    keyboard: Any | None = None
-    extra_data: Any | None = None
 
 
 @dataclass(slots=True)
@@ -822,8 +817,6 @@ class UserService:
         message = "\n".join(lines)
 
         if media_accounts:
-            from models.nginx import format_traffic_bytes
-
             message += "\n\n**媒体账户**\n"
             for mu in media_accounts:
                 parts = [
@@ -863,7 +856,6 @@ class UserService:
         Returns:
             非空用户名字符串；解析失败时返回空字符串。
         """
-        from services.notification_service import resolve_tg_display_name
 
         return await resolve_tg_display_name(self.app, user_id)
 
@@ -879,7 +871,6 @@ class UserService:
             payload: ``AdminUserActionPayload`` 载荷实例。
             skip_inbox_fallback: 目标 ``TelegramUser`` 已被删除时传 ``True``，防止站内兜底外键失效。
         """
-        from services.notification_service import emit_notification_safely
 
         await emit_notification_safely(
             self.app,
@@ -951,10 +942,6 @@ class UserService:
             media_name: 关联媒体账号名（可选）。
             context_server: 单服场景的服务器实例，用于构建 ADR-0004 经济上下文。
         """
-        from services.notification_renderer import (
-            AdminUserActionPayload,
-            EffectiveEconomyContext,
-        )
 
         resolved_target = target_name.strip() or await self._safe_resolve_user_name(
             target_user_id
@@ -1040,10 +1027,6 @@ class UserService:
         Returns:
             更新并提交后的 ``TelegramUser`` 对象。
         """
-        from services.notification_renderer import (
-            AdminUserActionPayload,
-            EffectiveEconomyContext,
-        )
 
         existing = await self.telegram_repo.get_by_id(target_user_id)
         prev_score = int(existing.score) if existing is not None else 0
@@ -1105,11 +1088,6 @@ class UserService:
             detail=reason.strip() or operator_name.strip(),
         )
 
-        from services.notification_renderer import (
-            AdminUserActionPayload,
-            EffectiveEconomyContext,
-        )
-
         target_name = await self._safe_resolve_user_name(target_user_id)
         await self._emit_admin_user_action(
             AdminUserActionPayload(
@@ -1153,10 +1131,6 @@ class UserService:
             ``Result`` 删除结果。
         """
         # 避免循环导入
-        from services.notification_renderer import (
-            AdminUserActionPayload,
-            EffectiveEconomyContext,
-        )
 
         user = await self.telegram_repo.get_by_id(user_id)
         if not user:
@@ -1218,8 +1192,6 @@ class UserService:
                         "存在未删除的媒体账户记录，已保留 Telegram 绑定记录以便重试。"
                     )
                 else:
-                    from services.request_service import RequestService  # 避免循环导入
-
                     session = self.telegram_repo.session
                     await RequestService(self.app, session).release_requests_of(user_id)
                     await self.telegram_repo.delete_by_id(user_id)

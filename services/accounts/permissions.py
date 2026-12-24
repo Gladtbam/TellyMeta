@@ -8,20 +8,21 @@ from typing import Any
 from httpx2 import HTTPError, HTTPStatusError
 from loguru import logger
 
+from clients.media_service import MediaService
 from core.media_utils import get_account_lock
 from core.telegram_message import TelegramMessage
-from core.user_policy import (
+from models.orm import MEDIA_SERVER_TYPES, MediaUser, ServerInstance, ServerType
+from models.protocols import User
+from models.user_policy import (
     build_default_user_policy_patch,
     merge_user_policy,
     parse_server_default_user_policy,
 )
-from models.orm import MEDIA_SERVER_TYPES, MediaUser, ServerInstance, ServerType
-from models.protocols import User
 from repositories.config_repo import ConfigRepository
 from services.accounts.base import ADMIN_BOUND_REJECTION, AccountBase, split_ids
-from services.media_service import MediaService, compute_external_disabled_state
+from services.external_accounts import compute_external_disabled_state
 from services.notification_renderer import UserPolicySyncSummaryPayload
-from services.user_service import Result
+from services.result import Result
 
 
 class AccountPermissions(AccountBase):

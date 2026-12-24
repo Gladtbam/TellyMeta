@@ -7,11 +7,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import get_db
 from core.errors import ApiError
-from core.webapp_auth import (
-    require_group_member,
-    require_owned_media_account,
-    validate_admin_access,
-)
 from models.orm import ScoreReason
 from models.schemas import (
     AdminMediaIssueDto,
@@ -27,11 +22,16 @@ from models.schemas import (
     ToggleResponse,
 )
 from repositories.score_repo import ScoreRepository
+from routes.auth import (
+    require_group_member,
+    require_owned_media_account,
+    validate_admin_access,
+)
 from services.device_service import DeviceService
 from services.media_issue_service import MediaIssueService
 from services.overview_service import build_overview
+from services.result import Result
 from services.server_status_service import ServerStatusService
-from services.user_service import Result
 
 router = APIRouter(prefix="/api/miniapp", tags=["miniapp"])
 

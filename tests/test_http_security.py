@@ -14,11 +14,11 @@ from sqlalchemy import select
 
 import main
 from core.database import async_session
-from core.request_guard import MAX_API_BODY_BYTES
 from core.static_files import mount_miniapp
 from models.orm import ServerInstance
 from routes.member_services_api import router as member_services_router
 from routes.miniapp_api import router as miniapp_router
+from routes.request_guard import MAX_API_BODY_BYTES
 from routes.settings_api import router as settings_router
 from tests.support import AppEnv, login, sign_init_data
 

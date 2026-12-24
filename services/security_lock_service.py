@@ -26,13 +26,13 @@ from services.notification_renderer import (
     SecurityLockSummaryPayload,
 )
 from services.notification_service import emit_notification_safely
-from services.user_service import Result
+from services.result import Result
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from services.media_service import MediaService
+    from clients.media_service import MediaService
 
 # 同时执行锁定的账号数，避免瞬时请求压垮媒体服务器
 _LOCK_CONCURRENCY = 8

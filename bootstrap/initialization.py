@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telethon.errors import RPCError
 
 from alembic import command
-from core.backup import BACKUP_DIR
 from core.config import get_settings
 from core.crypto import SecretKeyError, is_encryption_enabled
 from core.database import (
@@ -25,6 +24,7 @@ from core.telegram_manager import TelethonClientWarper
 from repositories.config_repo import ConfigRepository
 from repositories.secret_repo import SecretRepository
 from repositories.telegram_repo import TelegramRepository
+from services.backup_service import BACKUP_DIR
 
 settings = get_settings()
 

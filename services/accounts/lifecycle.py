@@ -7,11 +7,6 @@ from httpx2 import HTTPError, HTTPStatusError
 from loguru import logger
 
 from core.media_utils import get_account_lock
-from core.scheduler_jobs import (
-    parse_lifecycle_job_account,
-    remove_account_lifecycle_jobs,
-    schedule_account_lifecycle_jobs,
-)
 from models.orm import MediaUser
 from services.accounts.base import PendingNotification
 from services.accounts.renewal import (
@@ -19,7 +14,12 @@ from services.accounts.renewal import (
     AccountRenewal,
     AutoRenewOutcome,
 )
-from services.media_service import delete_external_account
+from services.external_accounts import delete_external_account
+from services.job_schedule import (
+    parse_lifecycle_job_account,
+    remove_account_lifecycle_jobs,
+    schedule_account_lifecycle_jobs,
+)
 from services.notification_renderer import (
     AccountDeletedPayload,
     AutoRenewFailedPayload,
@@ -29,7 +29,7 @@ from services.notification_renderer import (
     NotificationPayload,
     PreExpiryReminderPayload,
 )
-from services.watch_time_service import evaluate_watch_time_renewal
+from services.watch_time.renewal import evaluate_watch_time_renewal
 
 # 删除时间已过去这么久仍未执行，说明当时程序未运行或服务器停用、离线
 MISSED_DELETION_TOLERANCE = timedelta(hours=1)

@@ -14,6 +14,10 @@ from core.telegram_message import TelegramMessage
 from core.time_utils import format_local, utc_now
 from models.orm import MEDIA_SERVER_TYPES, RegistrationMode, ServerInstance, ServerType
 from repositories.server_repo import ServerRepository
+from services.job_schedule import (
+    remove_registration_close_job,
+    schedule_registration_close_job,
+)
 
 # 触发开放注册公告置顶能力的注册模式集合
 OPEN_ANNOUNCEMENT_MODES: frozenset[str] = frozenset(
@@ -23,8 +27,6 @@ OPEN_ANNOUNCEMENT_MODES: frozenset[str] = frozenset(
         RegistrationMode.TIME,
     }
 )
-
-
 CloseReason = Literal[
     "manual",
     "count_exhausted",
@@ -190,10 +192,6 @@ def render_closed_announcement(
 
 def _sync_registration_close_schedule(app: Any, server: ServerInstance) -> None:
     """按服务器当前限时注册配置同步或清理 APScheduler 定时关闭任务。"""
-    from core.scheduler_jobs import (
-        remove_registration_close_job,
-        schedule_registration_close_job,
-    )
 
     scheduler = getattr(getattr(app, "state", None), "scheduler", None)
     if scheduler is None:
@@ -356,8 +354,6 @@ async def sync_registration_announcement(
     server = await repo.get_by_id(server_id)
     if server is None:
         if sync_schedule:
-            from core.scheduler_jobs import remove_registration_close_job
-
             remove_registration_close_job(
                 getattr(getattr(app, "state", None), "scheduler", None),
                 server_id,
@@ -461,7 +457,6 @@ async def close_pinned_announcement_before_delete(
         session: 异步数据库会话。
         server_id: 即将删除的服务器 ID。
     """
-    from core.scheduler_jobs import remove_registration_close_job
 
     remove_registration_close_job(
         getattr(getattr(app, "state", None), "scheduler", None),

@@ -7,34 +7,39 @@ import httpx2
 from fastapi import FastAPI
 from loguru import logger
 
-from core.backup import check_copy_dir
-from core.database import (
-    DATABASE_URL,
-    IS_SQLITE,
-    async_engine,
-    async_session,
-)
-from core.initialization import (
+import bot  # noqa: F401  # 登记全部 Telegram 事件处理器
+import jobs  # noqa: F401  # 登记全部周期任务
+from bootstrap.initialization import (
     check_mkvtoolnix,
     check_required_settings,
     check_sqlite_version,
     initialize_admin,
     protect_stored_secrets,
 )
-from core.job_store import create_scheduler
-from core.scheduler_jobs import (
-    SCHEDULER_JOBS_REGISTRY,
-    get_ops_schedule_overrides,
-    recover_and_calibrate_account_lifecycles,
-    recover_points_discount_announcement_and_schedules,
-    recover_registration_announcements_and_schedules,
+from core.app_context import set_current_app
+from core.database import (
+    DATABASE_URL,
+    IS_SQLITE,
+    async_engine,
+    async_session,
 )
+from core.job_store import create_scheduler
 from core.task_utils import cancel_background_tasks
 from core.telegram_manager import TelethonClientWarper
 from core.time_utils import apply_process_timezone
+from jobs.account_lifecycle import recover_and_calibrate_account_lifecycles
+from jobs.announcements import (
+    recover_points_discount_announcement_and_schedules,
+    recover_registration_announcements_and_schedules,
+)
+from jobs.games import recover_active_game_rounds
+from jobs.registry import SCHEDULER_JOBS_REGISTRY
+from jobs.watch_time import recover_active_emby_heartbeats
 from repositories.config_repo import ConfigRepository
 from repositories.server_repo import ServerRepository
-from services.game_service import ChatDropState, recover_active_game_rounds
+from services.backup_service import check_copy_dir
+from services.games.common import ChatDropState
+from services.job_schedule import get_ops_schedule_overrides
 from services.request_service import RequestService
 from services.score_service import MessageTrackingState
 from services.server_clients import (
@@ -44,7 +49,6 @@ from services.server_clients import (
 )
 from services.settings_service import SettingsServices
 from services.traffic_service import sync_traffic_listener
-from services.watch_time_service import recover_active_emby_heartbeats
 from workers.mkv_worker import mkv_merge_task
 
 
@@ -205,6 +209,7 @@ async def lifespan(app: FastAPI):
     await protect_stored_secrets()
 
     logger.info("启动应用程序生命周期上下文")
+    set_current_app(app)
     _init_app_state(app)
 
     app.state.telethon_client = TelethonClientWarper(app)

@@ -10,10 +10,10 @@ from typing import Any, Literal
 
 from fastapi import FastAPI
 from loguru import logger
-from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from clients.media_service import MediaService
 from core.economy_policy import (
     LuckyRewardCategory,
     TrafficBalance,
@@ -26,15 +26,10 @@ from core.economy_policy import (
     traffic_target_tier,
 )
 from core.media_utils import get_account_lock
-from core.scheduler_jobs import (
-    schedule_account_lifecycle_jobs,
-    schedule_traffic_unsuspend_retry,
-)
 from core.time_utils import format_local, utc_now
 from models.nginx import format_traffic_bytes
 from models.orm import (
     MEDIA_SERVER_TYPES,
-    MediaUser,
     RegistrationMode,
     ScoreReason,
     ServerInstance,
@@ -44,10 +39,13 @@ from repositories.config_repo import ConfigRepository
 from repositories.media_repo import MediaRepository
 from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
-from services.media_service import (
-    MediaService,
+from services.external_accounts import (
     compute_external_disabled_state,
     sync_external_disabled_state,
+)
+from services.job_schedule import (
+    schedule_account_lifecycle_jobs,
+    schedule_traffic_unsuspend_retry,
 )
 from services.notification_renderer import ExternalServerErrorPayload
 from services.notification_service import emit_notification_safely
@@ -269,14 +267,7 @@ class CommunityRewardService:
         """
         resolved_now = now or utc_now()
         if target_pairs is None:
-            rows = (
-                await self.session.execute(
-                    select(MediaUser.id, MediaUser.server_id).where(
-                        MediaUser.id == user_id
-                    )
-                )
-            ).all()
-            resolved_pairs = [(int(r[0]), int(r[1])) for r in rows]
+            resolved_pairs = await self.media_repo.list_account_pairs(user_id=user_id)
         else:
             resolved_pairs = list(target_pairs)
 

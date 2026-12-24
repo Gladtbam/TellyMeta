@@ -20,7 +20,7 @@ from clients.emby_client import EmbyClient
 from core.task_utils import cancel_background_tasks, create_background_task
 from models.sonarr import EpisodeResource, SeriesResource
 from models.tmdb import TmdbFindPayload, TmdbSeason
-from routes.webhooks import _resolve_mkv_task_target
+from services.arr_events import resolve_mkv_task_target
 from services.subtitle_service import MAX_ZIP_ENTRIES, SubtitleService
 from workers import nfo_worker, translator_worker
 from workers.mkv_utils import mkv_merge
@@ -191,7 +191,7 @@ class Translator:
                 ),
             )
         )
-        monkeypatch.setattr(translator_worker, "resolve_active_app", lambda: self.app)
+        monkeypatch.setattr(translator_worker, "find_current_app", lambda: self.app)
         monkeypatch.setattr(
             translator_worker, "is_server_feature_enabled", lambda *_a: _done(True)
         )
@@ -336,9 +336,9 @@ async def test_truncated_merge_does_not_replace_original(
 
 def test_only_mkv_files_are_processed():
     client: Any = SimpleNamespace(path_mappings={}, map_remote_path=lambda _path: None)
-    assert _resolve_mkv_task_target("/tv/a.MKV", client)[0]
+    assert resolve_mkv_task_target("/tv/a.MKV", client)[0]
     for name in ("a.ts", "a.mp4", "a.iso"):
-        assert _resolve_mkv_task_target(f"/tv/{name}", client) == (False, None, None)
+        assert resolve_mkv_task_target(f"/tv/{name}", client) == (False, None, None)
 
 
 def test_subtitle_archive_names_and_entry_limit(tmp_path: Path):

@@ -189,17 +189,17 @@ EXPECTED_READ = {
 def main() -> None:
     match sys.argv[1]:
         case "protect":
-            from core.initialization import protect_stored_secrets
+            from bootstrap.initialization import protect_stored_secrets
 
             asyncio.run(protect_stored_secrets())
         case "backup":
-            from core import backup
+            from services import backup_service as backup
 
             backup._is_on_data_disk = lambda _directory: False
             print(asyncio.run(backup.backup_database()))
         case "as-other-disk":
             # 测试目录都在同一块磁盘上，将额外备份目录视为已挂载的另一块磁盘
-            from core import backup
+            from services import backup_service as backup
 
             backup._is_on_data_disk = lambda _directory: False
             sys.argv = sys.argv[2:]

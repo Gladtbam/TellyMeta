@@ -8,9 +8,9 @@ from fastapi import HTTPException, Request
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from core.database import async_session
-from core.dependencies import get_server_by_token
 from core.errors import http_error_response
-from core.webapp_auth import validate_init_data
+from routes.auth import validate_init_data
+from routes.dependencies import get_server_by_token
 
 # 小程序接口只接收小型表单；任何 Telegram 用户都能取得有效的登录凭据，因此上限远低于 Webhook
 MAX_API_BODY_BYTES = 256 * 1024

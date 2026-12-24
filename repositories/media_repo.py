@@ -9,6 +9,7 @@ from core.billing_anchor import (
     calculate_registration_cycle,
     calculate_renewal_cycle,
 )
+from core.media_utils import expand_media_id_candidates
 from core.time_utils import ensure_utc, to_utc, utc_now
 from models.orm import MediaUser, ServerInstance
 from repositories.config_repo import ConfigRepository
@@ -88,6 +89,18 @@ class MediaRepository:
             stmt = stmt.where(MediaUser.server_id == server_id)
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def find_user_id(self, server_id: int, media_user_id: str) -> int | None:
+        """按媒体侧用户标识查找绑定的 Telegram 用户 ID，兼容带与不带连字符的写法。"""
+        stmt = (
+            select(MediaUser.id)
+            .where(
+                MediaUser.server_id == server_id,
+                MediaUser.media_id.in_(expand_media_id_candidates(media_user_id)),
+            )
+            .limit(1)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
 
     async def create(
         self,
@@ -349,12 +362,13 @@ class MediaRepository:
         return result.scalars().all()
 
     async def list_account_pairs(
-        self, *, server_id: int | None = None
+        self, *, server_id: int | None = None, user_id: int | None = None
     ) -> list[tuple[int, int]]:
         """按 ``(server_id, user_id)`` 稳定顺序返回媒体账号主键对列表。
 
         Args:
             server_id: 可选仅筛选指定服务器 ID。
+            user_id: 可选仅筛选指定 Telegram 用户。
 
         Returns:
             ``(user_id, server_id)`` 整数元组列表。
@@ -365,6 +379,8 @@ class MediaRepository:
         )
         if server_id is not None:
             stmt = stmt.where(MediaUser.server_id == server_id)
+        if user_id is not None:
+            stmt = stmt.where(MediaUser.id == user_id)
         rows = (await self.session.execute(stmt)).all()
         return [(int(uid), int(sid)) for uid, sid in rows]
 

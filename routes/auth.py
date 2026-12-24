@@ -10,9 +10,9 @@ from telethon import errors
 
 from core.config import get_settings
 from core.database import get_db
-from core.dependencies import get_telethon_client
 from core.telegram_manager import TelethonClientWarper
 from repositories.media_repo import MediaRepository
+from routes.dependencies import get_telethon_client
 
 settings = get_settings()
 

@@ -10,11 +10,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from clients.ai_client import AIClientWarper
 from clients.cached_tmdb_client import CachedTmdbClient
 from clients.cached_tvdb_client import CachedTvdbClient
+from clients.media_service import MediaService
 from clients.radarr_client import RadarrClient
 from clients.sonarr_client import SonarrClient
 from core.config import get_settings
-from core.scheduler_jobs import apply_ops_schedules
+from core.economy_policy import parse_discount_timestamp
 from core.telegram_manager import TelethonClientWarper
+from core.time_utils import utc_now
 from core.url_utils import is_http_url, is_same_host
 from models.emby import MediaFolder
 from models.orm import ServerType
@@ -42,19 +44,21 @@ from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
 from services.account_service import AccountService
 from services.accounts.traffic import format_traffic_release_summary
-from services.media_service import MediaService
+from services.job_schedule import apply_ops_schedules
 from services.notification_service import resolve_tg_display_names
+from services.points_discount_announcement_service import (
+    DiscountCloseReason,
+    sync_points_discount_announcement,
+)
+from services.result import Result
 from services.server_clients import (
     create_http_client,
 )
 from services.traffic_service import (
     sync_traffic_listener,
 )
-from services.user_service import Result
-from services.watch_time_service import (
-    reschedule_emby_heartbeat_jobs,
-    stop_watch_time_tracking,
-)
+from services.watch_time.heartbeat import reschedule_emby_heartbeat_jobs
+from services.watch_time_service import stop_watch_time_tracking
 
 settings = get_settings()
 
@@ -602,9 +606,6 @@ class SettingsServices:
         if payload.points_message_daily_cap < 0 or payload.points_spam_threshold < 0:
             return Result(success=False, message="发言积分上限与刷屏阈值不能为负数")
 
-        from core.economy_policy import parse_discount_timestamp
-        from core.time_utils import utc_now
-
         discount_rate = round(float(payload.points_discount_rate), 2)
         if discount_rate < 0.01 or discount_rate > 0.99:
             return Result(
@@ -694,11 +695,6 @@ class SettingsServices:
         }
         for key, value in items.items():
             await self.config_repo.set_settings(key, value)
-
-        from services.points_discount_announcement_service import (
-            DiscountCloseReason,
-            sync_points_discount_announcement,
-        )
 
         close_reason: DiscountCloseReason = (
             "pin_disabled"

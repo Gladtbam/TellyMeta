@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import get_db
 from core.errors import ApiError
-from core.webapp_auth import validate_admin_access
 from models.trash_guides import (
     TrashActionResponse,
     TrashApplyRequest,
@@ -18,6 +17,7 @@ from models.trash_guides import (
     TrashSyncResponse,
     TrashSyncSettings,
 )
+from routes.auth import validate_admin_access
 from services.trash_guides import TrashGuidesService, TrashSyncError
 
 router = APIRouter(

@@ -13,7 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from telethon import Button, errors
 
-from bot.utils import generate_captcha
+from core.app_context import get_current_app
 from core.config import get_settings
 from core.database import async_session
 from core.telegram_manager import TelethonClientWarper
@@ -23,10 +23,12 @@ from repositories.config_repo import ConfigRepository
 from repositories.media_repo import MediaRepository
 from repositories.server_repo import ServerRepository
 from repositories.verification_repo import VerificationRepository
+from services.captcha import generate_captcha
 from services.notification_renderer import VerificationRejectAuditPayload
 from services.notification_service import emit_notification_safely
+from services.result import Result
 from services.score_service import resolve_telegram_display_name
-from services.user_service import Result, UserService
+from services.user_service import UserService
 
 settings = get_settings()
 KICK_TASK_SEMAPHORE = asyncio.Semaphore(3)  # 限制同时踢人任务的数量
@@ -334,7 +336,7 @@ async def kick_unverified_user(user_id: int, is_ban: bool = False) -> bool:
     Returns:
         因 Telegram 暂时性故障未能移出、已安排重试时返回 ``False``。
     """
-    from main import app
+    app = get_current_app()
 
     session_factory: async_sessionmaker[AsyncSession] = async_session
     client: TelethonClientWarper = app.state.telethon_client

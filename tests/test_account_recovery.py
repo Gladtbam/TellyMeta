@@ -5,11 +5,11 @@ from datetime import timedelta
 import pytest
 
 from core.database import async_session
-from core.scheduler_jobs import (
+from core.time_utils import utc_now
+from jobs.account_patrol import (
     delete_expired_banned_users,
     retry_pending_nsfw_revokes,
 )
-from core.time_utils import utc_now
 from repositories.config_repo import ConfigRepository
 from tests.support import MEDIA_KINDS, NSFW_LIBRARY, AppEnv, FakeMediaServer
 
@@ -71,7 +71,6 @@ async def test_grace_restarts_only_when_server_is_back(
     outage: str,
 ):
     """服务器停用或离线期间，每日巡检不能反复顺延删除时间，否则恢复时剩余的时间长短不定。"""
-    monkeypatch.setattr("main.app", env.app)
     server_id, media, media_id = account
     missed = utc_now() - timedelta(days=3)
     await env.update_account(ME, server_id, is_banned=True, delete_at=missed)
@@ -137,7 +136,6 @@ async def test_unfinished_nsfw_revocation_survives_restart(
     # 重启后内存状态清空，只剩数据库中的配置
     del env.app.state._pending_nsfw_revokes
     media.down = False
-    monkeypatch.setattr("main.app", env.app)
     await retry_pending_nsfw_revokes()
 
     assert not media.user(media_id)["Policy"]["EnableAllFolders"]

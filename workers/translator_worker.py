@@ -1,51 +1,29 @@
-import contextlib
 import re
 from datetime import timedelta
 from typing import Any, cast
 
-from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from loguru import logger
 
 from clients.ai_client import AIClientWarper
+from clients.media_service import MediaService
 from clients.tmdb_client import TmdbClient
+from core.app_context import find_current_app
 from core.config import genre_mapping
 from core.time_utils import utc_now
 from models.protocols import BaseItem
 from models.tmdb import TmdbEpisode
 from repositories.server_repo import is_server_feature_enabled
-from services.media_service import MediaService
+from services.job_schedule import TRANSLATE_JOB_PREFIX
 from services.notification_renderer import TranslatorErrorPayload
-from services.notification_service import emit_notification_safely, resolve_active_app
+from services.notification_service import emit_notification_safely
 
-TRANSLATE_JOB_PREFIX = "translate_media_item_"
 _AI_SUFFIX = "（AI翻译）"
 # 仅翻译影视条目；提示词针对剧情类元数据，用于专辑、图片或人物只会产生错误译名
 _TRANSLATABLE_TYPES = frozenset({"Movie", "Series", "Season", "Episode"})
 # 首次翻译后最多再重试的次数，避免 TMDB 始终没有中文资料的条目被无限重试
 _MAX_RETRIES = 4
 _CHINESE_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
-
-
-def remove_server_translate_jobs(
-    scheduler: AsyncIOScheduler | Any | None,
-    server_id: int,
-) -> None:
-    """移除指定媒体服务器尚未执行的全部定时 LLM 翻译及重试任务。
-
-    Args:
-        scheduler: APScheduler 调度器实例；为 ``None`` 时安全跳过。
-        server_id: 目标媒体服务器 ID。
-    """
-    if scheduler is None:
-        return
-    prefix = f"{TRANSLATE_JOB_PREFIX}{server_id}_"
-    for job in list(scheduler.get_jobs()):
-        job_id = getattr(job, "id", "")
-        if isinstance(job_id, str) and job_id.startswith(prefix):
-            with contextlib.suppress(JobLookupError, Exception):
-                if scheduler.get_job(job_id) is not None:
-                    scheduler.remove_job(job_id)
 
 
 async def _emit_translator_error(
@@ -143,7 +121,7 @@ async def translate_media_item(server_id: int, item_id: str, attempt: int = 0) -
         item_id: 媒体项 ID。
         attempt: 此前已重试的次数。
     """
-    app = resolve_active_app()
+    app = find_current_app()
     if app is None:
         logger.warning(
             "应用尚未初始化，跳过翻译任务: server_id={}, item_id={}", server_id, item_id
@@ -341,7 +319,7 @@ async def add_translate_media_item(
         days (int): 延迟天数。
         attempt (int): 此前已重试的次数。
     """
-    app = resolve_active_app()
+    app = find_current_app()
     if app is None:
         return
     scheduler: AsyncIOScheduler | None = getattr(app.state, "scheduler", None)
@@ -367,7 +345,7 @@ async def cancel_translate_media_item(server_id: int, item_id: str) -> None:
         server_id (int): 服务器 ID。
         item_id (str): 媒体项的唯一标识符。
     """
-    app = resolve_active_app()
+    app = find_current_app()
     if app is None:
         return
     scheduler: AsyncIOScheduler | None = getattr(app.state, "scheduler", None)

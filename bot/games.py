@@ -15,7 +15,8 @@ from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
 from models.orm import GameType
 from repositories.config_repo import ConfigRepository
-from services.game_service import GameService, extract_message_topic_id
+from services.game_service import GameService
+from services.games.common import extract_message_topic_id
 from services.score_service import resolve_telegram_display_name
 
 settings = get_settings()

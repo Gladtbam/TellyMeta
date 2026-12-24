@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import sys
 import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -18,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telethon.errors import MessageNotModifiedError, RPCError
 
 from clients.base_client import BaseClient
+from core.app_context import find_current_app
 from core.config import get_settings
 from core.time_utils import to_utc, utc_now
 from models.events import (
@@ -67,20 +67,8 @@ _ERROR_TO_RECOVERY_MAP: dict[NotificationEvent, NotificationEvent] = {
     err_event: rec_event for rec_event, err_event in _RECOVERY_CLEAR_MAP.items()
 }
 
-
 _DISPLAY_NAME_CACHE_SECONDS = 3600.0
 _NAME_LOOKUP_SECONDS = 5.0
-
-
-def resolve_active_app() -> Any | None:
-    """安全读取已加载的全局 FastAPI 应用实例，未初始化或隔离测试时返回 None。"""
-    main_mod = sys.modules.get("main")
-    if main_mod is None:
-        return None
-    app = getattr(main_mod, "app", None)
-    if app is None or getattr(app, "state", None) is None:
-        return None
-    return app
 
 
 async def resolve_tg_display_name(app: Any, user_id: int | None) -> str:
@@ -227,9 +215,9 @@ async def emit_notification_safely(
 ) -> bool:
     """发射通知，应用未就绪或发射失败时仅记录日志，供不应因通知失败而中断的流程使用。
 
-    ``app`` 为 ``None`` 时使用已加载的主应用实例。
+    ``app`` 为 ``None`` 时使用当前运行的应用实例。
     """
-    target_app = app if app is not None else resolve_active_app()
+    target_app = app if app is not None else find_current_app()
     if getattr(target_app, "state", None) is None:
         return False
     try:

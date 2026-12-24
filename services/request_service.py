@@ -53,7 +53,7 @@ from services.notification_service import (
     resolve_tg_display_name,
     resolve_tg_username,
 )
-from services.user_service import Result
+from services.result import Result
 
 settings = get_settings()
 

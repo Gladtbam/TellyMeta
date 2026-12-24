@@ -20,7 +20,7 @@ from models.sonarr import SeriesResource
 from repositories.binding_repo import BindingRepository
 from repositories.config_repo import ConfigRepository
 from repositories.server_repo import ServerRepository
-from services.user_service import Result
+from services.result import Result
 
 settings = get_settings()
 

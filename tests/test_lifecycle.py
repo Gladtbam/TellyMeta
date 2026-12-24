@@ -14,7 +14,7 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 
-import core.lifespan
+import bootstrap.lifespan
 from core.database import async_session
 from models.orm import ServerInstance
 from tests.support import AppEnv, FakeTelegram
@@ -27,7 +27,7 @@ STARTUP_TIMEOUT_SECONDS = 60
 async def test_startup_loads_servers_and_shutdown_releases_them(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.setattr(core.lifespan, "TelethonClientWarper", FakeTelegram)
+    monkeypatch.setattr(bootstrap.lifespan, "TelethonClientWarper", FakeTelegram)
     kinds = ("emby", "jellyfin", "sonarr", "radarr", "qbittorrent")
     async with async_session() as session:
         session.add_all(
@@ -44,7 +44,7 @@ async def test_startup_loads_servers_and_shutdown_releases_them(
         await session.commit()
 
     app = FastAPI()
-    async with core.lifespan.lifespan(app):
+    async with bootstrap.lifespan.lifespan(app):
         maps = ("media_clients", "sonarr_clients", "radarr_clients", "qb_clients")
         clients = [c for name in maps for c in getattr(app.state, name).values()]
         assert len(clients) == len(kinds), "路径映射损坏不应影响服务器加载"

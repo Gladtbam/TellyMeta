@@ -1,14 +1,15 @@
 from fastapi import FastAPI
 
-from core.config import get_settings, setup_logging
+from bootstrap.initialization import run_db_migrations
+from bootstrap.lifespan import lifespan
+from core.config import get_settings
 from core.errors import register_exception_handlers
-from core.initialization import run_db_migrations
-from core.lifespan import lifespan
-from core.request_guard import RequestGuard
+from core.log_setup import setup_logging
 from core.static_files import mount_miniapp
 from routes.health import router as health_router
 from routes.member_services_api import router as member_services_router
 from routes.miniapp_api import router as miniapp_router
+from routes.request_guard import RequestGuard
 from routes.settings_api import router as settings_router
 from routes.trash_guides_api import router as trash_guides_router
 from routes.webhooks import router as webhooks_router

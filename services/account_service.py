@@ -7,23 +7,23 @@ from loguru import logger
 from sqlalchemy.exc import SQLAlchemyError
 
 from core.media_utils import get_account_lock
-from core.scheduler_jobs import remove_account_lifecycle_jobs
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local
 from models.orm import ScoreReason
 from repositories.config_repo import ConfigRepository
 from services.accounts.lifecycle import AccountLifecycle
 from services.accounts.registration import AccountRegistration
-from services.media_service import (
+from services.external_accounts import (
     compute_external_disabled_state,
     delete_external_account,
     sync_external_disabled_state,
 )
+from services.job_schedule import remove_account_lifecycle_jobs
 from services.notification_renderer import (
     EffectiveEconomyContext,
     SelfActionReceiptPayload,
 )
-from services.user_service import Result
+from services.result import Result
 
 
 class AccountService(AccountRegistration, AccountLifecycle):

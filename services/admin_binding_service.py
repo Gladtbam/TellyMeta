@@ -13,16 +13,16 @@ from loguru import logger
 from sqlalchemy.exc import IntegrityError
 
 from core.media_utils import get_account_lock, media_ids_match
-from core.scheduler_jobs import schedule_account_lifecycle_jobs
 from models.orm import MEDIA_SERVER_TYPES
 from models.schemas import MediaAdminAccountDto
 from repositories.media_repo import MediaRepository
 from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
 from services.account_service import AccountService
+from services.job_schedule import schedule_account_lifecycle_jobs
 from services.notification_renderer import AdminUserActionPayload
 from services.notification_service import emit_notification_safely
-from services.user_service import Result
+from services.result import Result
 
 if TYPE_CHECKING:
     from fastapi import FastAPI

@@ -7,10 +7,10 @@
 import runpy
 from pathlib import Path
 
-import core.lifespan
+import bootstrap.lifespan
 from tests.support import FakeTelegram
 
 if __name__ == "__main__":
-    core.lifespan.TelethonClientWarper = FakeTelegram  # type: ignore[assignment,misc]
+    bootstrap.lifespan.TelethonClientWarper = FakeTelegram  # type: ignore[assignment,misc]
     entry_point = Path(__file__).resolve().parent.parent / "main.py"
     runpy.run_path(str(entry_point), run_name="__main__")

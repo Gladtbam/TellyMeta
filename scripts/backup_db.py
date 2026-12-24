@@ -9,7 +9,7 @@
 import asyncio
 import sys
 
-from core.backup import BackupError, backup_database, get_copy_dir
+from services.backup_service import BackupError, backup_database, get_copy_dir
 
 
 def main() -> None:

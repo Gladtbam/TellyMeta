@@ -11,8 +11,8 @@ from sqlalchemy import NullPool, select
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from core.database import async_session
-from core.scheduler_jobs import SCORE_RECORD_RETENTION, cleanup_score_records
 from core.time_utils import utc_now
+from jobs.maintenance import SCORE_RECORD_RETENTION, cleanup_score_records
 from models.orm import ScoreReason, ScoreRecord, TelegramUser
 from repositories.config_repo import ConfigRepository
 from repositories.score_repo import ScoreRepository

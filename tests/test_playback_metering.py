@@ -7,16 +7,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from clients.media_service import ActiveSession
 from models.jellyfin_webhook import PlaybackEvent
 from models.nginx import Nginx
 from repositories.config_repo import ConfigRepository
 from services import traffic_service
-from services.media_service import ActiveSession
 from services.traffic_service import TrafficService
-from services.watch_time_service import (
-    WatchTimeService,
-    normalize_jellyfin_playback_event,
-)
+from services.watch_time.events import normalize_jellyfin_playback_event
+from services.watch_time_service import WatchTimeService
 
 QUERY = "?DeviceId=dev&PlaySessionId=ps&api_key=token"
 

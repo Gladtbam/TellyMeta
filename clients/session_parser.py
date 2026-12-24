@@ -8,9 +8,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, TypeAdapter
 
+from clients.media_service import ActiveSession, MediaDevice
 from core.media_utils import AUTH_TOKEN_RE
 from core.media_utils import clean_str as _clean_str
-from services.media_service import ActiveSession, MediaDevice
 
 _SESSION_TOKEN_KEYS: tuple[str, ...] = (
     "AccessToken",

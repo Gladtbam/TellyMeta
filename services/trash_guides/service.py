@@ -9,7 +9,6 @@ import httpx2
 from fastapi import FastAPI
 from loguru import logger
 from pydantic import BaseModel
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from clients.arr_client import ArrClient
@@ -36,6 +35,7 @@ from models.trash_guides import (
     TrashSyncSettings,
 )
 from repositories.config_repo import ConfigRepository
+from repositories.trash_repo import TrashSyncRepository
 from services.notification_renderer import (
     TrashGuidesRecoveredPayload,
     TrashGuidesUnsupportedPayload,
@@ -110,6 +110,7 @@ class TrashGuidesService:
     def __init__(self, app: FastAPI, session: AsyncSession) -> None:
         self.app = app
         self.session = session
+        self.repo = TrashSyncRepository(session)
         self.store: GuideStore = get_guide_store(app)
 
     # --- 选择 ---
@@ -118,7 +119,7 @@ class TrashGuidesService:
         """返回同步页面需要的全部数据；服务器离线时仍可查看已保存的选择。"""
         server = await self._get_server(server_id)
         guide = await self.store.load()
-        sync = await self.session.get(TrashSync, server_id)
+        sync = await self.repo.get(server_id)
         profiles: list[TrashServerProfileDto] = []
         server_error = ""
         try:
@@ -321,7 +322,7 @@ class TrashGuidesService:
         return server
 
     async def _get_sync(self, server_id: int) -> TrashSync:
-        sync = await self.session.get(TrashSync, server_id)
+        sync = await self.repo.get(server_id)
         if sync is None:
             sync = TrashSync(server_id=server_id, settings_json="{}", managed_json="{}")
             self.session.add(sync)
@@ -353,7 +354,7 @@ async def check_for_updates(app: FastAPI) -> None:
     async with async_session() as session:
         syncs = [
             sync
-            for sync in await session.scalars(select(TrashSync))
+            for sync in await TrashSyncRepository(session).list_all()
             if _load_settings(sync) != TrashSyncSettings()
         ]
         if not syncs:

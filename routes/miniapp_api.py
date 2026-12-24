@@ -11,25 +11,14 @@ from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Requ
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bot.media import run_subtitle_upload_flow
 from clients.radarr_client import RadarrClient
 from clients.sonarr_client import SonarrClient
 from core.database import get_db
-from core.dependencies import (
-    get_radarr_clients,
-    get_sonarr_clients,
-    get_telethon_client,
-)
+from core.economy_policy import DEFAULT_TRAFFIC_PACK_UNIT_BYTES
 from core.errors import ApiError
 from core.task_utils import create_background_task
 from core.telegram_manager import TelethonClientWarper
 from core.time_utils import utc_now
-from core.webapp_auth import (
-    get_current_user_id,
-    require_group_member,
-    require_owned_media_account,
-    validate_admin_access,
-)
 from models.schemas import (
     AdminActionResponse,
     AdminTrafficAdjustDto,
@@ -61,13 +50,24 @@ from models.schemas import (
     UserNotificationPreferencesResponse,
     UserNotificationPreferencesUpdateDto,
 )
-from repositories.config_repo import DEFAULT_TRAFFIC_PACK_UNIT_BYTES
+from repositories.binding_repo import BindingRepository
 from repositories.notification_repo import (
     NotificationInboxRepository,
     UserNotificationPreferenceRepository,
 )
 from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
+from routes.auth import (
+    get_current_user_id,
+    require_group_member,
+    require_owned_media_account,
+    validate_admin_access,
+)
+from routes.dependencies import (
+    get_radarr_clients,
+    get_sonarr_clients,
+    get_telethon_client,
+)
 from routes.settings_api import query_recent_ops_logs_page
 from services.account_service import AccountService
 from services.game_service import GameService
@@ -78,6 +78,7 @@ from services.notification_service import (
 )
 from services.request_service import RequestService
 from services.score_service import resolve_telegram_display_name
+from services.subtitle_upload import run_subtitle_upload_flow
 from services.user_service import UserService
 from services.verification_service import VerificationService
 
@@ -1242,8 +1243,6 @@ async def trigger_upload_subtitle(
 
     if not radarr_clients and not sonarr_clients:
         return {"success": False, "message": "媒体服务器未配置"}
-
-    from repositories.binding_repo import BindingRepository
 
     bindings = await BindingRepository(session).get_by_media_id(server_id)
     has_bound_client = any(

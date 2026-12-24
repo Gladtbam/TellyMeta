@@ -9,11 +9,11 @@ import pytest
 from fastapi import FastAPI
 from telethon.extensions import html as telegram_html
 
-import core.initialization
-import core.lifespan
+import bootstrap.initialization
+import bootstrap.lifespan
 from clients.jellyfin_client import JellyfinClient
-from core.config import setup_logging
 from core.database import async_session
+from core.log_setup import setup_logging
 from core.time_utils import utc_now
 from repositories.config_repo import ConfigRepository
 from services.notification_renderer import (
@@ -92,9 +92,9 @@ async def test_startup_survives_harmful_saved_settings(
     await live_env.update_account(
         9, server_id, expires_at=utc_now() - timedelta(minutes=5)
     )
-    monkeypatch.setattr(core.lifespan, "TelethonClientWarper", FakeTelegram)
+    monkeypatch.setattr(bootstrap.lifespan, "TelethonClientWarper", FakeTelegram)
     app = FastAPI()
-    async with core.lifespan.lifespan(app):
+    async with bootstrap.lifespan.lifespan(app):
         assert app.state.scheduler.running
         assert app.state.ai_client is None
         jobs = {job.id for job in app.state.scheduler.get_jobs()}
@@ -212,12 +212,12 @@ async def test_old_plaintext_is_purged_after_a_crash(
         calls += 1
         return next(results)
 
-    monkeypatch.setattr(core.initialization, "_purge_sqlite_free_pages", purge)
+    monkeypatch.setattr(bootstrap.initialization, "_purge_sqlite_free_pages", purge)
     key = ConfigRepository.KEY_SECRET_PURGE_PENDING
     await save({key: "true"})
     for expected in (1, 2, 2):
         ConfigRepository.cache.pop(key, None)  # 每次启动时缓存都是空的
-        await core.initialization._purge_old_secrets()
+        await bootstrap.initialization._purge_old_secrets()
         assert calls == expected
 
 

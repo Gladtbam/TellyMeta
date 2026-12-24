@@ -16,8 +16,8 @@ from core.economy_policy import (
     BYTES_PER_GIB,
     DEFAULT_TRAFFIC_PACK_COST_SCORE,
     DEFAULT_TRAFFIC_PACK_SIZE_GIB,
+    DEFAULT_TRAFFIC_PACK_UNIT_BYTES,
 )
-from core.user_policy import DefaultUserPolicySpec
 from models.events import (
     ADMIN_DM_ALLOWED_CATEGORIES,
     GLOBAL_ROUTE_CATEGORIES,
@@ -28,7 +28,7 @@ from models.events import (
     get_optional_events_for_category,
 )
 from models.orm import RegistrationMode, ScoreReason
-from repositories.config_repo import DEFAULT_TRAFFIC_PACK_UNIT_BYTES
+from models.user_policy import DefaultUserPolicySpec
 
 DefaultUserPolicyDto = DefaultUserPolicySpec
 

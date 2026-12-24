@@ -14,7 +14,7 @@ from services.notification_renderer import (
     ScoreLeaderboardEntry,
     ScoreSettlementReportPayload,
 )
-from services.user_service import Result
+from services.result import Result
 
 
 @dataclass

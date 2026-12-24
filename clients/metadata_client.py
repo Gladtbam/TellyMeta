@@ -7,7 +7,7 @@ from loguru import logger
 from pydantic import BaseModel
 
 from clients.base_client import AuthenticatedClient, RateLimiter
-from services.cache_service import CacheService
+from repositories.cache_repo import ApiCacheRepository
 
 _MAX_RATE_LIMIT_RETRIES = 5
 
@@ -60,11 +60,11 @@ async def fetch_with_cache[ModelT: BaseModel](
     fetch: Callable[[], Awaitable[ModelT | None]],
 ) -> ModelT | None:
     """优先读取缓存；未命中时执行 ``fetch`` 并仅缓存非空结果。"""
-    cached = await CacheService.get(key, model)
+    cached = await ApiCacheRepository.get(key, model)
     if isinstance(cached, model):
         logger.debug("缓存命中：{}", key)
         return cached
     result = await fetch()
     if result:
-        await CacheService.set(key, result, ttl)
+        await ApiCacheRepository.set(key, result, ttl)
     return result

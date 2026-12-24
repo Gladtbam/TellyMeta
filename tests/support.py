@@ -30,6 +30,7 @@ from telethon.tl.types import User
 import core.task_utils as task_utils
 from clients.emby_client import EmbyClient
 from clients.jellyfin_client import JellyfinClient
+from core.app_context import set_current_app
 from core.config import get_settings
 from core.database import Base, async_session
 from core.telegram_manager import ChatAdmin
@@ -511,9 +512,11 @@ async def open_app_env(directory: Path) -> AsyncIterator[AppEnv]:
             ConfigRepository.KEY_ENABLE_POINTS_RENEW: "true",
         }
     )
+    set_current_app(app)
     try:
         yield env
     finally:
+        set_current_app(None)
         runtime = getattr(app.state, "notification_runtime", None)
         if runtime is not None:
             await runtime.stop(drain_timeout=1)

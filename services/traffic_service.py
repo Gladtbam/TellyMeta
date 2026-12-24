@@ -15,18 +15,19 @@ from urllib.parse import urlparse
 from httpx2 import HTTPError
 from loguru import logger
 from pydantic import ValidationError
-from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from clients.media_service import MediaService
 from core.database import async_session
 from core.economy_policy import calculate_traffic_balances
-from core.media_utils import expand_media_id_candidates, get_account_lock
+from core.media_utils import get_account_lock
 from models.nginx import Nginx, UrlInfo, format_traffic_bytes
-from models.orm import MEDIA_SERVER_TYPES, MediaUser, ServerInstance
+from models.orm import MediaUser, ServerInstance
 from repositories.config_repo import ConfigRepository
-from services.media_service import (
-    MediaService,
+from repositories.media_repo import MediaRepository
+from repositories.server_repo import ServerRepository
+from services.external_accounts import (
     compute_external_disabled_state,
     sync_external_disabled_state,
 )
@@ -422,11 +423,7 @@ class TrafficService(asyncio.DatagramProtocol):
                 return
 
             async with self._session_factory() as session:
-                stmt = select(ServerInstance).where(
-                    ServerInstance.server_type.in_(MEDIA_SERVER_TYPES),
-                    ServerInstance.is_enabled.is_(True),
-                )
-                servers = list((await session.execute(stmt)).scalars().all())
+                servers = await ServerRepository(session).get_enabled_media_servers()
 
             by_id: dict[int, ServerInstance] = {}
             by_name: dict[str, ServerInstance] = {}
@@ -662,19 +659,11 @@ class TrafficService(asyncio.DatagramProtocol):
         """
         account_deltas: dict[tuple[int, int], tuple[int, tuple[int, str]]] = {}
         async with self._session_factory() as session:
+            media_repo = MediaRepository(session)
             for (server_id, media_user_id), delta_bytes in batch.items():
                 if delta_bytes <= 0:
                     continue
-                candidates = expand_media_id_candidates(media_user_id)
-                lookup_stmt = (
-                    select(MediaUser.id)
-                    .where(
-                        MediaUser.server_id == server_id,
-                        MediaUser.media_id.in_(candidates),
-                    )
-                    .limit(1)
-                )
-                user_id = (await session.execute(lookup_stmt)).scalar_one_or_none()
+                user_id = await media_repo.find_user_id(server_id, media_user_id)
                 if user_id is None:
                     continue
                 acct_key = (user_id, server_id)
@@ -763,18 +752,14 @@ class TrafficService(asyncio.DatagramProtocol):
         session: AsyncSession, user_id: int, server_id: int, *, force: bool
     ) -> tuple[ServerInstance, MediaUser] | None:
         """读取待刷盘账号的最新快照；服务器停止计量或账号已删除时返回 ``None``。"""
-        server = await session.get(ServerInstance, server_id, populate_existing=True)
+        server = await ServerRepository(session).get_by_id(server_id, fresh=True)
         if server is None or (
             not force and not (server.is_enabled and server.enable_traffic)
         ):
             return None
-        media_user = (
-            await session.execute(
-                select(MediaUser)
-                .where(MediaUser.id == user_id, MediaUser.server_id == server_id)
-                .execution_options(populate_existing=True)
-            )
-        ).scalar_one_or_none()
+        media_user = await MediaRepository(session).get_by_id(
+            user_id, server_id, fresh=True
+        )
         return None if media_user is None else (server, media_user)
 
     async def _enforce_quota(

@@ -9,12 +9,15 @@ from enum import StrEnum
 from random import randint
 from typing import TYPE_CHECKING, Any, Literal
 
+from core.time_utils import to_utc, utc_now
+
 if TYPE_CHECKING:
     from models.orm import MediaUser, ServerInstance
 
 BYTES_PER_GIB = 1024**3
 DEFAULT_TRAFFIC_PACK_COST_SCORE = 50
 DEFAULT_TRAFFIC_PACK_SIZE_GIB = 10.0
+DEFAULT_TRAFFIC_PACK_UNIT_BYTES = round(DEFAULT_TRAFFIC_PACK_SIZE_GIB * BYTES_PER_GIB)
 
 PricingMode = Literal["fixed", "ratio"]
 
@@ -622,7 +625,6 @@ def expiry_target_tier(
     advance_days: int,
 ) -> int:
     """评估延寿/续期码目标账号的紧急程度梯队（0=已过期/封禁，1=临近到期，2=常规有效）。"""
-    from core.time_utils import to_utc
 
     expires_utc = to_utc(expires_at)
     now_utc = to_utc(now)
@@ -763,7 +765,6 @@ def evaluate_points_discount(
     Returns:
         包含开关状态、当前是否生效、是否待开始、折数与各作用域开关的快照对象。
     """
-    from core.time_utils import to_utc, utc_now
 
     current_now = to_utc(now) if now is not None else utc_now()
     enabled = bool(points_cfg.get("points_discount_enabled", False))

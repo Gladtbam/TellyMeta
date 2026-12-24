@@ -17,8 +17,8 @@ from core.config import get_settings
 from core.database import async_session
 from models.schemas import ServerCreate, ServerUpdate
 from services import server_clients
+from services.result import Result
 from services.server_service import ServerService
-from services.user_service import Result
 from tests.support import AppEnv
 
 CLIENT_MAPS = {

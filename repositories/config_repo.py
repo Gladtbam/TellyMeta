@@ -4,13 +4,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.crypto import decrypt_secret, encrypt_secret
-from core.economy_policy import (
-    BYTES_PER_GIB,
-    DEFAULT_TRAFFIC_PACK_SIZE_GIB,
-)
+from core.economy_policy import evaluate_points_discount
 from models.orm import BotConfiguration
-
-DEFAULT_TRAFFIC_PACK_UNIT_BYTES = round(DEFAULT_TRAFFIC_PACK_SIZE_GIB * BYTES_PER_GIB)
 
 
 class TrafficConfigDict(TypedDict):
@@ -747,7 +742,6 @@ class ConfigRepository:
 
     async def get_points_discount_snapshot(self):
         """读取最新配置并计算当前积分限时折扣生效快照。"""
-        from core.economy_policy import evaluate_points_discount
 
         points_enabled = await self.is_points_enabled()
         points_cfg = await self.get_points_config()

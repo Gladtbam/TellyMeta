@@ -6,12 +6,9 @@ from enum import StrEnum
 
 from loguru import logger
 
+from clients.media_service import MediaService
 from core.economy_policy import evaluate_traffic_pack_access, is_auto_renew_open
 from core.media_utils import get_account_lock
-from core.scheduler_jobs import (
-    schedule_account_lifecycle_jobs,
-    schedule_traffic_unsuspend_retry,
-)
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local
 from models.orm import MediaUser, ScoreReason, ServerInstance
@@ -19,18 +16,21 @@ from models.protocols import User
 from repositories.config_repo import ConfigRepository
 from services.accounts.base import ADMIN_BOUND_REJECTION, PendingNotification
 from services.accounts.traffic import AccountTraffic
-from services.media_service import (
-    MediaService,
+from services.external_accounts import (
     compute_external_disabled_state,
     sync_external_disabled_state,
+)
+from services.job_schedule import (
+    schedule_account_lifecycle_jobs,
+    schedule_traffic_unsuspend_retry,
 )
 from services.notification_renderer import (
     AutoRenewSuccessPayload,
     EffectiveEconomyContext,
     SelfActionReceiptPayload,
 )
-from services.user_service import Result
-from services.watch_time_service import evaluate_watch_time_renewal
+from services.result import Result
+from services.watch_time.renewal import evaluate_watch_time_renewal
 
 
 class RenewalFailure(StrEnum):

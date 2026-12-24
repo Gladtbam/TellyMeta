@@ -10,9 +10,9 @@ from loguru import logger
 from pydantic import BaseModel, TypeAdapter
 
 from clients.api_key_client import ApiKeyClient
+from clients.media_service import ActiveSession, MediaDevice, MediaService
 from clients.session_parser import parse_active_sessions, parse_user_devices
 from models.protocols import BaseItem, DeviceInfo, Library, User
-from services.media_service import ActiveSession, MediaDevice, MediaService
 
 _PASSWORD_ALPHABET = string.ascii_letters + string.digits
 _PASSWORD_LENGTH = 12

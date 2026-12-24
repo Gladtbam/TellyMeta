@@ -29,7 +29,7 @@ from services.notification_service import (
     resolve_tg_display_name,
     resolve_tg_display_names,
 )
-from services.user_service import Result
+from services.result import Result
 
 MAX_OPEN_ISSUES_PER_USER = 5
 _LIST_LIMIT = 50

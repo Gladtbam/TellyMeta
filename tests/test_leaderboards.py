@@ -11,11 +11,11 @@ import pytest
 from sqlalchemy import NullPool, update
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from core import scheduler_jobs
 from core.config import get_settings
 from core.database import async_session
-from core.scheduler_jobs import get_ops_schedule_overrides, post_watch_time_leaderboard
 from core.time_utils import to_utc
+from jobs.community import post_watch_time_leaderboard
+from jobs.registry import SCHEDULER_JOBS_REGISTRY
 from models.orm import (
     GameAwardRecord,
     GameRound,
@@ -28,6 +28,7 @@ from repositories import leaderboard_repo as stats
 from repositories.config_repo import ConfigRepository
 from repositories.leaderboard_repo import LeaderboardRepository, Ranking
 from services import leaderboard_service
+from services.job_schedule import get_ops_schedule_overrides
 from services.leaderboard_service import LeaderboardService
 from services.notification_service import NotificationService
 from tests.deployment import Deployment
@@ -446,5 +447,5 @@ async def test_queries_on_every_database(deployment: Deployment):
 
 
 def test_job_is_registered():
-    jobs = {job.kwargs["id"]: job for job in scheduler_jobs.SCHEDULER_JOBS_REGISTRY}
+    jobs = {job.kwargs["id"]: job for job in SCHEDULER_JOBS_REGISTRY}
     assert set(get_ops_schedule_overrides()) <= set(jobs)

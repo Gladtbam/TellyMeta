@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from httpx2 import HTTPError, HTTPStatusError
 from sqlalchemy.ext.asyncio.session import AsyncSession
 
+from clients.media_service import MediaService
 from core.time_utils import to_utc, utc_now
 from models.orm import ServerInstance
 from models.protocols import User
@@ -17,7 +18,6 @@ from repositories.config_repo import ConfigRepository
 from repositories.media_repo import MediaRepository
 from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
-from services.media_service import MediaService
 from services.notification_renderer import NotificationPayload
 from services.notification_service import (
     emit_notification_safely,

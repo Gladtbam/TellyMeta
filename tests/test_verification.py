@@ -16,10 +16,10 @@ from telethon.tl.types import (
 import main
 from bot.games import chest_claim_callback_handler
 from bot.system import user_join_handler
-from bot.utils import generate_captcha
 from core.database import async_session
 from core.telegram_manager import TelethonClientWarper
 from repositories.verification_repo import VerificationRepository
+from services.captcha import generate_captcha
 from services.verification_service import VerificationService, kick_unverified_user
 from tests.support import AppEnv, FakeTelegram, login
 

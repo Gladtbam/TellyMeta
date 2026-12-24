@@ -6,6 +6,7 @@ from pydantic import BaseModel, TypeAdapter
 
 from clients.base_client import list_parser
 from clients.media_server_client import MediaServerClient, generate_password
+from clients.media_service import MediaDevice
 from models.emby import (
     BaseItemDto,
     DeviceInfo,
@@ -18,7 +19,6 @@ from models.emby import (
     UserPolicy,
     VirtualFolderInfo,
 )
-from services.media_service import MediaDevice
 
 
 class _DevicePage(BaseModel):

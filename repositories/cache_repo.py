@@ -16,8 +16,8 @@ from models.orm import ApiCache
 T = TypeVar("T", bound=BaseModel)
 
 
-class CacheService:
-    """缓存服务"""
+class ApiCacheRepository:
+    """外部接口响应缓存；自行管理会话，数据库出错时按未命中处理。"""
 
     @overload
     @staticmethod

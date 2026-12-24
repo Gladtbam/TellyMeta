@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import core.database as _db_module
 from core.crypto import hash_token
-from models.orm import ServerInstance, UsedVerification
+from models.orm import MEDIA_SERVER_TYPES, ServerInstance, UsedVerification
 
 _ORIG_DB_ASYNC_SESSION = _db_module.async_session
 
@@ -95,6 +95,15 @@ class ServerRepository:
             select(ServerInstance)
             .where(ServerInstance.is_enabled.is_(True))
             .order_by(ServerInstance.priority.desc())
+        )
+        result = await self.session.execute(stmt)
+        return result.scalars().all()
+
+    async def get_enabled_media_servers(self) -> Sequence[ServerInstance]:
+        """获取所有启用的 Emby / Jellyfin 服务器"""
+        stmt = select(ServerInstance).where(
+            ServerInstance.server_type.in_(MEDIA_SERVER_TYPES),
+            ServerInstance.is_enabled.is_(True),
         )
         result = await self.session.execute(stmt)
         return result.scalars().all()
