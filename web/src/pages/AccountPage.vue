@@ -20,6 +20,7 @@ import AppSection from '@/components/AppSection.vue'
 import CopyCell from '@/components/CopyCell.vue'
 import MeterCell from '@/components/MeterCell.vue'
 import PriceTag from '@/components/PriceTag.vue'
+import ServerTypeCell from '@/components/ServerTypeCell.vue'
 import StateView from '@/components/StateView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import SwitchCell from '@/components/SwitchCell.vue'
@@ -237,8 +238,13 @@ const removeAccount = () =>
       </AppSection>
 
       <AppSection title="登录信息">
+        <ServerTypeCell :type="account.server_type" />
+        <CopyCell
+          :title="`${account.server_type} 地址`"
+          :value="account.server_url"
+          :notice="`已复制地址，播放器中请选 ${account.server_type}`"
+        />
         <CopyCell title="用户名" :value="account.media_name" notice="已复制用户名" />
-        <CopyCell :title="`${account.server_type} 地址`" :value="account.server_url" notice="已复制地址" />
         <AppCell title="有效期至" :value="accountExpiry(account)" />
       </AppSection>
 

@@ -8,6 +8,7 @@ import AppSection from '@/components/AppSection.vue'
 import BottomSheet from '@/components/BottomSheet.vue'
 import NumberField from '@/components/NumberField.vue'
 import QuickValues from '@/components/QuickValues.vue'
+import ServerLogo from '@/components/ServerLogo.vue'
 import StateView from '@/components/StateView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import SwitchCell from '@/components/SwitchCell.vue'
@@ -197,6 +198,7 @@ const submitTraffic = () =>
         <div v-for="account in user.media_accounts" :key="account.server_id" class="account">
           <div class="account__head">
             <h3 class="account__name">
+              <ServerLogo :type="account.server_type" :size="22" />
               {{ account.server_name }} <small>{{ account.server_type }}</small>
             </h3>
             <StatusBadge :tone="accountTone(account)">{{ accountStatus(account) }}</StatusBadge>

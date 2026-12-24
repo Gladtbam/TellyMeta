@@ -37,7 +37,7 @@ async def build_overview(app: Any, session: AsyncSession) -> OverviewDto:
     followers = await requests.count_followers([req.id for req in pending])
     totals = await repo.sum_by_server()
     servers = [
-        (server.id, server.name)
+        (server.id, server.name, server.server_type)
         for server in await ServerRepository(session).get_all_enabled()
         if server.server_type in MEDIA_SERVER_TYPES
     ]
@@ -76,15 +76,16 @@ async def build_overview(app: Any, session: AsyncSession) -> OverviewDto:
     )
     # 探测媒体服务器期间不占用数据库连接
     await session.rollback()
-    online = await probe_servers(app, [server_id for server_id, _ in servers])
+    online = await probe_servers(app, [server_id for server_id, _, _ in servers])
     overview.servers = [
         OverviewServerDto(
             id=server_id,
             name=name,
+            server_type=server_type,
             is_online=online[server_id],
             account_count=totals.get(server_id, (0, 0))[0],
             cycle_traffic_bytes=totals.get(server_id, (0, 0))[1],
         )
-        for server_id, name in servers
+        for server_id, name, server_type in servers
     ]
     return overview

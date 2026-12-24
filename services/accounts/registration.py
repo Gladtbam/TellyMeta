@@ -24,6 +24,7 @@ from models.user_policy import (
 )
 from repositories.config_repo import ConfigRepository
 from services.accounts.external_verification import ExternalVerification
+from services.accounts.login_info import render_login_info
 from services.accounts.permissions import AccountPermissions
 from services.job_schedule import schedule_account_lifecycle_jobs
 from services.notification_renderer import (
@@ -178,7 +179,7 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
                 )
             is_name_free = True
             media_user_dto, pw = await media_service.create(username)
-            if not media_user_dto or not media_user_dto.Id:
+            if not media_user_dto or not media_user_dto.Id or pw is None:
                 await self._rollback_registration_cost(
                     user_id,
                     server_id,
@@ -291,10 +292,7 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
             TelegramMessage.render_markdown(t"""\
             🎉 **注册成功！**
 
-            服务器: `{server.name}`
-            地址: `{server.url}`
-            用户名: `{username}`
-            密码: `{pw}`
+            {render_login_info(server, username, pw):raw}
 
             有效期至: {format_local(media_user.expires_at, "%Y-%m-%d")}
             请尽快登录并修改密码，祝您观影愉快！

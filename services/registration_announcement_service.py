@@ -12,7 +12,12 @@ from telethon import Button, errors
 from core.config import get_settings
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local, utc_now
-from models.orm import MEDIA_SERVER_TYPES, RegistrationMode, ServerInstance, ServerType
+from models.orm import (
+    MEDIA_SERVER_LABELS,
+    MEDIA_SERVER_TYPES,
+    RegistrationMode,
+    ServerInstance,
+)
 from repositories.server_repo import ServerRepository
 from services.job_schedule import (
     remove_registration_close_job,
@@ -90,11 +95,9 @@ def is_server_open_for_announcement(
 
 def _server_type_label(server_type: str | None) -> str:
     """将内部服务器类型值转为展示文案。"""
-    if server_type == ServerType.EMBY:
-        return "Emby"
-    if server_type == ServerType.JELLYFIN:
-        return "Jellyfin"
-    return str(server_type or "媒体服务器")
+    if not server_type:
+        return "媒体服务器"
+    return MEDIA_SERVER_LABELS.get(server_type, server_type)
 
 
 def _build_register_buttons() -> list[list[Any]] | None:

@@ -239,6 +239,11 @@ button.cell:not(:disabled):active {
   font-size: 0.8125rem;
 }
 
+.cell__subtitle strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
 .cell__value {
   flex: 0 1 auto;
   max-width: 60%;

@@ -18,7 +18,7 @@ from tests.support import GIB, MEDIA_KINDS, NSFW_LIBRARY, AppEnv
 
 
 def new_password(result: Any) -> str:
-    match = re.search(r"`([^`]+)`", result.message)
+    match = re.search(r"密码: `([^`]+)`", result.message)
     assert match, result.message
     return match[1]
 

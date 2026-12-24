@@ -3534,6 +3534,8 @@ export interface components {
             name: string;
             /** Is Online */
             is_online: boolean;
+            /** Server Type */
+            server_type: string;
             /** Account Count */
             account_count: number;
             /** Cycle Traffic Bytes */

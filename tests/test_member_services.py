@@ -487,6 +487,7 @@ async def test_overview_counts_every_account_once(town: Community):
         {
             "id": town.server_id,
             "name": "影院",
+            "server_type": "emby",
             "is_online": True,
             "account_count": 8,
             "cycle_traffic_bytes": 600,

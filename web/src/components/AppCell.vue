@@ -32,7 +32,9 @@ const attrs = computed(() => {
     class="cell"
     :class="[tone && `cell--${tone}`, { 'is-disabled': disabled }]"
   >
-    <component :is="icon" v-if="icon" class="cell__icon" :size="22" :stroke-width="1.75" aria-hidden="true" />
+    <slot name="icon">
+      <component :is="icon" v-if="icon" class="cell__icon" :size="22" :stroke-width="1.75" aria-hidden="true" />
+    </slot>
     <span class="cell__body">
       <span class="cell__title"><slot>{{ title }}</slot></span>
       <span v-if="subtitle || $slots.subtitle" class="cell__subtitle">

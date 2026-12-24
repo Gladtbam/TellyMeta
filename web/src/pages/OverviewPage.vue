@@ -3,11 +3,13 @@ import { computed } from 'vue'
 import { call } from '@/api/client'
 import AppCell from '@/components/AppCell.vue'
 import AppSection from '@/components/AppSection.vue'
+import ServerLogo from '@/components/ServerLogo.vue'
 import StatGrid from '@/components/StatGrid.vue'
 import StateView from '@/components/StateView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { formatBytes, formatDateTime, formatShortDateTime } from '@/lib/format'
 import { createResource } from '@/lib/resource'
+import { SERVER_TYPE_LABELS } from '@/lib/server'
 
 const { data, error, loading, load } = createResource(() => call('get', '/api/miniapp/admin/overview'))
 void load()
@@ -44,8 +46,12 @@ const moreText = (total: number, shown: number) =>
           :key="server.id"
           :to="`/settings/servers/${server.id}`"
           :title="server.name"
-          :subtitle="`${server.account_count} 个账号 · 本周期流量 ${formatBytes(server.cycle_traffic_bytes)}`"
         >
+          <template #icon><ServerLogo :type="server.server_type" /></template>
+          <template #subtitle>
+            <strong>{{ SERVER_TYPE_LABELS[server.server_type] }}</strong> · {{ server.account_count }} 个账号<br />
+            本周期流量 {{ formatBytes(server.cycle_traffic_bytes) }}
+          </template>
           <template #value>
             <StatusBadge :tone="server.is_online ? 'ok' : 'danger'">{{ server.is_online ? '在线' : '离线' }}</StatusBadge>
           </template>

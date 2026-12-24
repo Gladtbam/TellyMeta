@@ -21,7 +21,11 @@ const { data: issues, error, loading, load } = createResource(() => call('get', 
 void load()
 
 const servers = computed(
-  () => me.data.value?.media_accounts.map((account) => ({ value: account.server_id, label: account.server_name })) ?? [],
+  () =>
+    me.data.value?.media_accounts.map((account) => ({
+      value: account.server_id,
+      label: `${account.server_name}（${account.server_type}）`,
+    })) ?? [],
 )
 const kinds = Object.entries(ISSUE_KINDS).map(([value, label]) => ({ value: value as MediaIssueKind, label }))
 

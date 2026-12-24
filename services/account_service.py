@@ -12,6 +12,7 @@ from core.time_utils import format_local
 from models.orm import ScoreReason
 from repositories.config_repo import ConfigRepository
 from services.accounts.lifecycle import AccountLifecycle
+from services.accounts.login_info import render_login_info
 from services.accounts.registration import AccountRegistration
 from services.external_accounts import (
     compute_external_disabled_state,
@@ -253,8 +254,8 @@ class AccountService(AccountRegistration, AccountLifecycle):
 
             media_name = media_user.media_name
 
+        server = await self.server_repo.get_by_id(server_id, fresh=True)
         if emit_receipt:
-            server = await self.server_repo.get_by_id(server_id, fresh=True)
             await self._emit_notification(
                 SelfActionReceiptPayload(
                     action_type="reset_password",
@@ -268,10 +269,18 @@ class AccountService(AccountRegistration, AccountLifecycle):
                 server_id=server_id,
                 source_key=f"self_reset_password:{user_id}:{server_id}",
             )
+        login_info = (
+            render_login_info(server, media_name, passwd)
+            if server is not None
+            else TelegramMessage.render_markdown(t"密码: `{passwd}`")
+        )
         return Result(
             True,
             TelegramMessage.render_markdown(t"""\
-                密码重置成功！您的新密码是: `{passwd}`
+                🔑 **密码重置成功！**
+
+                {login_info:raw}
+
                 {note}
             """),
         )

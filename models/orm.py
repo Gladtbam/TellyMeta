@@ -32,7 +32,11 @@ class ServerType(StrEnum):
     QBITTORRENT = "qbittorrent"
 
 
-MEDIA_SERVER_TYPES: frozenset[str] = frozenset({ServerType.EMBY, ServerType.JELLYFIN})
+MEDIA_SERVER_LABELS: dict[str, str] = {
+    ServerType.EMBY: "Emby",
+    ServerType.JELLYFIN: "Jellyfin",
+}
+MEDIA_SERVER_TYPES: frozenset[str] = frozenset(MEDIA_SERVER_LABELS)
 
 
 class ScoreReason(StrEnum):

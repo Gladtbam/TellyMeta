@@ -699,6 +699,7 @@ class MediaDeviceDto(BaseModel):
 class OverviewServerDto(ServerStatusDto):
     """运营概览中的媒体服务器"""
 
+    server_type: str
     account_count: int
     cycle_traffic_bytes: int
 

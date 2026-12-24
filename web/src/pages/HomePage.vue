@@ -18,6 +18,7 @@ import type { AvailableServer } from '@/api/types'
 import AppCell from '@/components/AppCell.vue'
 import AppSection from '@/components/AppSection.vue'
 import PriceTag from '@/components/PriceTag.vue'
+import ServerLogo from '@/components/ServerLogo.vue'
 import SignupSheet from '@/components/SignupSheet.vue'
 import StatGrid from '@/components/StatGrid.vue'
 import StateView from '@/components/StateView.vue'
@@ -182,8 +183,12 @@ function redeem() {
           :key="account.server_id"
           :to="`/account/${account.server_id}`"
           :title="account.server_name"
-          :subtitle="`${account.media_name} · ${account.is_admin_bound ? '' : '到期 '}${accountExpiry(account)}`"
         >
+          <template #icon><ServerLogo :type="account.server_type" /></template>
+          <template #subtitle>
+            <strong>{{ account.server_type }}</strong> · {{ account.media_name }}<br />
+            {{ account.is_admin_bound ? '' : '到期 ' }}{{ accountExpiry(account) }}
+          </template>
           <template #value>
             <StatusBadge v-if="offlineServers.has(account.server_id)" tone="danger">服务器离线</StatusBadge>
             <StatusBadge v-else :tone="accountTone(account)">{{ accountStatus(account) }}</StatusBadge>
@@ -199,9 +204,13 @@ function redeem() {
           :key="server.server_id"
           action
           :title="server.server_name"
-          :subtitle="server.can_register ? server.server_type : server.reason || server.server_type"
           @click="openSignup(server)"
         >
+          <template #icon><ServerLogo :type="server.server_type" /></template>
+          <template #subtitle>
+            <strong>{{ server.server_type }}</strong>
+            <template v-if="!server.can_register && server.reason"> · {{ server.reason }}</template>
+          </template>
           <template #value>
             <PriceTag
               v-if="server.requires_points && signupDiscount && server.base_points_cost > server.points_cost"

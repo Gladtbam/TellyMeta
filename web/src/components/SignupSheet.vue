@@ -4,12 +4,14 @@ import { computed, ref, watch } from 'vue'
 import { call } from '@/api/client'
 import type { AvailableServer, UserInfo } from '@/api/types'
 import { useAction } from '@/lib/action'
-import { showResult, showToast } from '@/lib/feedback'
+import { showCredentialResult } from '@/lib/credentials'
+import { showToast } from '@/lib/feedback'
 import { activeDiscount, me } from '@/stores/me'
 import AppCell from './AppCell.vue'
 import AppSection from './AppSection.vue'
 import BottomSheet from './BottomSheet.vue'
 import PriceTag from './PriceTag.vue'
+import ServerTypeCell from './ServerTypeCell.vue'
 
 const props = defineProps<{ server: AvailableServer | null; user: UserInfo }>()
 const open = defineModel<boolean>({ required: true })
@@ -44,7 +46,7 @@ function signup() {
     })
     open.value = false
     void me.load()
-    showResult(result.message, '注册成功')
+    showCredentialResult(result, '注册成功')
   })
 }
 </script>
@@ -53,7 +55,7 @@ function signup() {
   <BottomSheet v-model="open" :title="server ? `注册 ${server.server_name}` : ''">
     <template v-if="server">
       <AppSection>
-        <AppCell title="服务类型" :value="server.server_type" />
+        <ServerTypeCell :type="server.server_type" />
         <AppCell title="服务地址" :subtitle="server.server_url" />
         <AppCell v-if="server.requires_points" title="所需积分">
           <template #value>

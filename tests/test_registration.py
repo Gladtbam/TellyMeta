@@ -397,3 +397,35 @@ async def test_custom_verification_expression(env: AppEnv, site: VerifySite):
     await env.add_user(1, 2)
     assert (await register(env, 1, server_id, "ABC")).success
     assert not (await register(env, 2, server_id, "ABC")).success
+
+
+@pytest.mark.parametrize(
+    ("kind", "right", "wrong"),
+    [("emby", "Emby", "Jellyfin"), ("jellyfin", "Jellyfin", "Emby")],
+)
+async def test_login_messages_say_which_player_type_to_pick(
+    env: AppEnv, kind: str, right: str, wrong: str
+):
+    """名称和域名都看不出类型时，用户在第三方播放器中很容易选错。"""
+    server_id, _ = await env.add_media_server(
+        kind,
+        name="影音站",
+        url="https://media.example.com",
+        registration_mode="open",
+    )
+    await env.add_user(9)
+
+    registered = await env.account_call("register", 9, "nine", server_id)
+    reset = await env.account_call("forget_password", 9, server_id)
+
+    for result in (registered, reset):
+        assert result.success, result.message
+        assert f"类型: **{right}**" in result.message
+        assert f"请选 **{right}**，不要选 {wrong}" in result.message
+        for line in (
+            "服务器: `影音站`",
+            "地址: `https://media.example.com`",
+            "用户名: `nine`",
+        ):
+            assert line in result.message
+        assert "\n    " not in result.message, "模板缩进不应出现在消息中"
