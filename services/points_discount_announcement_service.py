@@ -146,7 +146,9 @@ async def _send_and_pin_discount_announcement(
 
     warning = ""
     try:
-        await telethon_client.pin_message(chat_id, message_id, notify=True)
+        await telethon_client.pin_message(
+            chat_id, message_id, notify=snapshot.pin_notify
+        )
     except Exception as exc:  # pylint: disable=broad-exception-caught
         logger.warning(
             "置顶积分限时折扣公告失败 (chat_id={}, message_id={}): {}",

@@ -150,6 +150,10 @@ class ServerInstance(Base):
     registration_pin_announcement: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False
     )
+    # 置顶上述公告时是否通知所有成员（包括静音了主群的人）
+    registration_pin_notify: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False
+    )
     # 当前生效的开放注册置顶公告所在群组 ID 与消息 ID（关闭后清空）
     registration_pin_chat_id: Mapped[int | None] = mapped_column(
         BigInteger, nullable=True

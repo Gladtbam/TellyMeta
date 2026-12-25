@@ -3763,6 +3763,11 @@ export interface components {
              * @default false
              */
             points_discount_pin_announcement: boolean;
+            /**
+             * Points Discount Pin Notify
+             * @default true
+             */
+            points_discount_pin_notify: boolean;
         };
         /**
          * PointsDiscountInfoDto
@@ -4048,6 +4053,11 @@ export interface components {
              */
             registration_pin_announcement: boolean;
             /**
+             * Registration Pin Notify
+             * @default true
+             */
+            registration_pin_notify: boolean;
+            /**
              * Code Expiry Days
              * @default 30
              */
@@ -4231,6 +4241,11 @@ export interface components {
              * @default false
              */
             registration_pin_announcement: boolean;
+            /**
+             * Registration Pin Notify
+             * @default true
+             */
+            registration_pin_notify: boolean;
             /**
              * Code Expiry Days
              * @default 30
@@ -4421,6 +4436,8 @@ export interface components {
             registration_external_parser?: string | null;
             /** Registration Pin Announcement */
             registration_pin_announcement?: boolean | null;
+            /** Registration Pin Notify */
+            registration_pin_notify?: boolean | null;
             /** Code Expiry Days */
             code_expiry_days?: number | null;
             /** Nsfw Enabled */
@@ -4805,6 +4822,11 @@ export interface components {
              * @default false
              */
             points_discount_pin_announcement: boolean;
+            /**
+             * Points Discount Pin Notify
+             * @default true
+             */
+            points_discount_pin_notify: boolean;
             /**
              * Verification Timeout Minutes
              * @default 5

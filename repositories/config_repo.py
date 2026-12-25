@@ -101,6 +101,7 @@ class ConfigRepository:
     KEY_POINTS_DISCOUNT_APPLY_REQUEST = "points:discount_apply_request"
     KEY_POINTS_DISCOUNT_APPLY_TRAFFIC_PACK = "points:discount_apply_traffic_pack"
     KEY_POINTS_DISCOUNT_PIN_ANNOUNCEMENT = "points:discount_pin_announcement"
+    KEY_POINTS_DISCOUNT_PIN_NOTIFY = "points:discount_pin_notify"
     KEY_POINTS_DISCOUNT_PIN_CHAT_ID = "points:discount_pin_chat_id"
     KEY_POINTS_DISCOUNT_PIN_MESSAGE_ID = "points:discount_pin_message_id"
 
@@ -279,6 +280,7 @@ class ConfigRepository:
             cls.KEY_POINTS_DISCOUNT_APPLY_REQUEST: "false",
             cls.KEY_POINTS_DISCOUNT_APPLY_TRAFFIC_PACK: "false",
             cls.KEY_POINTS_DISCOUNT_PIN_ANNOUNCEMENT: "false",
+            cls.KEY_POINTS_DISCOUNT_PIN_NOTIFY: "true",
             cls.KEY_POINTS_DISCOUNT_PIN_CHAT_ID: "",
             cls.KEY_POINTS_DISCOUNT_PIN_MESSAGE_ID: "",
             cls.KEY_VERIFICATION_TIMEOUT_MINUTES: "5",
@@ -583,6 +585,9 @@ class ConfigRepository:
             "points_discount_pin_announcement": (
                 source.get(cls.KEY_POINTS_DISCOUNT_PIN_ANNOUNCEMENT, "false") == "true"
             ),
+            "points_discount_pin_notify": (
+                source.get(cls.KEY_POINTS_DISCOUNT_PIN_NOTIFY, "true") == "true"
+            ),
         }
 
     @classmethod
@@ -735,6 +740,7 @@ class ConfigRepository:
             self.KEY_POINTS_DISCOUNT_APPLY_REQUEST,
             self.KEY_POINTS_DISCOUNT_APPLY_TRAFFIC_PACK,
             self.KEY_POINTS_DISCOUNT_PIN_ANNOUNCEMENT,
+            self.KEY_POINTS_DISCOUNT_PIN_NOTIFY,
         )
         source: dict[str, str] = {}
         for key in keys:

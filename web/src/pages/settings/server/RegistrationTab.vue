@@ -61,6 +61,12 @@ const canAnnounce = computed(() => ['open', 'count', 'time'].includes(form.value
       title="在主群置顶公告"
       subtitle="名额或截止时间变化时自动更新，注册关闭后自动取消置顶"
     />
+    <SwitchCell
+      v-if="canAnnounce && form.registration_pin_announcement"
+      v-model="form.registration_pin_notify"
+      title="置顶时通知所有成员"
+      subtitle="静音了本群的人也会收到提醒；更新和取消置顶时不通知"
+    />
   </AppSection>
 
   <AppSection title="有效期">

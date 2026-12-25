@@ -31,6 +31,7 @@ export interface ServerForm {
   registration_external_url: string
   registration_external_parser: string
   registration_pin_announcement: boolean
+  registration_pin_notify: boolean
   registration_expiry_months: number | null
   code_expiry_days: number | null
   tos: string
@@ -100,6 +101,7 @@ export function newServerForm(): ServerForm {
     registration_external_url: '',
     registration_external_parser: '',
     registration_pin_announcement: false,
+    registration_pin_notify: true,
     registration_expiry_months: 1,
     code_expiry_days: 30,
     tos: '',
@@ -146,6 +148,7 @@ export function toServerForm(server: ServerConfig): ServerForm {
     registration_external_url: server.registration_external_url ?? '',
     registration_external_parser: server.registration_external_parser ?? '',
     registration_pin_announcement: server.registration_pin_announcement,
+    registration_pin_notify: server.registration_pin_notify,
     registration_expiry_months: server.registration_expiry_months,
     code_expiry_days: server.code_expiry_days,
     tos: server.tos ?? '',
@@ -221,6 +224,7 @@ export function toCreatePayload(form: ServerForm): Partial<ServerCreate> {
         registration_external_url: form.registration_external_url.trim(),
         registration_external_parser: form.registration_external_parser.trim(),
         registration_pin_announcement: form.registration_pin_announcement,
+        registration_pin_notify: form.registration_pin_notify,
         registration_expiry_months: form.registration_expiry_months ?? 1,
         code_expiry_days: form.code_expiry_days ?? 30,
         tos: form.tos,

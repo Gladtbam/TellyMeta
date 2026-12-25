@@ -39,6 +39,7 @@ const state = useSystemForm(
     points_discount_start_at: timestampToLocalInput(s.points_discount_start_at),
     points_discount_end_at: timestampToLocalInput(s.points_discount_end_at),
     points_discount_pin_announcement: s.points_discount_pin_announcement,
+    points_discount_pin_notify: s.points_discount_pin_notify,
     scopes: DISCOUNT_SCOPES.map((scope) => scope.value).filter((key) => s[key]) as DiscountScope[],
   }),
   ({ scopes, ...form }) =>
@@ -176,6 +177,12 @@ const discountStatus = computed(() => {
             v-model="state.form.points_discount_pin_announcement"
             title="在主群置顶公告"
             subtitle="修改折扣时自动更新，结束或关闭后自动取消置顶"
+          />
+          <SwitchCell
+            v-if="state.form.points_discount_pin_announcement"
+            v-model="state.form.points_discount_pin_notify"
+            title="置顶时通知所有成员"
+            subtitle="静音了本群的人也会收到提醒；更新和取消置顶时不通知"
           />
         </template>
       </AppSection>

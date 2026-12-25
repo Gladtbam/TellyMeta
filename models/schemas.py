@@ -143,6 +143,7 @@ class ServerDto(BaseModel):
     registration_external_url: str | None = None
     registration_external_parser: str | None = None
     registration_pin_announcement: bool = False
+    registration_pin_notify: bool = True
     code_expiry_days: int = 30
     nsfw_enabled: bool | None = None
     allow_subtitle_upload: bool = True
@@ -199,6 +200,7 @@ class ServerCreate(BaseModel):
     registration_external_parser: str | None = None
     registration_expiry_months: int = Field(default=1, ge=1)
     registration_pin_announcement: bool = False
+    registration_pin_notify: bool = True
     code_expiry_days: int = Field(default=30, le=MAX_CODE_EXPIRY_DAYS)
     nsfw_enabled: bool = True
     allow_subtitle_upload: bool = True
@@ -261,6 +263,7 @@ class ServerUpdate(BaseModel):
     registration_external_url: str | None = None
     registration_external_parser: str | None = None
     registration_pin_announcement: bool | None = None
+    registration_pin_notify: bool | None = None
     code_expiry_days: int | None = Field(default=None, le=MAX_CODE_EXPIRY_DAYS)
     nsfw_enabled: bool | None = None
     allow_subtitle_upload: bool | None = None
@@ -355,6 +358,7 @@ class SystemConfigResponse(BaseModel):
     points_discount_apply_request: bool = False
     points_discount_apply_traffic_pack: bool = False
     points_discount_pin_announcement: bool = False
+    points_discount_pin_notify: bool = True
     verification_timeout_minutes: int = 5
     welcome_message_keep_minutes: int = 5
     account_delete_grace_days: int = 7
@@ -434,6 +438,7 @@ class PointsConfigUpdateDto(BaseModel):
     points_discount_apply_request: bool = False
     points_discount_apply_traffic_pack: bool = False
     points_discount_pin_announcement: bool = False
+    points_discount_pin_notify: bool = True
 
 
 class PolicyConfigUpdateDto(BaseModel):

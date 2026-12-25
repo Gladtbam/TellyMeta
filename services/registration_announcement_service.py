@@ -257,7 +257,9 @@ async def _send_and_pin_announcement(
 
     warning = ""
     try:
-        await telethon_client.pin_message(chat_id, message_id, notify=True)
+        await telethon_client.pin_message(
+            chat_id, message_id, notify=server.registration_pin_notify
+        )
     except Exception as exc:  # pylint: disable=broad-exception-caught
         logger.warning(
             "置顶服务器 {} 开放注册公告失败 (chat_id={}, message_id={}): {}",

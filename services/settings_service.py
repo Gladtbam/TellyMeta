@@ -692,6 +692,9 @@ class SettingsServices:
             ConfigRepository.KEY_POINTS_DISCOUNT_PIN_ANNOUNCEMENT: (
                 "true" if payload.points_discount_pin_announcement else "false"
             ),
+            ConfigRepository.KEY_POINTS_DISCOUNT_PIN_NOTIFY: (
+                "true" if payload.points_discount_pin_notify else "false"
+            ),
         }
         for key, value in items.items():
             await self.config_repo.set_settings(key, value)

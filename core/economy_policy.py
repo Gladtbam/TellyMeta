@@ -716,6 +716,7 @@ class PointsDiscountSnapshot:
     apply_request: bool = False
     apply_traffic_pack: bool = False
     pin_announcement: bool = False
+    pin_notify: bool = True
 
     def applies_to(self, scope: PointsDiscountScope) -> bool:
         """判断当前限时折扣是否正在生效且覆盖指定消费作用域。"""
@@ -788,6 +789,7 @@ def evaluate_points_discount(
         points_cfg.get("points_discount_apply_traffic_pack", False)
     )
     pin_announcement = bool(points_cfg.get("points_discount_pin_announcement", False))
+    pin_notify = bool(points_cfg.get("points_discount_pin_notify", True))
 
     has_any_scope = any(
         (
@@ -830,4 +832,5 @@ def evaluate_points_discount(
         apply_request=apply_request,
         apply_traffic_pack=apply_traffic_pack,
         pin_announcement=pin_announcement,
+        pin_notify=pin_notify,
     )
