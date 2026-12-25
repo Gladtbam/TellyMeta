@@ -220,6 +220,25 @@ class FakeMediaServer:
     def is_disabled(self, media_id: str) -> bool:
         return self.user(media_id)["Policy"]["IsDisabled"]
 
+    def fail_logins(self, media_id: str, times: int = 10) -> None:
+        """连续输错密码：Jellyfin 默认 3 次后停用账号，Emby 满 10 次后只记录锁定时间。"""
+        policy = self.user(media_id)["Policy"]
+        for _ in range(times):
+            if policy["IsDisabled"]:
+                return
+            count = policy.get("InvalidLoginAttemptCount", 0) + 1
+            policy["InvalidLoginAttemptCount"] = count
+            if self.kind == "jellyfin":
+                limit = policy.setdefault("LoginAttemptsBeforeLockout", 3)
+                policy["IsDisabled"] = 0 < limit <= count
+            elif count >= 10:
+                policy["LockedOutDate"] = 1_700_000_000
+
+    def is_locked_out(self, media_id: str) -> bool:
+        """账号当前是否不能登录，不考虑密码是否正确。"""
+        policy = self.user(media_id)["Policy"]
+        return policy["IsDisabled"] or bool(policy.get("LockedOutDate"))
+
     def can_login(self, media_id: str) -> bool:
         """使用原密码是否仍能登录。"""
         user = self.user(media_id)

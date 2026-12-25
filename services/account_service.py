@@ -6,16 +6,18 @@ from httpx2 import HTTPError
 from loguru import logger
 from sqlalchemy.exc import SQLAlchemyError
 
+from clients.media_service import MediaService
 from core.media_utils import get_account_lock
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local
-from models.orm import ScoreReason
+from models.orm import MediaUser, ScoreReason
+from models.protocols import User
 from repositories.config_repo import ConfigRepository
 from services.accounts.lifecycle import AccountLifecycle
 from services.accounts.login_info import render_login_info
+from services.accounts.login_lock import forget_login_locked
 from services.accounts.registration import AccountRegistration
 from services.external_accounts import (
-    compute_external_disabled_state,
     delete_external_account,
     sync_external_disabled_state,
 )
@@ -188,13 +190,83 @@ class AccountService(AccountRegistration, AccountLifecycle):
         """),
         )
 
+    async def _restore_after_reset(
+        self, client: MediaService, account: MediaUser, media_info: User
+    ) -> Result:
+        """新密码生效后恢复登录，成功时返回给用户的说明。
+
+        仅解除安全锁定与多次输错密码造成的锁定；管理员停用、过期封禁、超流停用，以及直接在
+        媒体服务器后台停用的账号保持不可用。
+        """
+        security_locked = account.is_security_locked
+        login_locked = client.is_login_locked(media_info)
+        is_disabled = bool(media_info.Policy and media_info.Policy.IsDisabled)
+        remaining = next(
+            (
+                text
+                for active, text in (
+                    (
+                        account.is_admin_suspended,
+                        "处于管理员停用状态，请联系管理员恢复。",
+                    ),
+                    (account.is_banned, "处于过期封禁状态，续期后即可使用。"),
+                    (
+                        account.is_traffic_suspended,
+                        "处于超流停用状态，恢复流量额度后即可使用。",
+                    ),
+                )
+                if active
+            ),
+            "",
+        )
+
+        lifted = False
+        if not remaining and (login_locked or (security_locked and is_disabled)):
+            outcome = await sync_external_disabled_state(
+                client,
+                media_id=account.media_id,
+                target_disabled=False,
+                log_context="重置密码解除锁定",
+                user_id=account.id,
+                server_id=account.server_id,
+            )
+            if not outcome.ok and is_disabled:
+                lock = "安全锁定" if security_locked else "登录锁定"
+                return Result(
+                    False,
+                    f"恢复账号访问失败，账号仍处于{lock}状态，请稍后再次重置密码。",
+                )
+            lifted = outcome.ok
+
+        if security_locked:
+            await self.media_repo.clear_security_lock(account)
+        if remaining:
+            lead = "安全锁定已解除，但账号仍" if security_locked else "账号仍"
+            return Result(True, f"{lead}{remaining}")
+        if security_locked:
+            return Result(True, "安全锁定已解除，账号可正常使用。请勿改回旧密码。")
+        if lifted:
+            return Result(
+                True,
+                "登录锁定已解除，请用新密码登录。其他设备上保存的旧密码也要更新，"
+                "否则可能再次被锁定。",
+            )
+        if login_locked:
+            # 账号没有被停用，服务器稍后会自行解除锁定，新密码仍然有效
+            return Result(True, "如果提示账号被锁定，请等几分钟再用新密码登录。")
+        if is_disabled:
+            return Result(
+                True,
+                "账号已在媒体服务器上被停用，重置密码不会恢复，请联系管理员。",
+            )
+        return Result(True, "请尽快登录并修改密码，祝您观影愉快！")
+
     async def forget_password(
         self, user_id: int, server_id: int, *, emit_receipt: bool = True
     ) -> Result:
-        """重置密码；账号处于安全锁定时，新密码生效后解除锁定并恢复外部访问
+        """重置密码，并解除安全锁定和多次输错密码造成的登录锁定
 
-        恢复访问失败时保持锁定，用户再次重置密码即可重试；账号同时处于过期封禁或
-        超流停用时仅解除安全锁定，外部仍保持禁用。
+        恢复访问失败时保持锁定，用户再次重置密码即可重试；账号另有停用原因时保持禁用。
 
         Args:
             user_id (int): 用户的 Telegram ID
@@ -220,47 +292,14 @@ class AccountService(AccountRegistration, AccountLifecycle):
             except HTTPError:
                 return Result(False, "请稍后重试或寻求管理员帮助")
 
-            note = "请尽快登录并修改密码，祝您观影愉快！"
-            if media_user.is_security_locked:
-                still_disabled = compute_external_disabled_state(
-                    is_banned=bool(media_user.is_banned),
-                    is_traffic_suspended=bool(media_user.is_traffic_suspended),
-                    is_security_locked=False,
-                    is_admin_suspended=bool(media_user.is_admin_suspended),
-                )
-                externally_disabled = bool(
-                    media_info.Policy and media_info.Policy.IsDisabled
-                )
-                if externally_disabled and not still_disabled:
-                    restored = await sync_external_disabled_state(
-                        client,
-                        media_id=media_user.media_id,
-                        target_disabled=False,
-                        log_context="重置密码解除安全锁定",
-                        user_id=user_id,
-                        server_id=server_id,
-                    )
-                    if not restored.ok:
-                        return Result(
-                            False,
-                            "恢复账号访问失败，账号仍处于安全锁定状态，请稍后再次重置密码。",
-                        )
-                await self.media_repo.clear_security_lock(media_user)
-                if media_user.is_admin_suspended:
-                    note = (
-                        "安全锁定已解除，但账号仍处于管理员停用状态，请联系管理员恢复。"
-                    )
-                elif media_user.is_banned:
-                    note = "安全锁定已解除，但账号仍处于过期封禁状态，续期后即可使用。"
-                elif media_user.is_traffic_suspended:
-                    note = "安全锁定已解除，但账号仍处于超流停用状态，恢复流量额度后即可使用。"
-                else:
-                    note = "安全锁定已解除，账号可正常使用。请勿改回旧密码。"
-            elif media_user.is_admin_suspended:
-                note = "账号已被管理员停用，暂时无法登录，请联系管理员恢复。"
-
+            restored = await self._restore_after_reset(client, media_user, media_info)
+            if not restored.success:
+                return restored
+            note = restored.message
             media_name = media_user.media_name
 
+        # 锁定已解除，再次被锁定时应重新通知
+        forget_login_locked(self.app, user_id, server_id)
         server = await self.server_repo.get_by_id(server_id, fresh=True)
         if emit_receipt:
             await self._emit_notification(

@@ -256,23 +256,23 @@ async def test_user_card_shows_and_changes_status(
     async def change(headers: dict[str, str] = admin, **body: Any) -> httpx2.Response:
         return await api.post(status, json=body, headers=headers)
 
-    assert (await get_account())["is_disabled_on_server"]
+    assert (await get_account())["server_block"] == "disabled"
     assert (await change(action="unlock")).json()["success"]
     account = await get_account()
-    assert not account["is_disabled_on_server"] and not account["is_admin_suspended"]
+    assert not account["server_block"] and not account["is_admin_suspended"]
 
     assert (await change(login(ME), action="suspend")).status_code == 403
     assert (await change(action="restore", extend_days=0)).status_code == 422
     assert not media.is_disabled(media_id)
     assert (await change(action="suspend", reason="测试")).json()["success"]
     account = await get_account()
-    assert account["is_admin_suspended"] and not account["is_disabled_on_server"]
+    assert account["is_admin_suspended"] and not account["server_block"]
     assert "管理员停用" in account["status_text"]
 
     # 服务器离线不影响打开用户卡片
     media.down = True
     await live_env.update_account(ME, server_id, is_admin_suspended=False)
-    assert not (await get_account())["is_disabled_on_server"]
+    assert not (await get_account())["server_block"]
 
 
 # ---------- 登录告警 ----------
@@ -477,6 +477,55 @@ async def test_alert_explains_expired_account(alerts: Alerts):
     text, callbacks, _ = alerts.card()
     assert "已过期封禁" in text
     assert [item.split("_")[1] for item in callbacks] == ["suspend"]
+
+
+def reminders(alerts: Alerts) -> list[str]:
+    return [
+        str(kwargs)
+        for _, args, kwargs in alerts.env.telegram.calls
+        if ME in (kwargs.get("chat_id"), *args) and "已被登录锁定" in str(kwargs)
+    ]
+
+
+async def test_member_is_told_how_to_unlock(alerts: Alerts):
+    media_id = alerts.media.add_user("me")
+    await alerts.env.add_account(ME, alerts.server_id, media_id)
+    alerts.media.fail_logins(media_id)
+
+    await alerts.lock_out(media_id)
+    await alerts.lock_out(media_id)
+
+    [text] = reminders(alerts)
+    assert "影院" in text and "u9" in text and "重置密码" in text
+    assert ("自动解除" in text) == (alerts.kind == "emby")
+    assert "用户可自行重置密码解锁" in alerts.card()[0]
+
+
+@pytest.mark.parametrize("way", ["重置密码", "管理员解锁"])
+async def test_member_is_told_again_after_unlock(alerts: Alerts, way: str):
+    media_id = alerts.media.add_user("me")
+    await alerts.env.add_account(ME, alerts.server_id, media_id)
+    await alerts.lock_out(media_id)
+    if way == "重置密码":
+        assert (await reset_password(alerts.env, ME, alerts.server_id)).success
+    else:
+        assert (await moderate(alerts.env, "unlock", alerts.server_id)).success
+    before = len(reminders(alerts))
+
+    await alerts.lock_out(media_id)
+
+    assert len(reminders(alerts)) == before + 1
+
+
+@pytest.mark.parametrize("state", [BANNED, SUSPENDED, {"is_admin_suspended": True}])
+async def test_no_reminder_when_reset_cannot_help(
+    alerts: Alerts, state: dict[str, Any]
+):
+    media_id = alerts.media.add_user("me", disabled=True)
+    await alerts.env.add_account(ME, alerts.server_id, media_id, **state)
+    await alerts.lock_out(media_id)
+    assert not reminders(alerts)
+    assert "自行重置密码解锁" not in alerts.card()[0]
 
 
 # ---------- 用户查询 ----------

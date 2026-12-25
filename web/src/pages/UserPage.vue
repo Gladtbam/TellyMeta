@@ -128,10 +128,10 @@ type StatusAction = 'suspend' | 'restore' | 'unlock'
 
 /** 账号当前可执行的操作；安全锁定只能由用户重置密码解除，超流停用通过调整流量解除。 */
 function statusActions(account: MediaAccount): StatusAction[] {
-  if (account.is_admin_bound) return account.is_disabled_on_server ? ['unlock'] : []
+  if (account.is_admin_bound) return account.server_block ? ['unlock'] : []
   if (account.is_admin_suspended) return ['restore']
   if (account.is_banned) return ['restore', 'suspend']
-  return account.is_disabled_on_server ? ['unlock', 'suspend'] : ['suspend']
+  return account.server_block ? ['unlock', 'suspend'] : ['suspend']
 }
 
 const STATUS_ACTIONS = {
@@ -140,7 +140,10 @@ const STATUS_ACTIONS = {
     icon: CircleCheck,
     label: (account: MediaAccount) => (account.is_admin_suspended ? '恢复账号' : '解封账号'),
   },
-  unlock: { icon: LockOpen, label: () => '解除锁定' },
+  unlock: {
+    icon: LockOpen,
+    label: (account: MediaAccount) => (account.server_block === 'disabled' ? '解除停用' : '解除锁定'),
+  },
 } as const
 
 const statusOpen = ref(false)
@@ -291,8 +294,11 @@ const submitTraffic = () =>
             <StatusBadge :tone="accountTone(account)">{{ accountStatus(account) }}</StatusBadge>
           </div>
           <p v-for="line in accountLines(account)" :key="line" class="account__line">{{ line }}</p>
-          <p v-if="account.is_disabled_on_server" class="account__line">
-            账号在媒体服务器上被停用，常见原因是多次输错密码。
+          <p v-if="account.server_block === 'login_locked'" class="account__line">
+            多次输错密码，已被媒体服务器锁定。用户可以自行重置密码解除。
+          </p>
+          <p v-else-if="account.server_block" class="account__line">
+            账号在媒体服务器后台被停用，用户重置密码不会恢复。
           </p>
           <div class="account__actions">
             <button

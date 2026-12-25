@@ -89,7 +89,6 @@ from services.notification_renderer import (
     MediaSubtitleFailedPayload,
     MediaSystemTestPayload,
     MediaTaskFailedPayload,
-    MediaUserLockedOutPayload,
     RadarrDeletePayload,
     RadarrDownloadPayload,
     RadarrGrabPayload,
@@ -558,21 +557,8 @@ async def emby_webhook(
             session=session,
         )
     elif isinstance(payload, UserLockedOutEvent):
-        status, buttons = await LoginAlertService(request.app, session).for_locked_out(
-            server_instance.id, payload.user.id
-        )
-        await emit_notification_safely(
-            notify_service.app,
-            MediaUserLockedOutPayload(
-                server_name=client.server_name,
-                media_user_name=payload.user.name,
-                media_user_id=payload.user.id,
-                account_status=status,
-                buttons=buttons,
-            ),
-            server_id=server_instance.id,
-            source_key=f"media_lockout:{server_instance.id}:{payload.user.id or payload.user.name}",
-            session=session,
+        await LoginAlertService(request.app, session).report_locked_out(
+            server_instance, client.server_name, payload.user.id, payload.user.name
         )
     elif isinstance(payload, UserAuthenticationFailedEvent):
         dev = payload.device_info
@@ -775,21 +761,11 @@ async def jellyfin(
     elif payload.notification_type == NotificationType.USER_LOCKED_OUT and isinstance(
         payload, UserEvent
     ):
-        status, buttons = await LoginAlertService(request.app, session).for_locked_out(
-            server_instance.id, payload.user_id
-        )
-        await emit_notification_safely(
-            notify_service.app,
-            MediaUserLockedOutPayload(
-                server_name=client.server_name,
-                media_user_name=payload.notification_username or payload.user_id,
-                media_user_id=payload.user_id,
-                account_status=status,
-                buttons=buttons,
-            ),
-            server_id=server_instance.id,
-            source_key=f"media_lockout:{server_instance.id}:{payload.user_id or payload.notification_username}",
-            session=session,
+        await LoginAlertService(request.app, session).report_locked_out(
+            server_instance,
+            client.server_name,
+            payload.user_id,
+            payload.notification_username or payload.user_id,
         )
     elif (
         isinstance(payload, AuthenticationEvent)

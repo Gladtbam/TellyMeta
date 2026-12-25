@@ -14,6 +14,7 @@ from services.notification_renderer.account import (
     BillingCycleResetPayload,
     ExpiryBanPayload,
     GraceDeleteReminderPayload,
+    LoginLockedPayload,
     PreExpiryReminderPayload,
     SecurityLockedPayload,
     SelfActionReceiptPayload,
@@ -31,6 +32,7 @@ from services.notification_renderer.account import (
     _render_expiry_ban,
     _render_expiry_ban_for_admin,
     _render_grace_delete_reminder,
+    _render_login_locked,
     _render_pre_expiry_reminder,
     _render_security_locked,
     _render_self_action_receipt,
@@ -197,6 +199,7 @@ NotificationPayload = (
     | ExpiryBanPayload
     | GraceDeleteReminderPayload
     | AccountDeletedPayload
+    | LoginLockedPayload
     | SecurityLockedPayload
     | WatchTimeRenewalEligiblePayload
     | BillingCycleResetPayload
@@ -274,6 +277,7 @@ _RENDERERS: dict[NotificationEvent, Callable[[Any], RenderedNotification]] = {
     NotificationEvent.GRACE_DELETE_REMINDER: _render_grace_delete_reminder,
     NotificationEvent.ACCOUNT_DELETED: _render_account_deleted,
     NotificationEvent.SECURITY_LOCKED: _render_security_locked,
+    NotificationEvent.LOGIN_LOCKED: _render_login_locked,
     NotificationEvent.WATCH_TIME_RENEWAL_ELIGIBLE: _render_watch_time_renewal_eligible,
     NotificationEvent.BILLING_CYCLE_RESET: _render_billing_cycle_reset,
     NotificationEvent.TRAFFIC_QUOTA_80: _render_traffic_quota_80,

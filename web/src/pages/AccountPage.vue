@@ -5,6 +5,7 @@ import {
   EyeOff,
   Film,
   KeyRound,
+  Lock,
   MessageSquareWarning,
   MonitorSmartphone,
   Package,
@@ -31,6 +32,7 @@ import {
   accountTone,
   autoRenewHint,
   hasTraffic,
+  isRestricted,
   showsAutoRenew,
   trafficNote,
   trafficPercent,
@@ -43,7 +45,7 @@ import { showCredentialResult } from '@/lib/credentials'
 import { chooseDialog, confirmDialog, showResult } from '@/lib/feedback'
 import { formatBytes, formatDate, formatDuration, formatPercent } from '@/lib/format'
 import { closeApp } from '@/lib/telegram'
-import { activeDiscount, findAccount, me } from '@/stores/me'
+import { activeDiscount, findAccount, findServerBlock, me, serverBlocks } from '@/stores/me'
 
 const props = defineProps<{ serverId: number }>()
 const router = useRouter()
@@ -52,6 +54,12 @@ const path = computed(() => ({ server_id: props.serverId }))
 const { data: user, error, loading, load } = me
 void load()
 const account = computed(() => findAccount(props.serverId))
+
+void serverBlocks.load()
+/** 另有停用原因时，重置密码不能恢复登录，只提示该原因。 */
+const serverBlock = computed(() =>
+  account.value && !isRestricted(account.value) ? findServerBlock(props.serverId) : null,
+)
 
 const percent = computed(() => (account.value ? trafficPercent(account.value) : null))
 const trafficTone = computed(() => {
@@ -168,8 +176,9 @@ const resetPassword = () =>
       path: path.value,
       idempotent: true,
     })
-    // 重置密码会同时解除安全锁定
+    // 重置密码会同时解除安全锁定与登录锁定
     void load()
+    void serverBlocks.load()
     showCredentialResult(result, '密码已重置')
   })
 
@@ -230,7 +239,7 @@ const removeAccount = () =>
     <template v-if="account && user">
       <header class="head">
         <h1 class="page__title">{{ account.server_name }}</h1>
-        <StatusBadge :tone="accountTone(account)">{{ accountStatus(account) }}</StatusBadge>
+        <StatusBadge :tone="accountTone(account, serverBlock)">{{ accountStatus(account, serverBlock) }}</StatusBadge>
       </header>
 
       <AppSection v-if="account.is_admin_suspended">
@@ -246,6 +255,20 @@ const removeAccount = () =>
           为防范数据泄露，此账号已被安全锁定。重置密码并用新密码登录后即可恢复。
         </p>
         <AppCell action tone="accent" title="重置密码" :busy="busy === 'password'" @click="resetPassword" />
+      </AppSection>
+
+      <AppSection v-if="serverBlock === 'login_locked'">
+        <p class="notice notice--danger">
+          <Lock :size="20" aria-hidden="true" />
+          多次输错密码，此账号已被媒体服务器锁定。重置密码并用新密码登录后即可恢复。
+        </p>
+        <AppCell action tone="accent" title="重置密码" :busy="busy === 'password'" @click="resetPassword" />
+      </AppSection>
+      <AppSection v-else-if="serverBlock === 'disabled'">
+        <p class="notice notice--danger">
+          <Ban :size="20" aria-hidden="true" />
+          此账号已在媒体服务器上被停用。重置密码不会恢复，请联系管理员。
+        </p>
       </AppSection>
 
       <AppSection title="登录信息">

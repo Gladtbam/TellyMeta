@@ -140,6 +140,11 @@ class MediaService[
         raise NotImplementedError
 
     @abstractmethod
+    def is_login_locked(self, user: UserT) -> bool:
+        """账号是否因多次输错密码被服务器锁定；在服务器后台手动停用的不算"""
+        raise NotImplementedError
+
+    @abstractmethod
     async def get_active_sessions(self) -> list[ActiveSession]:
         """获取当前正在播放的结构化活跃会话列表
 

@@ -10,7 +10,9 @@ from loguru import logger
 from core.media_utils import get_account_lock
 from core.time_utils import format_local
 from models.orm import MediaUser
+from models.schemas import ServerBlock
 from services.accounts.base import AccountBase
+from services.accounts.login_lock import forget_login_locked
 from services.external_accounts import (
     compute_external_disabled_state,
     sync_external_disabled_state,
@@ -153,6 +155,7 @@ class AccountModeration(AccountBase):
                 return Result(False, error)
             media_name = account.media_name
 
+        forget_login_locked(self.app, user_id, server_id)
         await self._notify(
             "restore",
             user_id,
@@ -163,35 +166,45 @@ class AccountModeration(AccountBase):
         )
         return Result(True, f"已解除 {media_name} 的锁定，用户可以重新登录。")
 
-    async def find_disabled_on_server(self, accounts: Sequence[MediaUser]) -> set[int]:
-        """返回本地状态正常、却在媒体服务器上被停用的账号所在的服务器 ID。
+    async def find_server_blocks(
+        self, accounts: Sequence[MediaUser], *, release_session: bool = False
+    ) -> dict[int, ServerBlock]:
+        """按服务器 ID 返回本地状态正常、却在媒体服务器上被停用的账号及其原因。
 
-        常见于多次输错密码后被服务器锁定，或直接在服务器后台停用；查询失败的服务器不计入。
+        区分多次输错密码造成的锁定与直接在服务器后台停用；查询失败的服务器不计入。
+
+        Args:
+            accounts: 要查询的账号。
+            release_session: 为 ``True`` 时请求媒体服务器期间不占用数据库连接，此后不能再使用
+                会话中已读取的对象。
         """
 
-        async def is_disabled(server_id: int, media_id: str) -> bool:
+        async def get_block(server_id: int, media_id: str) -> ServerBlock | None:
             client = self.media_clients.get(server_id)
             if client is None:
-                return False
+                return None
             try:
                 async with asyncio.timeout(_STATE_CHECK_TIMEOUT_SECONDS):
                     user = await client.get_user_info(media_id)
             except (HTTPError, TimeoutError, ValueError, RuntimeError) as exc:
                 logger.debug("查询服务器 {} 的账号状态失败: {}", server_id, exc)
-                return False
-            policy = getattr(user, "Policy", None)
-            return bool(policy is not None and policy.IsDisabled)
+                return None
+            if user is None or user.Policy is None or not user.Policy.IsDisabled:
+                return None
+            return "login_locked" if client.is_login_locked(user) else "disabled"
 
-        normal = [
+        targets = [
             (account.server_id, account.media_id)
             for account in accounts
             if not account.is_admin_suspended and not describe_restrictions(account)
         ]
-        states = await asyncio.gather(*(is_disabled(*item) for item in normal))
+        if release_session:
+            await self.media_repo.end_clean_read_tx()
+        blocks = await asyncio.gather(*(get_block(*item) for item in targets))
         return {
-            server_id
-            for (server_id, _), disabled in zip(normal, states, strict=True)
-            if disabled
+            server_id: block
+            for (server_id, _), block in zip(targets, blocks, strict=True)
+            if block is not None
         }
 
     async def _load(self, user_id: int, server_id: int) -> MediaUser | None:

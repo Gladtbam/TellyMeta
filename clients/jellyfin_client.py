@@ -38,6 +38,18 @@ class JellyfinClient(
         }
 
     @override
+    def is_login_locked(self, user: UserDto) -> bool:
+        """Jellyfin 在失败次数达到上限时直接停用账号，没有单独的锁定标记。
+
+        停用后不再累计失败次数，因此手动停用的账号达不到上限；上限为 -1 表示不锁定。
+        """
+        policy = user.Policy
+        if policy is None or not policy.IsDisabled:
+            return False
+        limit = policy.LoginAttemptsBeforeLockout or 0
+        return 0 < limit <= (policy.InvalidLoginAttemptCount or 0)
+
+    @override
     async def create(self, name: str) -> tuple[UserDto | None, str | None]:
         """创建用户。
 

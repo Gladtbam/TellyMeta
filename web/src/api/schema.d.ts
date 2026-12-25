@@ -1586,6 +1586,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/miniapp/server_blocks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Server Blocks
+         * @description 查询本人在媒体服务器上被停用的账号，如多次输错密码后被锁定
+         */
+        get: operations["list_server_blocks_api_miniapp_server_blocks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/miniapp/admin/overview": {
         parameters: {
             query?: never;
@@ -2751,11 +2771,7 @@ export interface components {
              * @default false
              */
             is_admin_suspended: boolean;
-            /**
-             * Is Disabled On Server
-             * @default false
-             */
-            is_disabled_on_server: boolean;
+            server_block?: components["schemas"]["ServerBlock"] | null;
             /**
              * Is Admin Bound
              * @default false
@@ -3951,6 +3967,17 @@ export interface components {
             locked: number;
             /** Pending */
             pending: number;
+        };
+        /** @enum {string} */
+        ServerBlock: "login_locked" | "disabled";
+        /**
+         * ServerBlockDto
+         * @description 在媒体服务器上被停用的账号
+         */
+        ServerBlockDto: {
+            /** Server Id */
+            server_id: number;
+            reason: components["schemas"]["ServerBlock"];
         };
         /**
          * ServerCategoryRouteStateDto
@@ -8536,6 +8563,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_server_blocks_api_miniapp_server_blocks_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerBlockDto"][];
                 };
             };
             /** @description Validation Error */

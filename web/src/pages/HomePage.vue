@@ -30,7 +30,7 @@ import { showResult, showToast } from '@/lib/feedback'
 import { formatShortDateTime } from '@/lib/format'
 import { createResource } from '@/lib/resource'
 import { telegramUser } from '@/lib/telegram'
-import { activeDiscount, me } from '@/stores/me'
+import { activeDiscount, findServerBlock, me, serverBlocks } from '@/stores/me'
 
 const { data: user, error, loading, load } = me
 void load()
@@ -38,6 +38,7 @@ void load()
 // 服务状态只是辅助信息，加载较慢或失败时不影响其他内容
 const status = createResource(() => call('get', '/api/miniapp/service_status'))
 void status.load()
+void serverBlocks.load()
 const announcement = computed(() => status.data.value?.announcement)
 const offlineServers = computed(
   () => new Set(status.data.value?.servers.filter((server) => !server.is_online).map(({ id }) => id)),
@@ -193,7 +194,9 @@ function redeem() {
           </template>
           <template #value>
             <StatusBadge v-if="offlineServers.has(account.server_id)" tone="danger">服务器离线</StatusBadge>
-            <StatusBadge v-else :tone="accountTone(account)">{{ accountStatus(account) }}</StatusBadge>
+            <StatusBadge v-else :tone="accountTone(account, findServerBlock(account.server_id))">
+              {{ accountStatus(account, findServerBlock(account.server_id)) }}
+            </StatusBadge>
           </template>
         </AppCell>
         <AppCell v-if="canRequest" to="/requests" tone="accent" :icon="ClipboardList" title="我的求片" />

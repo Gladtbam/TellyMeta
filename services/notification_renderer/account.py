@@ -118,6 +118,19 @@ class SecurityLockedPayload:
 
 
 @dataclass(frozen=True, slots=True)
+class LoginLockedPayload:
+    """多次输错密码导致账号被锁定的通知载荷（LOGIN_LOCKED）。"""
+
+    event: ClassVar[NotificationEvent] = NotificationEvent.LOGIN_LOCKED
+
+    server_name: str
+    media_name: str
+    # 服务器会自行解除锁定（Emby）；否则账号一直不可用，直至重置密码或由管理员解除（Jellyfin）
+    is_temporary: bool
+    action_url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class AccountDeletedPayload:
     """媒体账号正式删除确认通知载荷（ACCOUNT_DELETED）。"""
 
@@ -635,6 +648,36 @@ def _render_security_locked(payload: SecurityLockedPayload) -> RenderedNotificat
     return _make_rendered(
         NotificationEvent.SECURITY_LOCKED,
         title="媒体账号已安全锁定，请重置密码",
+        telegram_html=html_text,
+        action_url=payload.action_url or "miniapp.html?tab=accounts#accounts",
+    )
+
+
+def _render_login_locked(payload: LoginLockedPayload) -> RenderedNotification:
+    """渲染 LOGIN_LOCKED 登录锁定通知，说明原因与自助解除方式。"""
+    if payload.is_temporary:
+        cause = "因多次输错密码，媒体服务器暂时不允许此账号登录，通常几分钟内自动解除。"
+        method = "忘记密码"
+    else:
+        cause = "因多次输错密码，此账号已被媒体服务器停用，您的有效期与数据不受影响。"
+        method = "恢复方法"
+    html_text = TelegramMessage.render_html(
+        t"""\
+        🔒 <b>媒体账号已被登录锁定</b>
+
+        服务器: <code>{payload.server_name}</code>
+        媒体账号: <code>{payload.media_name}</code>
+
+        {cause}
+
+        <b>{method}：</b>在 Mini App 中进入该账号，点击「重置密码」，使用新密码登录即可。其他设备上保存的旧密码也要更新，否则可能再次被锁定。
+
+        如果不是您本人在登录，可能有人在猜测您的密码，请不要使用简单的密码。""",
+        collapse_blank_lines=True,
+    )
+    return _make_rendered(
+        NotificationEvent.LOGIN_LOCKED,
+        title=f"媒体账号已被登录锁定：{payload.server_name} / {payload.media_name}",
         telegram_html=html_text,
         action_url=payload.action_url or "miniapp.html?tab=accounts#accounts",
     )

@@ -49,6 +49,12 @@ class EmbyClient(
         }
 
     @override
+    def is_login_locked(self, user: UserDto) -> bool:
+        """Emby 只在短时间内拒绝登录并记录锁定时间，不会停用账号；被停用的账号都是手动停用。"""
+        policy = user.Policy
+        return bool(policy and not policy.IsDisabled and policy.LockedOutDate)
+
+    @override
     async def create(self, name: str) -> tuple[UserDto | None, str | None]:
         """创建用户并设置随机初始密码；设置密码失败时清理已创建的账户。
 

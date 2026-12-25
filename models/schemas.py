@@ -815,6 +815,17 @@ class AutoRenewToggleDto(BaseModel):
     enabled: bool | None = None
 
 
+# 账号在媒体服务器上被停用的原因：多次输错密码被锁定，或在服务器后台手动停用
+type ServerBlock = Literal["login_locked", "disabled"]
+
+
+class ServerBlockDto(BaseModel):
+    """在媒体服务器上被停用的账号"""
+
+    server_id: int
+    reason: ServerBlock
+
+
 class MediaAccountDto(BaseModel):
     """媒体账户信息"""
 
@@ -828,8 +839,8 @@ class MediaAccountDto(BaseModel):
     is_banned: bool
     is_security_locked: bool = False
     is_admin_suspended: bool = False
-    # 本地状态正常但在媒体服务器上被停用（如多次输错密码），仅管理员查看用户卡片时检查
-    is_disabled_on_server: bool = False
+    # 本地状态正常但在媒体服务器上被停用的原因，仅管理员查看用户卡片时检查
+    server_block: ServerBlock | None = None
     is_admin_bound: bool = False
     allow_subtitle_upload: bool = True
     allow_request: bool = True

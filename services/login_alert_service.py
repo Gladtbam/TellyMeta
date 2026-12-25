@@ -11,10 +11,16 @@ from telethon import Button
 
 from core.config import get_settings
 from core.time_utils import utc_now
-from models.orm import MediaUser
+from models.orm import MediaUser, ServerInstance, ServerType
 from repositories.media_repo import MediaRepository
+from services.accounts.login_lock import remind_login_locked
 from services.accounts.moderation import AccountModeration, describe_restrictions
 from services.external_accounts import sync_external_disabled_state
+from services.notification_renderer import (
+    LoginLockedPayload,
+    MediaUserLockedOutPayload,
+)
+from services.notification_service import emit_notification_safely
 from services.result import Result
 
 type AccountAction = Literal["unlock", "suspend", "restore"]
@@ -84,20 +90,55 @@ class LoginAlertService:
         self.media_repo = MediaRepository(session)
         self.moderation = AccountModeration(app, session)
 
-    async def for_locked_out(
-        self, server_id: int, media_id: str
-    ) -> tuple[str, list[list[Any]] | None]:
-        """返回账号锁定告警中的账号情况与按钮。"""
-        if not media_id:
-            return "", None
-        account = await self.media_repo.find_by_media_user(server_id, media_id)
-        if account is None:
-            return "不是由本程序管理的账号", _buttons(
-                server_id, media_id, ["unlock", "suspend"], None
-            )
-        return _describe(account, utc_now()), _buttons(
-            server_id, account.media_id, self._actions(account, locked=True), account
+    async def report_locked_out(
+        self, server: ServerInstance, server_name: str, media_id: str, media_name: str
+    ) -> None:
+        """向管理员发送账号锁定告警，并提醒账号本人可以重置密码解除锁定。"""
+        server_id = server.id
+        reminder = None
+        account = None
+        if media_id:
+            account = await self.media_repo.find_by_media_user(server_id, media_id)
+
+        status, buttons, user_id = "", None, 0
+        if account is not None:
+            status = _describe(account, utc_now())
+            actions = self._actions(account, locked=True)
+            buttons = _buttons(server_id, account.media_id, actions, account)
+            # 账号另有停用原因时，重置密码不能恢复登录
+            if not account.is_admin_suspended and not describe_restrictions(account):
+                user_id = account.id
+                reminder = LoginLockedPayload(
+                    server_name=server.name,
+                    media_name=account.media_name,
+                    is_temporary=server.server_type == ServerType.EMBY,
+                )
+                status = "；".join(filter(None, [status, "用户可自行重置密码解锁"]))
+        elif media_id:
+            status = "不是由本程序管理的账号"
+            buttons = _buttons(server_id, media_id, ["unlock", "suspend"], None)
+
+        await emit_notification_safely(
+            self.app,
+            MediaUserLockedOutPayload(
+                server_name=server_name,
+                media_user_name=media_name,
+                media_user_id=media_id,
+                account_status=status,
+                buttons=buttons,
+            ),
+            server_id=server_id,
+            source_key=f"media_lockout:{server_id}:{media_id or media_name}",
+            session=self.media_repo.session,
         )
+        if reminder is not None:
+            await remind_login_locked(
+                self.app,
+                reminder,
+                user_id=user_id,
+                server_id=server_id,
+                session=self.media_repo.session,
+            )
 
     async def for_failed_logins(
         self, server_id: int, username: str

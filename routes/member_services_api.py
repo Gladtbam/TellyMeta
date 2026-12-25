@@ -19,16 +19,20 @@ from models.schemas import (
     OverviewDto,
     ScoreRecordDto,
     ScoreRecordsResponse,
+    ServerBlockDto,
     ServiceStatusDto,
     ToggleResponse,
     UserLookupResponse,
 )
+from repositories.media_repo import MediaRepository
 from repositories.score_repo import ScoreRepository
 from routes.auth import (
+    get_current_user_id,
     require_group_member,
     require_owned_media_account,
     validate_admin_access,
 )
+from services.accounts.moderation import AccountModeration
 from services.device_service import DeviceService
 from services.media_issue_service import MediaIssueService
 from services.overview_service import build_overview
@@ -41,6 +45,7 @@ router = APIRouter(prefix="/api/miniapp", tags=["miniapp"])
 _SCORE_PAGE_SIZE = 30
 
 Session = Annotated[AsyncSession, Depends(get_db)]
+CurrentUser = Annotated[int, Depends(get_current_user_id)]
 Member = Annotated[int, Depends(require_group_member)]
 AccountOwner = Annotated[int, Depends(require_owned_media_account)]
 Admin = Annotated[int, Depends(validate_admin_access)]
@@ -190,6 +195,21 @@ async def sign_out_device(
     if not await service.sign_out(user_id, server_id, session_id):
         raise ApiError(404, "DEVICE_NOT_FOUND", "这台设备已经不在线了。")
     return {"success": True, "message": "已让该设备退出登录。"}
+
+
+@router.get("/server_blocks", response_model=list[ServerBlockDto])
+async def list_server_blocks(
+    request: Request, user_id: CurrentUser, session: Session
+) -> list[ServerBlockDto]:
+    """查询本人在媒体服务器上被停用的账号，如多次输错密码后被锁定"""
+    accounts = await MediaRepository(session).get_all_by_id(user_id)
+    blocks = await AccountModeration(request.app, session).find_server_blocks(
+        accounts, release_session=True
+    )
+    return [
+        ServerBlockDto(server_id=server_id, reason=reason)
+        for server_id, reason in blocks.items()
+    ]
 
 
 @router.get("/admin/overview", response_model=OverviewDto)

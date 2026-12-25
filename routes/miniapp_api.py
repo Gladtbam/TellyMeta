@@ -382,8 +382,9 @@ def _build_user_info_dto(
                 is_banned=item["is_banned"],
                 is_security_locked=item["is_security_locked"],
                 is_admin_suspended=item["is_admin_suspended"],
-                is_disabled_on_server=item["media_user"].server_id
-                in data.get("disabled_on_server", ()),
+                server_block=data.get("server_blocks", {}).get(
+                    item["media_user"].server_id
+                ),
                 is_admin_bound=item["is_admin_bound"],
                 allow_subtitle_upload=bool(item.get("allow_subtitle_upload", False)),
                 allow_request=bool(item.get("allow_request", False)),
@@ -735,11 +736,9 @@ async def get_target_user_info_for_admin(
 
         user = data["user"]
         is_admin = user.id in getattr(request.app.state, "admin_ids", set())
-        data["disabled_on_server"] = await AccountModeration(
+        data["server_blocks"] = await AccountModeration(
             request.app, session
-        ).find_disabled_on_server(
-            [item["media_user"] for item in data["media_accounts"]]
-        )
+        ).find_server_blocks([item["media_user"] for item in data["media_accounts"]])
 
         # 检查用户是否在群组中及获取用户名和昵称
         is_group_member = False

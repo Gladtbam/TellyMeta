@@ -94,6 +94,7 @@ class NotificationEvent(StrEnum):
     GRACE_DELETE_REMINDER = "grace_delete_reminder"
     ACCOUNT_DELETED = "account_deleted"
     SECURITY_LOCKED = "security_locked"
+    LOGIN_LOCKED = "login_locked"
     TRAFFIC_QUOTA_80 = "traffic_quota_80"
     TRAFFIC_QUOTA_100 = "traffic_quota_100"
     TRAFFIC_AUTO_SUSPENDED = "traffic_auto_suspended"
@@ -361,6 +362,13 @@ NOTIFICATION_EVENT_SPECS: dict[NotificationEvent, NotificationEventSpec] = dict(
             NotificationRouteCategory.ACCOUNT_LIFECYCLE,
             NotificationAudience.USER_DM,
             NotificationSeverity.CRITICAL,
+            is_mandatory=True,
+        ),
+        _spec(
+            NotificationEvent.LOGIN_LOCKED,
+            NotificationRouteCategory.ACCOUNT_LIFECYCLE,
+            NotificationAudience.USER_DM,
+            NotificationSeverity.WARNING,
             is_mandatory=True,
         ),
         _spec(

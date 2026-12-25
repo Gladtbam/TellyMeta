@@ -4,8 +4,16 @@ import { formatBytes, formatDate, formatDuration, formatPercent } from './format
 
 export type Tone = 'ok' | 'warn' | 'danger' | 'info' | 'neutral'
 
-export function accountTone(account: MediaAccount): Tone {
-  return isRestricted(account) || account.is_disabled_on_server ? 'danger' : 'ok'
+export type ServerBlock = Schemas['ServerBlockDto']['reason']
+
+/** 本地状态正常，但账号在媒体服务器上被停用。 */
+const SERVER_BLOCKS: Record<ServerBlock, string> = {
+  login_locked: '登录锁定',
+  disabled: '服务器停用',
+}
+
+export function accountTone(account: MediaAccount, block = account.server_block): Tone {
+  return isRestricted(account) || block ? 'danger' : 'ok'
 }
 
 /** 存在任一本地停用原因，账号无法登录和播放。 */
@@ -29,8 +37,8 @@ export const ACCOUNT_STATES: Record<AccountState, { label: string; tone: Tone }>
 }
 
 /** 接口文案以表情开头供 Bot 消息使用，徽标已有状态圆点，仅保留文字。 */
-export function accountStatus(account: MediaAccount): string {
-  if (account.is_disabled_on_server) return '服务器已锁定'
+export function accountStatus(account: MediaAccount, block = account.server_block): string {
+  if (block && !isRestricted(account)) return SERVER_BLOCKS[block]
   return account.status_text.replace(/^[^\p{L}\p{N}]+/u, '')
 }
 
