@@ -725,6 +725,12 @@ class SettingsServices:
             return Result(success=False, message="入群验证超时时间至少为 1 分钟")
         if payload.verification_timeout_minutes > ConfigRepository.MAX_INTERVAL_MINUTES:
             return Result(success=False, message="入群验证超时时间不能超过 7 天")
+        if not (
+            0
+            <= payload.welcome_message_keep_minutes
+            <= ConfigRepository.MAX_WELCOME_KEEP_MINUTES
+        ):
+            return Result(success=False, message="欢迎消息最多保留 1440 分钟")
         days = (
             payload.account_delete_grace_days,
             payload.account_renew_advance_days,
@@ -744,6 +750,9 @@ class SettingsServices:
         items = {
             ConfigRepository.KEY_VERIFICATION_TIMEOUT_MINUTES: str(
                 payload.verification_timeout_minutes
+            ),
+            ConfigRepository.KEY_WELCOME_KEEP_MINUTES: str(
+                payload.welcome_message_keep_minutes
             ),
             ConfigRepository.KEY_ACCOUNT_DELETE_GRACE_DAYS: str(
                 payload.account_delete_grace_days

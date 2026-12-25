@@ -31,6 +31,7 @@ from telethon.tl.types import (
     KeyboardInlineButton,
     Message,
     ReplyInlineMarkup,
+    UpdateNewChannelMessage,
     User,
 )
 
@@ -449,6 +450,11 @@ class TelethonClientWarper:
             logger.error("无法编辑消息 {}：{}", message_id, e)
             raise
 
+    async def delete_messages(self, chat_id: str | int, message_ids: list[int]) -> None:
+        """删除指定聊天中的消息；消息已不存在时不会报错。"""
+        await self._wait_until_online()
+        await self.client.delete_messages(chat_id, message_ids)
+
     async def pin_message(
         self,
         chat_id: str | int,
@@ -494,11 +500,11 @@ class TelethonClientWarper:
 
     async def _edit_banned_rights(
         self, user_id: int, rights: ChatBannedRights, action: str
-    ) -> None:
-        """更新用户在主群中的受限权限。"""
+    ) -> Any:
+        """更新用户在主群中的受限权限，返回 Telegram 的响应。"""
         await self._wait_until_online()
         try:
-            await self.client(
+            return await self.client(
                 functions.channels.EditBannedRequest(
                     channel=await self.client.get_input_entity(self.chat_id),  # type: ignore
                     participant=await self.client.get_input_entity(user_id),
@@ -555,25 +561,37 @@ class TelethonClientWarper:
             user_id, ChatBannedRights(until_date=None), "解封"
         )
 
-    async def kick_participant(self, user_id: int) -> None:
+    async def kick_participant(self, user_id: int) -> int | None:
         """将用户移出频道/群组
         Args:
             user_id (int): 要移出的用户ID
+
+        Returns:
+            Telegram 在群内显示的移出提示的消息 ID；没有提示时为 ``None``。
         """
         await self._wait_until_online()
         try:
-            await self.client.kick_participant(self.chat_id, user_id)
+            notice = await self.client.kick_participant(self.chat_id, user_id)
+            return getattr(notice, "id", None)
         except (PeerIdInvalidError, UserNotParticipantError) as e:
             logger.exception("未能踢出用户 {}：{}", user_id, e)
             raise
 
-    async def kick_and_ban_participant(self, user_id: int) -> None:
+    async def kick_and_ban_participant(self, user_id: int) -> int | None:
         """将用户移出群组并禁止其再次加入
         Args:
             user_id (int): 要移出的用户ID
+
+        Returns:
+            Telegram 在群内显示的移出提示的消息 ID；没有提示时为 ``None``。
         """
-        await self._edit_banned_rights(
+        response = await self._edit_banned_rights(
             user_id,
             ChatBannedRights(until_date=None, view_messages=True),
             "移出并封禁",
         )
+        # Bot 自己的操作只出现在响应中，不会触发成员变动事件
+        for change in getattr(response, "updates", ()):
+            if isinstance(change, UpdateNewChannelMessage):
+                return change.message.id
+        return None

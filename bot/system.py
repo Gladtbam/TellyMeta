@@ -1,8 +1,6 @@
 import asyncio
-import contextlib
 from typing import Any
 
-from apscheduler.jobstores.base import JobLookupError
 from fastapi import FastAPI
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,7 +8,6 @@ from telethon import errors, events
 
 from bot.decorators import provide_db_session
 from bot.utils import (
-    cancel_delayed_delete,
     safe_delete,
     safe_reply,
     safe_respond,
@@ -61,21 +58,15 @@ async def start_handler(
     if challenge_data is None:
         await help_handler(app, event)  # 发送帮助消息
         return
-    image_data, keyboard = challenge_data
+    caption, image_data, keyboard = challenge_data
     try:
-        await event.respond(
-            "欢迎！请在 **5 分钟内**选择下方正确答案：",
-            file=image_data,
-            buttons=keyboard,
-        )
+        message = await event.respond(caption, file=image_data, buttons=keyboard)
     except errors.FloodWaitError as e:
         logger.warning("等待错误：等待 {} 秒", e.seconds)
         await asyncio.sleep(e.seconds)
-        await event.respond(
-            "欢迎！请在 **5 分钟内**选择下方正确答案：",
-            file=image_data,
-            buttons=keyboard,
-        )
+        message = await event.respond(caption, file=image_data, buttons=keyboard)
+    if event.is_private:
+        await verification_service.remember_captcha(event.sender_id, message.id)
 
 
 def _get_visible_help_lines_and_commands() -> tuple[list[str], set[str]]:
@@ -209,6 +200,12 @@ async def user_join_handler(
         == "true"
     )
 
+    # 一条提示可能包含多名成员，此时不能因其中一人未通过验证而删除
+    notice = getattr(event, "action_message", None)
+    notice_id: int | None = (
+        notice.id if notice is not None and len(target_ids) == 1 else None
+    )
+
     if (event.user_joined or event.user_added) and verification_enabled:
         added_by_id = getattr(getattr(event, "added_by", None), "id", None)
         if event.user_added and added_by_id in admin_ids:
@@ -220,22 +217,15 @@ async def user_join_handler(
         verification_service = VerificationService(app, session)
         for user_id in effective_ids:
             logger.info("用户 {} 加入", user_id)
-            result = await verification_service.start_verification(user_id)
+            result = await verification_service.start_verification(user_id, notice_id)
             if not result.success:
                 continue
-            extra_meta = getattr(result, "extra_data", None)
-            timeout_seconds = (
-                extra_meta.get("timeout_seconds", 300)
-                if isinstance(extra_meta, dict)
-                else 300
-            )
+            # 验证结束时由验证服务删除，不设定时删除
             message = await safe_respond_keyboard(
-                event, result.message, result.keyboard, timeout_seconds
+                event, result.message, result.keyboard, delete_after=None
             )
             if message and message.id:
-                await verification_service.verification_repo.update_message_id(
-                    user_id, message.id
-                )
+                await verification_service.remember_prompt(user_id, message.id)
 
     if event.user_left or event.user_kicked:
         verification_service = VerificationService(app, session)
@@ -244,13 +234,7 @@ async def user_join_handler(
         for user_id in effective_ids:
             logger.info("用户 {} 离开", user_id)
             display_name = await resolve_telegram_display_name(client, user_id)
-            challenge = await verification_service.verification_repo.get(user_id)
-            if challenge:
-                with contextlib.suppress(JobLookupError):
-                    verification_service.scheduler.remove_job(
-                        challenge.scheduler_job_id
-                    )
-                await verification_service.verification_repo.delete(user_id)
+            await verification_service.cancel_verification(user_id, notice_id)
 
             (
                 cleaned_servers,
@@ -276,41 +260,15 @@ async def user_join_handler(
 async def verify_handler(
     app: FastAPI, event: events.CallbackQuery.Event, session: AsyncSession
 ) -> None:
-    """验证码处理器：校验通过后将群内入群验证提醒编辑为欢迎消息并清除验证/管理按钮。"""
+    """验证码处理器：核对答案并告知结果，群内与私聊的验证消息由验证服务清理。"""
     user_id: Any = event.sender_id
     answer = event.pattern_match.group(1).decode("utf-8")  # type: ignore
 
-    verification_service = VerificationService(app, session)
-    client: TelethonClientWarper = app.state.telethon_client
-    result = await verification_service.process_verifocation_attempt(user_id, answer)
-
-    await safe_respond(event, result.message)
-    if (
-        result.success
-        and result.private_message
-        and isinstance(result.private_message, int)
-    ):
-        # 取消验证超时提醒的自动删帖计时，保留编辑后的群组欢迎消息
-        cancel_delayed_delete(settings.telegram_chat_id, result.private_message)
-        extra_welcome = getattr(result, "extra_data", None)
-        welcome_message = (
-            extra_welcome
-            if isinstance(extra_welcome, str) and extra_welcome.strip()
-            else "🎉 欢迎新成员加入本群！已通过人机验证，可以在群组中发言了。"
-        )
-        try:
-            await client.edit_message(
-                settings.telegram_chat_id,
-                result.private_message,
-                welcome_message,
-                clear_buttons=True,
-            )
-        except (
-            errors.MessageIdInvalidError,
-            errors.MessageNotModifiedError,
-            errors.RPCError,
-        ) as e:
-            logger.warning("更新群组验证欢迎消息失败: {}", e)
+    result = await VerificationService(app, session).process_verifocation_attempt(
+        user_id, answer, event.message_id
+    )
+    # 验证码已删除，保留结果说明
+    await safe_respond(event, result.message, delete_after=None)
 
 
 @TelethonClientWarper.handler(

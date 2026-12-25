@@ -3814,6 +3814,11 @@ export interface components {
              */
             verification_timeout_minutes: number;
             /**
+             * Welcome Message Keep Minutes
+             * @default 5
+             */
+            welcome_message_keep_minutes: number;
+            /**
              * Account Delete Grace Days
              * @default 7
              */
@@ -4778,6 +4783,11 @@ export interface components {
              * @default 5
              */
             verification_timeout_minutes: number;
+            /**
+             * Welcome Message Keep Minutes
+             * @default 5
+             */
+            welcome_message_keep_minutes: number;
             /**
              * Account Delete Grace Days
              * @default 7

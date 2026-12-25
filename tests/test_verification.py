@@ -1,29 +1,41 @@
 """入群验证与群内禁言。"""
 
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from telethon import errors
+from telethon import errors, events
 from telethon.tl.types import (
     ChannelParticipant,
     ChannelParticipantBanned,
     ChatBannedRights,
+    MessageEmpty,
     PeerUser,
+    UpdateNewChannelMessage,
+    Updates,
 )
 
 import main
+from bot.admin import ban_handler, kick_handler
 from bot.games import chest_claim_callback_handler
-from bot.system import user_join_handler
+from bot.system import start_handler, user_join_handler, verify_handler
 from core.database import async_session
 from core.telegram_manager import TelethonClientWarper
+from core.time_utils import utc_now
+from repositories.config_repo import ConfigRepository
 from repositories.verification_repo import VerificationRepository
 from services.captcha import generate_captcha
-from services.verification_service import VerificationService, kick_unverified_user
+from services.verification_service import (
+    VerificationService,
+    kick_unverified_user,
+    remove_welcome_message,
+)
 from tests.support import AppEnv, FakeTelegram, login
 
 BOT, ADMIN, MEMBER = 777, 1, 9
+GROUP = -1001
 
 
 class Group(FakeTelegram):
@@ -35,6 +47,38 @@ class Group(FakeTelegram):
         self.kicked: list[int] = []
         self.kick_error: Exception | None = None
         self.mute_error: Exception | None = None
+        self.edit_error: Exception | None = None
+        self.delete_error: Exception | None = None
+        # 各聊天中现存的消息：{聊天: {消息 ID: 内容}}
+        self.chats: dict[int, dict[int, str]] = {GROUP: {}, MEMBER: {}}
+        self.last_id = 100
+
+    def post(self, chat_id: int, text: str) -> SimpleNamespace:
+        self.last_id += 1
+        self.chats[chat_id][self.last_id] = text
+        return SimpleNamespace(id=self.last_id, chat_id=chat_id)
+
+    def left_in(self, chat_id: int) -> list[str]:
+        """返回聊天中剩余消息的首行。"""
+        return [text.strip().split("\n")[0] for text in self.chats[chat_id].values()]
+
+    async def send_message(self, chat_id: int, message: str, **_: Any) -> Any:
+        return self.post(chat_id, message)
+
+    async def edit_message(
+        self, chat_id: int, message_id: int, text: str, *, clear_buttons: bool
+    ) -> None:
+        if self.edit_error:
+            raise self.edit_error
+        assert clear_buttons
+        assert message_id in self.chats[chat_id]
+        self.chats[chat_id][message_id] = text
+
+    async def delete_messages(self, chat_id: int, message_ids: list[int]) -> None:
+        if self.delete_error:
+            raise self.delete_error
+        for message_id in message_ids:
+            self.chats[chat_id].pop(message_id, None)
 
     async def get_own_id(self) -> int:
         return BOT
@@ -61,12 +105,16 @@ class Group(FakeTelegram):
     async def unban_user(self, user_id: int) -> None:
         self.muted_by.pop(user_id, None)
 
-    async def kick_participant(self, user_id: int) -> None:
+    async def kick_participant(self, user_id: int) -> int:
         if self.kick_error:
             raise self.kick_error
         self.kicked.append(user_id)
         # Telethon 以“封禁后立即解封”的方式移出成员，会解除全部限制
         self.muted_by.pop(user_id, None)
+        return self.post(GROUP, "Bot 移出了成员").id
+
+    async def kick_and_ban_participant(self, user_id: int) -> int:
+        return await self.kick_participant(user_id)
 
 
 @pytest.fixture
@@ -77,36 +125,35 @@ def group(env: AppEnv) -> Group:
     return fake
 
 
-async def join(env: AppEnv) -> bool:
-    """成员加入群组，返回是否收到验证提示。"""
-    prompt = AsyncMock(return_value=SimpleNamespace(id=5))
-    event = SimpleNamespace(
+def membership(env: AppEnv, notice: str, **changes: bool) -> Any:
+    """构造成员变动事件；Telegram 会同时在群内显示一条提示。"""
+    group: Any = env.telegram
+
+    async def respond(text: str, **_: Any) -> SimpleNamespace:
+        return group.post(GROUP, text)
+
+    flags = ("user_joined", "user_added", "user_left", "user_kicked")
+    return SimpleNamespace(
         users=[SimpleNamespace(id=MEMBER)],
         user_id=MEMBER,
         added_by=None,
-        user_joined=True,
-        user_added=False,
-        user_left=False,
-        user_kicked=False,
-        chat_id=-1001,
-        respond=prompt,
+        chat_id=GROUP,
+        action_message=group.post(GROUP, notice),
+        respond=AsyncMock(side_effect=respond),
+        **{flag: changes.get(flag, False) for flag in flags},
     )
-    await user_join_handler(env.app, event)  # type: ignore[arg-type]
-    return prompt.await_count > 0
+
+
+async def join(env: AppEnv) -> bool:
+    """成员加入群组，返回是否收到验证提示。"""
+    event = membership(env, "成员加入了群组", user_joined=True)
+    await user_join_handler(env.app, event)
+    return event.respond.await_count > 0
 
 
 async def leave(env: AppEnv) -> None:
-    event = SimpleNamespace(
-        users=[SimpleNamespace(id=MEMBER)],
-        user_id=MEMBER,
-        added_by=None,
-        user_joined=False,
-        user_added=False,
-        user_left=True,
-        user_kicked=False,
-        chat_id=-1001,
-    )
-    await user_join_handler(env.app, event)  # type: ignore[arg-type]
+    event = membership(env, "成员离开了群组", user_left=True)
+    await user_join_handler(env.app, event)
 
 
 async def challenge(env: AppEnv) -> None:
@@ -261,3 +308,263 @@ async def test_outsiders_cannot_claim_chests(
     monkeypatch.setattr(group, "get_participant", AsyncMock(return_value=None))
     await chest_claim_callback_handler(env.app, event)  # type: ignore[arg-type]
     claim.assert_awaited_once()
+
+
+async def open_bot(env: AppEnv) -> None:
+    """成员在私聊中点击开始。"""
+    group: Any = env.telegram
+
+    async def respond(text: str, **_: Any) -> SimpleNamespace:
+        return group.post(MEMBER, text)
+
+    event = SimpleNamespace(sender_id=MEMBER, is_private=True, respond=respond)
+    await start_handler(env.app, event)  # type: ignore[arg-type]
+
+
+async def click(env: AppEnv, value: str | None = None, message_id: int = 0) -> None:
+    """成员点选验证码答案；缺省时点选正确答案。"""
+    group: Any = env.telegram
+    async with async_session() as session:
+        pending = await VerificationRepository(session).get(MEMBER)
+    if pending is not None:
+        value = value or pending.captcha_answer
+
+    async def respond(text: str, **_: Any) -> SimpleNamespace:
+        return group.post(MEMBER, text)
+
+    event = SimpleNamespace(
+        sender_id=MEMBER,
+        message_id=message_id or max(group.chats[MEMBER]),
+        pattern_match=SimpleNamespace(group=lambda _index: str(value).encode()),
+        respond=respond,
+    )
+    await verify_handler(env.app, event)  # type: ignore[arg-type]
+
+
+async def press(env: AppEnv, handler: Any, prompt_id: int) -> str:
+    """管理员点击验证提示上的按钮，返回弹出的结果。"""
+    event = MagicMock(spec=events.CallbackQuery.Event)
+    event.sender_id = ADMIN
+    event.message_id = prompt_id
+    event.pattern_match = SimpleNamespace(group=lambda _index: str(MEMBER).encode())
+    event.answer = AsyncMock()
+    await handler(env.app, event)
+    return event.answer.await_args.args[0]
+
+
+async def test_passing_leaves_only_a_temporary_welcome(env: AppEnv, group: Group):
+    await join(env)
+    prompt_id = max(group.chats[GROUP])
+    await open_bot(env)
+    await click(env)
+    assert group.left_in(GROUP) == [
+        "成员加入了群组",
+        f"🎉 欢迎新成员 [user9](tg://user?id={MEMBER}) 加入本群！",
+    ]
+    assert group.left_in(MEMBER) == ["验证成功！您现在可以在群组中发言了。"]
+
+    due = env.scheduler.jobs[f"welcome_{prompt_id}"] - utc_now()
+    assert timedelta(minutes=4) < due <= timedelta(minutes=5)
+    await remove_welcome_message(prompt_id)
+    assert group.left_in(GROUP) == ["成员加入了群组"]
+
+
+async def test_welcome_can_be_kept(env: AppEnv, group: Group):
+    async with async_session() as session:
+        await ConfigRepository(session).set_settings(
+            ConfigRepository.KEY_WELCOME_KEEP_MINUTES, "0"
+        )
+    await join(env)
+    await open_bot(env)
+    await click(env)
+    assert len(group.left_in(GROUP)) == 2
+    assert not [job for job in env.scheduler.jobs if job.startswith("welcome_")]
+
+
+async def test_prompt_is_removed_if_it_cannot_become_a_welcome(
+    env: AppEnv, group: Group
+):
+    """编辑失败时，提示上仍带有踢出和封禁按钮。"""
+    await join(env)
+    prompt_id = max(group.chats[GROUP])
+    await open_bot(env)
+    group.edit_error = errors.FloodWaitError(None, capture=30)
+    await click(env)
+    assert env.scheduler.jobs[f"welcome_{prompt_id}"] <= utc_now()
+
+
+@pytest.mark.parametrize("ending", ["wrong", "timeout", "left", "kick", "ban"])
+async def test_failing_leaves_nothing_in_the_group(
+    env: AppEnv, group: Group, ending: str
+):
+    await join(env)
+    prompt_id = max(group.chats[GROUP])
+    await open_bot(env)
+    explanation = []
+    if ending == "wrong":
+        await click(env, "99999")
+        explanation = ["验证码错误，请重新加入群组重试。"]
+    elif ending == "timeout":
+        assert await kick_unverified_user(MEMBER)
+        explanation = ["您未能完成入群验证，已被移出群组。请重新加入群组后再试。"]
+    elif ending == "left":
+        await leave(env)
+    else:
+        handler = kick_handler if ending == "kick" else ban_handler
+        assert "已将 user9 移出群组" in await press(env, handler, prompt_id)
+    assert group.left_in(GROUP) == []
+    assert group.left_in(MEMBER) == explanation
+
+
+async def test_member_who_never_opened_the_bot_gets_no_message(
+    env: AppEnv, group: Group
+):
+    await join(env)
+    assert await kick_unverified_user(MEMBER)
+    assert group.left_in(MEMBER) == []
+
+
+async def test_opening_the_bot_twice_shows_one_captcha(env: AppEnv, group: Group):
+    await join(env)
+    await open_bot(env)
+    await open_bot(env)
+    assert group.left_in(MEMBER) == ["欢迎！请在入群后 **5 分钟内**选择下方正确答案："]
+
+
+async def test_rejoining_removes_the_previous_prompt(env: AppEnv, group: Group):
+    """未收到离群事件时，上一次的提示不能留在群里。"""
+    await join(env)
+    await open_bot(env)
+    await join(env)
+    prompts = [text for text in group.left_in(GROUP) if text.startswith("欢迎新成员")]
+    assert len(prompts) == 1
+    assert group.left_in(MEMBER) == []
+
+
+async def test_messages_sent_after_verification_ended_are_removed(
+    env: AppEnv, group: Group
+):
+    """提示或验证码发送期间，成员可能已经离群或超时。"""
+    await join(env)
+    await leave(env)
+    prompt, captcha = group.post(GROUP, "迟到的提示"), group.post(MEMBER, "验证码")
+    async with async_session() as session:
+        service = VerificationService(env.app, session)
+        await service.remember_prompt(MEMBER, prompt.id)
+        await service.remember_captcha(MEMBER, captcha.id)
+    assert group.left_in(GROUP) == []
+    assert group.left_in(MEMBER) == []
+
+
+async def test_buttons_of_finished_verifications_remove_themselves(
+    env: AppEnv, group: Group
+):
+    prompt, captcha = group.post(GROUP, "旧提示"), group.post(MEMBER, "旧验证码")
+    assert "验证已结束" in await press(env, kick_handler, prompt.id)
+    await click(env, "1", captcha.id)
+    assert group.left_in(GROUP) == []
+    assert group.left_in(MEMBER) == [
+        "未找到您的验证记录，可能已过期。请重新加入群组以获取新的验证机会。"
+    ]
+    assert group.kicked == []
+
+
+async def test_muted_member_stays_without_prompts(env: AppEnv, group: Group):
+    await join(env)
+    await open_bot(env)
+    group.muted_by[MEMBER] = ADMIN
+    assert await kick_unverified_user(MEMBER)
+    assert group.left_in(GROUP) == ["成员加入了群组"]
+    assert group.left_in(MEMBER) == []
+
+
+async def test_messages_are_removed_after_a_retried_removal(env: AppEnv, group: Group):
+    """移出失败时成员仍在群内，管理员还需要提示上的按钮。"""
+    await join(env)
+    await open_bot(env)
+    group.kick_error = ConnectionError()
+    assert not await kick_unverified_user(MEMBER)
+    assert len(group.left_in(GROUP)) == 2
+    group.kick_error = None
+    assert await kick_unverified_user(MEMBER)
+    assert group.left_in(GROUP) == []
+    assert "验证码" not in "".join(group.left_in(MEMBER))
+
+
+async def test_failed_unmute_keeps_the_captcha_for_another_try(
+    env: AppEnv, group: Group, monkeypatch: pytest.MonkeyPatch
+):
+    await join(env)
+    await open_bot(env)
+    captcha_id = max(group.chats[MEMBER])
+    with monkeypatch.context() as broken:
+        broken.setattr(group, "unban_user", AsyncMock(side_effect=ConnectionError()))
+        await click(env)
+    assert captcha_id in group.chats[MEMBER]
+    await click(env, message_id=captcha_id)
+    assert captcha_id not in group.chats[MEMBER]
+    assert MEMBER not in group.muted_by
+    assert group.left_in(GROUP)[1].startswith("🎉")
+
+
+async def test_missing_permission_to_delete_does_not_stop_removal(
+    env: AppEnv, group: Group
+):
+    await join(env)
+    await open_bot(env)
+    group.delete_error = errors.MessageDeleteForbiddenError(None)
+    assert await kick_unverified_user(MEMBER)
+    assert group.kicked == [MEMBER]
+    await remove_welcome_message(1)
+    assert "welcome_1" not in env.scheduler.jobs
+
+
+async def test_welcome_removal_waits_for_telegram(env: AppEnv, group: Group):
+    group.delete_error = ConnectionError()
+    await remove_welcome_message(1)
+    assert env.scheduler.jobs["welcome_1"] > utc_now()
+
+
+async def test_shared_join_notice_is_kept(env: AppEnv, group: Group):
+    """一次邀请多人时只有一条提示，不能因其中一人未通过验证而删除。"""
+    event = membership(env, "成员邀请了 2 人", user_added=True)
+    event.users = [SimpleNamespace(id=MEMBER), SimpleNamespace(id=MEMBER + 1)]
+    await user_join_handler(env.app, event)
+    assert await kick_unverified_user(MEMBER)
+    assert "成员邀请了 2 人" in group.left_in(GROUP)
+
+
+@pytest.mark.parametrize("telegram_fails", [False, True])
+async def test_admin_kick_ends_the_verification(
+    env: AppEnv, group: Group, api: Any, telegram_fails: bool
+):
+    """否则超时后的移出会解除管理员的封禁。"""
+    await env.add_user(MEMBER)
+    await join(env)
+    group.kick_error = ConnectionError() if telegram_fails else None
+    url = f"/api/miniapp/admin/user/{MEMBER}/kick"
+    assert (await api.post(url, headers=login(ADMIN))).status_code == 200
+    async with async_session() as session:
+        pending = await VerificationRepository(session).get(MEMBER)
+    # 未能移出时保留验证，由超时任务继续处理
+    assert (pending is not None) == telegram_fails
+    assert (f"kick_{MEMBER}" in env.scheduler.jobs) == telegram_fails
+
+
+async def test_client_returns_the_removal_notice(monkeypatch: pytest.MonkeyPatch):
+    """Bot 自己移出成员时不会收到事件，只能从响应中得知群内提示的 ID。"""
+    wrapper = TelethonClientWarper(main.app)
+    monkeypatch.setattr(wrapper, "_wait_until_online", AsyncMock())
+    client = AsyncMock(
+        return_value=Updates(
+            [UpdateNewChannelMessage(MessageEmpty(77, None), 1, 1)], [], [], None, 0
+        )
+    )
+    client.kick_participant.return_value = SimpleNamespace(id=78)
+    monkeypatch.setattr(wrapper, "client", client)
+    assert await wrapper.kick_and_ban_participant(MEMBER) == 77
+    assert await wrapper.kick_participant(MEMBER) == 78
+    client.kick_participant.return_value = None
+    client.return_value = None
+    assert await wrapper.kick_participant(MEMBER) is None
+    assert await wrapper.kick_and_ban_participant(MEMBER) is None

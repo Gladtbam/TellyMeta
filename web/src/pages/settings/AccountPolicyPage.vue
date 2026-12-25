@@ -10,6 +10,7 @@ const system = useSystem()
 const state = useSystemForm(
   (s) => ({
     verification_timeout_minutes: s.verification_timeout_minutes,
+    welcome_message_keep_minutes: s.welcome_message_keep_minutes,
     account_delete_grace_days: s.account_delete_grace_days,
     account_renew_advance_days: s.account_renew_advance_days,
     request_expire_days: s.request_expire_days,
@@ -32,6 +33,15 @@ const state = useSystemForm(
         label="验证时限"
         unit="分钟"
         :min="1"
+      />
+      <NumberField
+        v-if="system.enable_verification"
+        v-model="state.form.welcome_message_keep_minutes"
+        label="欢迎消息保留"
+        note="通过验证后，群里的欢迎消息多久后删除；填 0 则一直保留"
+        unit="分钟"
+        :min="0"
+        :max="1440"
       />
       <SystemSwitch
         setting="enable_cleanup_inactive_users"

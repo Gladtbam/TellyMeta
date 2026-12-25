@@ -413,7 +413,10 @@ class PendingVerification(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     captcha_answer: Mapped[str | None] = mapped_column(String(16), nullable=True)
     scheduler_job_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    # 群内验证提示、私聊验证码与 Telegram 入群提示的消息 ID，验证结束时据此清理
     message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    captcha_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    join_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class GroupMute(Base):

@@ -312,12 +312,16 @@ async def kick_handler(
             operator_name=operator_name,
             suppress_kick_error=False,
         )
+        # 到期的验证会以“封禁后解封”移出成员，从而解除这里的封禁
+        await VerificationService(app, session).cancel_verification(target_user_id)
         await safe_reply(event, "已踢出用户。\n" + result.message)
     elif isinstance(event, events.CallbackQuery.Event):
         target_user_id = int(event.pattern_match.group(1).decode("utf-8"))  # type: ignore
         verification_service = VerificationService(app, session)
-        result = await verification_service.reject_verification(target_user_id)
-        await event.edit(result.message)
+        result = await verification_service.reject_verification(
+            target_user_id, prompt_id=event.message_id
+        )
+        await event.answer(result.message)
     else:
         await safe_respond(event, "无法处理此事件类型。")
         return
@@ -361,9 +365,9 @@ async def ban_handler(
         target_user_id = int(event.pattern_match.group(1).decode("utf-8"))  # type: ignore
         verification_service = VerificationService(app, session)
         result = await verification_service.reject_verification(
-            target_user_id, is_ban=True
+            target_user_id, is_ban=True, prompt_id=event.message_id
         )
-        await event.edit(result.message)
+        await event.answer(result.message)
     else:
         await safe_respond(event, "无法处理此事件类型。")
         return

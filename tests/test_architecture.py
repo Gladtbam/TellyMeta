@@ -184,6 +184,7 @@ def test_scheduled_job_references_resolve():
         "core.scheduler_jobs:run_points_discount_start",
         "core.scheduler_jobs:run_registration_close",
         "services.verification_service:kick_unverified_user",
+        "services.verification_service:remove_welcome_message",
         "workers.translator_worker:translate_media_item",
     ],
 )

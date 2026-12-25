@@ -110,6 +110,8 @@ class ConfigRepository:
     MAX_INTERVAL_HOURS = 720
     MAX_INTERVAL_MINUTES = 10080
     KEY_VERIFICATION_TIMEOUT_MINUTES = "policy:verification_timeout_minutes"
+    KEY_WELCOME_KEEP_MINUTES = "policy:welcome_message_keep_minutes"
+    MAX_WELCOME_KEEP_MINUTES = 1440
     KEY_ACCOUNT_DELETE_GRACE_DAYS = "policy:account_delete_grace_days"
     KEY_ACCOUNT_RENEW_ADVANCE_DAYS = "policy:account_renew_advance_days"
     KEY_REQUEST_EXPIRE_DAYS = "policy:request_expire_days"
@@ -280,6 +282,7 @@ class ConfigRepository:
             cls.KEY_POINTS_DISCOUNT_PIN_CHAT_ID: "",
             cls.KEY_POINTS_DISCOUNT_PIN_MESSAGE_ID: "",
             cls.KEY_VERIFICATION_TIMEOUT_MINUTES: "5",
+            cls.KEY_WELCOME_KEEP_MINUTES: "5",
             cls.KEY_ACCOUNT_DELETE_GRACE_DAYS: "7",
             cls.KEY_ACCOUNT_RENEW_ADVANCE_DAYS: "7",
             cls.KEY_REQUEST_EXPIRE_DAYS: "7",
@@ -788,6 +791,12 @@ class ConfigRepository:
                 1,
                 cls.MAX_INTERVAL_MINUTES,
             ),
+            "welcome_message_keep_minutes": cls._parse_int(
+                source.get(cls.KEY_WELCOME_KEEP_MINUTES),
+                5,
+                0,
+                cls.MAX_WELCOME_KEEP_MINUTES,
+            ),
             "account_delete_grace_days": cls._parse_int(
                 source.get(cls.KEY_ACCOUNT_DELETE_GRACE_DAYS), 7, 0, cls.MAX_DAYS
             ),
@@ -803,6 +812,7 @@ class ConfigRepository:
         """读取数据库/缓存中的验证超时与账号/求片宽限期配置。"""
         keys = (
             self.KEY_VERIFICATION_TIMEOUT_MINUTES,
+            self.KEY_WELCOME_KEEP_MINUTES,
             self.KEY_ACCOUNT_DELETE_GRACE_DAYS,
             self.KEY_ACCOUNT_RENEW_ADVANCE_DAYS,
             self.KEY_REQUEST_EXPIRE_DAYS,

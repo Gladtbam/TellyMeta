@@ -1,26 +1,41 @@
-from sqlalchemy import delete
+from typing import Any, NamedTuple
+
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from models.orm import GroupMute, PendingVerification
+
+
+class VerificationMessages(NamedTuple):
+    """一次入群验证留下的消息；验证码在私聊中，其余在群组中。"""
+
+    prompt_id: int | None = None
+    captcha_id: int | None = None
+    join_id: int | None = None
 
 
 class VerificationRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def create(self, user_id: int, job_id: str) -> PendingVerification:
+    async def create(
+        self,
+        user_id: int,
+        job_id: str,
+        messages: VerificationMessages = VerificationMessages(),
+        captcha_answer: str | None = None,
+    ) -> PendingVerification:
         """创建或重置待验证用户记录（幂等写入，避免重复入群触发主键冲突）。"""
         challenge = await self.get(user_id)
-        if challenge is not None:
-            challenge.scheduler_job_id = job_id
-            challenge.captcha_answer = None
-            challenge.message_id = None
-        else:
-            challenge = PendingVerification(
-                id=user_id,
-                scheduler_job_id=job_id,
-            )
+        if challenge is None:
+            challenge = PendingVerification(id=user_id)
             self.session.add(challenge)
+        challenge.scheduler_job_id = job_id
+        challenge.captcha_answer = captcha_answer
+        challenge.message_id = messages.prompt_id
+        challenge.captcha_message_id = messages.captcha_id
+        challenge.join_message_id = messages.join_id
         await self.session.commit()
         await self.session.refresh(challenge)
         return challenge
@@ -29,15 +44,20 @@ class VerificationRepository:
         """获取待验证用户记录"""
         return await self.session.get(PendingVerification, user_id)
 
-    async def delete(self, user_id: int) -> bool:
-        """删除待验证记录，返回本次调用是否确实删除了记录。"""
-        deleted = await self.session.scalar(
+    async def delete(self, user_id: int) -> VerificationMessages | None:
+        """删除待验证记录，返回其留下的消息；记录已被他处删除时返回 ``None``。"""
+        result = await self.session.execute(
             delete(PendingVerification)
             .where(PendingVerification.id == user_id)
-            .returning(PendingVerification.id)
+            .returning(
+                PendingVerification.message_id,
+                PendingVerification.captcha_message_id,
+                PendingVerification.join_message_id,
+            )
         )
+        row = result.one_or_none()
         await self.session.commit()
-        return deleted is not None
+        return VerificationMessages(*row) if row is not None else None
 
     async def mark_muted(self, user_id: int) -> None:
         """记录该成员由管理员禁言。"""
@@ -65,12 +85,30 @@ class VerificationRepository:
             return True
         return False
 
-    async def update_message_id(self, user_id: int, message_id: int) -> bool:
-        """更新用户的消息ID"""
-        verification = await self.get(user_id)
-        if verification:
-            verification.message_id = message_id
-            await self.session.commit()
-            await self.session.refresh(verification)
-            return True
-        return False
+    async def set_prompt(self, user_id: int, message_id: int) -> int | None:
+        """记录群内验证提示，返回因此不再需要的消息 ID。"""
+        return await self._set_message(
+            user_id, PendingVerification.message_id, message_id
+        )
+
+    async def set_captcha(self, user_id: int, message_id: int) -> int | None:
+        """记录私聊验证码，返回因此不再需要的消息 ID。"""
+        return await self._set_message(
+            user_id, PendingVerification.captcha_message_id, message_id
+        )
+
+    async def _set_message(
+        self, user_id: int, column: InstrumentedAttribute[Any], message_id: int
+    ) -> int | None:
+        """保存消息 ID，返回被替换的旧消息；验证在发送期间已结束时返回新消息本身。"""
+        previous = await self.session.scalar(
+            select(column).where(PendingVerification.id == user_id)
+        )
+        updated = await self.session.scalar(
+            update(PendingVerification)
+            .where(PendingVerification.id == user_id)
+            .values({column: message_id})
+            .returning(PendingVerification.id)
+        )
+        await self.session.commit()
+        return previous if updated is not None else message_id

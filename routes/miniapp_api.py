@@ -880,6 +880,11 @@ async def admin_kick_user(
             operator_name=operator_name,
             suppress_kick_error=True,
         )
+        if result.extra_data:
+            # 到期的验证会以“封禁后解封”移出成员，从而解除这里的封禁
+            await VerificationService(request.app, session).cancel_verification(
+                target_user_id
+            )
         return AdminActionResponse(
             success=True,
             message=f"已踢出群组并清理媒体账户。{result.message}",

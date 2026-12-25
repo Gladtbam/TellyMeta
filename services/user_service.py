@@ -979,17 +979,16 @@ class UserService:
             suppress_kick_error: 为 ``True`` 时容忍 Telegram 踢群失败并继续清理本地记录（API 入口使用）。
 
         Returns:
-            关联账号清理的 ``Result`` 对象。
+            关联账号清理的 ``Result`` 对象，``extra_data`` 表示是否已移出群组。
         """
         target_name = await self.resolve_user_display_name(target_user_id)
         srv_name, media_name, ctx_srv = await self.snapshot_user_media_summary(
             target_user_id
         )
-        if suppress_kick_error:
-            with contextlib.suppress(Exception):
-                await client.kick_and_ban_participant(target_user_id)
-        else:
+        is_removed = False
+        with contextlib.suppress(*((Exception,) if suppress_kick_error else ())):
             await client.kick_and_ban_participant(target_user_id)
+            is_removed = True
 
         result = await self.delete_account(
             target_user_id,
@@ -1007,6 +1006,7 @@ class UserService:
             media_name=media_name,
             context_server=ctx_srv,
         )
+        result.extra_data = is_removed
         return result
 
     async def warn_user(
