@@ -77,12 +77,17 @@ export default defineConfig({
           { text: '开发与测试', link: '/dev/' },
           { text: '代码结构', link: '/dev/architecture' },
           { text: '上游 API 模型', link: '/dev/upstream-models' },
+          { text: '商标与许可', link: '/dev/notices' },
         ],
       },
     ],
     socialLinks: [{ icon: 'github', link: REPO }],
     editLink: { pattern: `${REPO}/edit/master/docs/:path`, text: '在 GitHub 上编辑此页' },
-    footer: { message: '基于 MIT 许可证发布' },
+    footer: {
+      message: '基于 MIT 许可证发布',
+      copyright:
+        '独立的第三方项目，与 Emby、Jellyfin 等软件的官方无关 · <a href="/TellyMeta/dev/notices">商标与许可</a>',
+    },
 
     outline: { level: [2, 3], label: '本页目录' },
     docFooter: { prev: '上一页', next: '下一页' },

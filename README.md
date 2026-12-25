@@ -57,6 +57,8 @@
 
 文档源码在 [docs](docs) 目录中。
 
-## 许可证
+## 许可证与商标
 
-[MIT License](LICENSE)
+代码与文档以 [MIT License](LICENSE) 发布。
+
+TellyMeta 是独立的第三方项目，与 Emby、Jellyfin 等软件的官方没有隶属关系，也没有得到它们的认可。小程序中的 Emby 与 Jellyfin 图标仅用于标明服务器类型，归各自权利人所有，不适用 MIT License；其中 Jellyfin 图标以 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 授权，颜色与底色有改动。来源与详情见[商标与许可](https://gladtbam.github.io/TellyMeta/dev/notices)。
