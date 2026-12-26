@@ -5130,10 +5130,17 @@ export interface components {
         };
         /** TrashChangeGroupDto */
         TrashChangeGroupDto: {
+            /**
+             * Section
+             * @enum {string}
+             */
+            section: "profile" | "scores" | "sizes" | "naming" | "formats";
             /** Title */
             title: string;
             /** Changes */
             changes: components["schemas"]["TrashChangeDto"][];
+            /** Profile Id */
+            profile_id?: number | null;
         };
         /** TrashFormatGroupDto */
         TrashFormatGroupDto: {
@@ -5273,6 +5280,8 @@ export interface components {
             groups: components["schemas"]["TrashChangeGroupDto"][];
             /** Issues */
             issues: string[];
+            /** Notes */
+            notes: string[];
             /** May Redownload */
             may_redownload: boolean;
         };
@@ -5341,12 +5350,87 @@ export interface components {
             /** Qualities */
             qualities: components["schemas"]["TrashQualityLimitDto"][];
         };
-        /** TrashServerProfileDto */
+        /**
+         * TrashServerFormatDto
+         * @description 服务器上已有的一个自定义格式。
+         */
+        TrashServerFormatDto: {
+            /** Name */
+            name: string;
+            /** Format Id */
+            format_id: string | null;
+        };
+        /**
+         * TrashServerProfileDto
+         * @description 服务器上的一个质量配置及其当前数值。
+         */
         TrashServerProfileDto: {
             /** Id */
             id: number;
             /** Name */
             name: string;
+            /** Qualities */
+            qualities: string[];
+            /** Cutoff */
+            cutoff: string;
+            /** Upgrade Allowed */
+            upgrade_allowed: boolean;
+            /** Min Format Score */
+            min_format_score: number;
+            /** Cutoff Format Score */
+            cutoff_format_score: number;
+            /** Min Upgrade Format Score */
+            min_upgrade_format_score: number | null;
+            /** Language */
+            language: string | null;
+            /** Scores */
+            scores: {
+                [key: string]: number;
+            };
+            /** Synced Formats */
+            synced_formats: string[];
+        };
+        /**
+         * TrashServerSizeDto
+         * @description 服务器当前的体积限制；首选与最大为空时表示不限。
+         */
+        TrashServerSizeDto: {
+            /** Min */
+            min: number;
+            /** Preferred */
+            preferred: number | null;
+            /** Max */
+            max: number | null;
+        };
+        /**
+         * TrashServerStateDto
+         * @description 服务器的当前配置，用于和选择的内容对照。
+         */
+        TrashServerStateDto: {
+            /**
+             * Formats
+             * @default []
+             */
+            formats: components["schemas"]["TrashServerFormatDto"][];
+            /**
+             * Profiles
+             * @default []
+             */
+            profiles: components["schemas"]["TrashServerProfileDto"][];
+            /**
+             * Sizes
+             * @default {}
+             */
+            sizes: {
+                [key: string]: components["schemas"]["TrashServerSizeDto"];
+            };
+            /**
+             * Naming
+             * @default {}
+             */
+            naming: {
+                [key: string]: string;
+            };
         };
         /**
          * TrashSizeLimit
@@ -5371,8 +5455,7 @@ export interface components {
             server_type: "sonarr" | "radarr";
             guide: components["schemas"]["TrashGuideStatusDto"];
             options: components["schemas"]["TrashGuideOptionsDto"] | null;
-            /** Server Profiles */
-            server_profiles: components["schemas"]["TrashServerProfileDto"][];
+            server: components["schemas"]["TrashServerStateDto"];
             /**
              * Server Error
              * @default

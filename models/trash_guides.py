@@ -150,9 +150,52 @@ class TrashGuideOptionsDto(BaseModel):
     naming: list[TrashNamingPartDto]
 
 
+class TrashServerFormatDto(BaseModel):
+    """服务器上已有的一个自定义格式。"""
+
+    name: str
+    # 对应的指南格式；为空时是指南中没有的格式
+    format_id: str | None
+
+
 class TrashServerProfileDto(BaseModel):
+    """服务器上的一个质量配置及其当前数值。"""
+
     id: int
     name: str
+    # 启用的画质，从最优到最差
+    qualities: list[str]
+    cutoff: str
+    upgrade_allowed: bool
+    min_format_score: int
+    cutoff_format_score: int
+    # 旧版服务器没有
+    min_upgrade_format_score: int | None
+    # 仅 Radarr
+    language: str | None
+    # 格式名称 → 当前分数，不列出 0 分的格式
+    scores: dict[str, int]
+    # 由本程序写入过分数的格式名称；取消选择后会归零
+    synced_formats: list[str]
+
+
+class TrashServerSizeDto(BaseModel):
+    """服务器当前的体积限制；首选与最大为空时表示不限。"""
+
+    min: float
+    preferred: float | None
+    max: float | None
+
+
+class TrashServerStateDto(BaseModel):
+    """服务器的当前配置，用于和选择的内容对照。"""
+
+    formats: list[TrashServerFormatDto] = []
+    profiles: list[TrashServerProfileDto] = []
+    # 画质 → 体积限制
+    sizes: dict[str, TrashServerSizeDto] = {}
+    # 命名部分 → 命名格式
+    naming: dict[str, str] = {}
 
 
 class TrashSyncResponse(BaseModel):
@@ -162,7 +205,7 @@ class TrashSyncResponse(BaseModel):
     server_type: Literal["sonarr", "radarr"]
     guide: TrashGuideStatusDto
     options: TrashGuideOptionsDto | None
-    server_profiles: list[TrashServerProfileDto]
+    server: TrashServerStateDto
     server_error: str = ""
     settings: TrashSyncSettings
     applied_at: datetime | None = None
@@ -179,8 +222,11 @@ class TrashChangeDto(BaseModel):
 
 
 class TrashChangeGroupDto(BaseModel):
+    section: Literal["profile", "scores", "sizes", "naming", "formats"]
     title: str
     changes: list[TrashChangeDto]
+    # 所属的质量配置；其他部分为空
+    profile_id: int | None = None
 
 
 class TrashPreviewResponse(BaseModel):
@@ -188,7 +234,10 @@ class TrashPreviewResponse(BaseModel):
 
     fingerprint: str
     groups: list[TrashChangeGroupDto]
+    # 需要管理员处理的问题
     issues: list[str]
+    # 服务器不支持而跳过的内容，无需处理
+    notes: list[str]
     # 会修改质量配置，已有影片可能因此重新下载
     may_redownload: bool
 

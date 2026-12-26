@@ -272,10 +272,14 @@ class Sync:
         return await self.ok("POST", f"/servers/{server_id}/trash/preview")
 
     async def changes(self, server_id: int) -> dict[str, tuple[str, str, str]]:
-        """返回 ``{名称: (动作, 原值, 新值)}``。"""
+        """返回 ``{名称: (动作, 原值, 新值)}``；评分的名称带有“评分：”前缀。"""
         preview = await self.preview(server_id)
         return {
-            item["name"]: (item["action"], item["before"], item["after"])
+            ("评分：" if group["section"] == "scores" else "") + item["name"]: (
+                item["action"],
+                item["before"],
+                item["after"],
+            )
             for group in preview["groups"]
             for item in group["changes"]
         }
@@ -398,7 +402,7 @@ async def test_nothing_is_selected_by_default(sync: Sync) -> None:
 
     page = await sync.ok("GET", f"/servers/{server_id}/trash")
     assert not any(page["settings"].values())
-    assert page["server_profiles"] == [{"id": 1, "name": "HD-1080p"}]
+    assert [item["name"] for item in page["server"]["profiles"]] == ["HD-1080p"]
     assert page["guide"]["revision"] == sync.github.revision
     assert page["options"]["profiles"][0]["description"] == "推荐\n高清 & 流媒体"
 
@@ -469,6 +473,96 @@ async def test_sizes_at_the_limit_mean_unlimited(sync: Sync, limit: int | None) 
     assert await sync.changes(server_id) == {}
 
 
+# --- 对照服务器的当前状态 ---
+
+
+async def test_page_shows_what_the_server_has_now(sync: Sync) -> None:
+    server_id, arr = await sync.add_server()
+    arr.add_format("我的格式")
+    arr.add_format("LQ")
+    profile_id = arr.add_profile("HD-1080p", minFormatScore=5)
+    arr.profiles[profile_id]["formatItems"][0]["score"] = 77
+    arr.definitions[0] |= {"minSize": 3, "preferredSize": None, "maxSize": None}
+
+    async def server() -> Any:
+        return (await sync.ok("GET", f"/servers/{server_id}/trash"))["server"]
+
+    state = await server()
+    assert state["formats"] == [
+        {"name": "LQ", "format_id": "cf-lq"},
+        {"name": "我的格式", "format_id": None},
+    ]
+    assert state["profiles"] == [
+        {
+            "id": profile_id,
+            "name": "HD-1080p",
+            "qualities": ["WEB 1080p", "HDTV-1080p"],
+            "cutoff": "HDTV-1080p",
+            "upgrade_allowed": False,
+            "min_format_score": 5,
+            "cutoff_format_score": 0,
+            "min_upgrade_format_score": 1,
+            "language": "Any",
+            "scores": {"我的格式": 77},
+            "synced_formats": [],
+        }
+    ]
+    assert state["sizes"]["Unknown"] == {"min": 3, "preferred": None, "max": None}
+    assert state["sizes"]["SDTV"] == {"min": 0, "preferred": 95, "max": 100}
+    assert state["naming"] == {
+        "file": "{Movie Title}",
+        "folder": "{Movie Title} ({Release Year})",
+    }
+
+    await sync.save(server_id, profiles=[_choose(profile_id)])
+    await sync.apply_ok(server_id)
+    [profile] = (await server())["profiles"]
+    assert profile["qualities"] == ["Bluray|WEB-1080p", "Bluray-720p"]
+    assert profile["cutoff"] == "Bluray|WEB-1080p"
+    assert profile["scores"] == {"我的格式": 77, "LQ": -10000, "Tier 1": 100}
+    assert profile["synced_formats"] == ["LQ", "Tier 1"]
+
+    # 指南已改名、服务器还没有同步时，仍要认出是同一个格式
+    await sync.update_guide(
+        {f"{RADARR}/cf/lq.json": _format("cf-lq", "Low Quality", default=-10000)}
+    )
+    assert {"name": "LQ", "format_id": "cf-lq"} in (await server())["formats"]
+
+    arr.down = True
+    page = await sync.ok("GET", f"/servers/{server_id}/trash")
+    assert page["server_error"]
+    assert not any(page["server"].values())
+
+
+async def test_sonarr_state_has_no_language(sync: Sync) -> None:
+    server_id, arr = await sync.add_server("sonarr")
+    arr.add_profile("HD-1080p")
+    state = (await sync.ok("GET", f"/servers/{server_id}/trash"))["server"]
+    assert state["profiles"][0]["language"] is None
+    assert state["naming"]["season"] == "Season {season}"
+
+
+async def test_changes_are_listed_by_section_and_profile(sync: Sync) -> None:
+    server_id, arr = await sync.add_server()
+    hd, uhd = arr.add_profile("HD-1080p"), arr.add_profile("Ultra-HD")
+    await sync.save(
+        server_id,
+        profiles=[_choose(hd), _choose(uhd, UHD, sync_qualities=False)],
+        quality_size="size-main",
+        naming={"file": "emby"},
+    )
+    groups = (await sync.preview(server_id))["groups"]
+    assert [(group["section"], group["profile_id"]) for group in groups] == [
+        ("profile", hd),
+        ("scores", hd),
+        ("scores", uhd),
+        ("sizes", None),
+        ("naming", None),
+        ("formats", None),
+    ]
+    assert [item["name"] for item in groups[2]["changes"]] == ["Tier 1", "LQ"]
+
+
 # --- 质量配置与评分 ---
 
 
@@ -484,13 +578,13 @@ async def test_profile_sync_updates_the_chosen_profile_only(
 
     await sync.save(server_id, profiles=[_choose(chosen)])
     changes = await sync.changes(server_id)
-    assert changes["启用的画质（从优到劣）"] == (
+    assert changes["接受的画质（从优到劣）"] == (
         "update",
         "WEB 1080p、HDTV-1080p",
         "Bluray|WEB-1080p、Bluray-720p",
     )
     assert changes["画质升级到"] == ("update", "HDTV-1080p", "Bluray|WEB-1080p")
-    assert changes["升级已有文件"] == ("update", "不允许", "允许")
+    assert changes["允许升级已有文件"] == ("update", "不允许", "允许")
     assert changes["评分：LQ"] == ("add", "0", "-10000")
     assert changes["LQ"][0] == "add"
     assert "Scene" not in changes
@@ -588,9 +682,9 @@ async def test_unsupported_qualities_are_skipped_with_a_note(sync: Sync) -> None
     arr.qualities = [item for item in arr.qualities if item[1] != "Bluray-720p"]
     profile_id = arr.add_profile("HD-1080p")
     await sync.save(server_id, profiles=[_choose(profile_id)])
-    assert (await sync.preview(server_id))["issues"] == [
-        "服务器没有以下画质，「HD-1080p」中已跳过：Bluray-720p"
-    ]
+    preview = await sync.preview(server_id)
+    assert preview["notes"] == ["服务器没有以下画质，「HD-1080p」中已跳过：Bluray-720p"]
+    assert preview["issues"] == []
     await sync.apply_ok(server_id)
     assert arr.allowed(profile_id) == ["Bluray|WEB-1080p"]
 
@@ -635,10 +729,10 @@ async def test_custom_scores_win_and_the_rest_follow_the_guide(sync: Sync) -> No
     marked = {
         item["name"]: item["custom"]
         for group in preview["groups"]
+        if group["section"] == "scores"
         for item in group["changes"]
-        if item["name"].startswith("评分：")
     }
-    assert marked == {"评分：Tier 1": False, "评分：LQ": True, "评分：Scene": False}
+    assert marked == {"Tier 1": False, "LQ": True, "Scene": False}
     await sync.apply_ok(server_id)
     assert arr.scores(profile_id) == {"Tier 1": 100, "LQ": -20, "Scene": -50}
 
@@ -846,8 +940,8 @@ async def test_customized_quality_removed_from_guide_is_reported(sync: Sync) -> 
     preview = await sync.preview(server_id)
     assert preview["groups"] == []
     assert preview["issues"] == [
-        "「HD-1080p」中您启用的画质 Bluray-720p 已从指南中移除，请重新选择",
-        "「HD-1080p」只同步评分：至少要启用一种画质，请重新选择",
+        "「HD-1080p」中您选择的画质 Bluray-720p 已从指南中移除，请重新选择",
+        "「HD-1080p」只同步分数：至少要接受一种画质，请重新选择",
     ]
     assert arr.allowed(profile_id) == ["Bluray-720p"]
 
@@ -857,7 +951,7 @@ async def test_unreachable_minimum_score_is_not_written(sync: Sync) -> None:
     profile_id = arr.add_profile("HD-1080p")
     await sync.save(server_id, profiles=[_choose(profile_id, min_format_score=101)])
     [issue] = (await sync.preview(server_id))["issues"]
-    assert "最低评分 101 高于全部格式的总分 100" in issue
+    assert "最低总分 101 高于全部格式加起来的 100 分" in issue
     await sync.apply_ok(server_id)
     assert arr.profiles[profile_id]["minFormatScore"] == 0
 
@@ -869,9 +963,9 @@ async def test_unreachable_minimum_score_is_not_written(sync: Sync) -> None:
 @pytest.mark.parametrize(
     ("settings", "message"),
     [
-        ({"profiles": [_choose(1, qualities=[])]}, "至少要启用一种画质"),
-        ({"profiles": [_choose(1, qualities=["Bluray-720p"])]}, "没有启用"),
-        ({"profiles": [_choose(1, cutoff="Unknown")]}, "没有启用"),
+        ({"profiles": [_choose(1, qualities=[])]}, "至少要接受一种画质"),
+        ({"profiles": [_choose(1, qualities=["Bluray-720p"])]}, "不在接受的画质中"),
+        ({"profiles": [_choose(1, cutoff="Unknown")]}, "不在接受的画质中"),
         ({"profiles": [_choose(1, qualities=["8K"])]}, "已不在指南中"),
         (
             {"quality_size": "size-main", "sizes": {"Bluray-1080p": {"max": 40}}},

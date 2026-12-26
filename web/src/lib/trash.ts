@@ -1,9 +1,13 @@
 import type {
+  TrashChange,
   TrashFormatGroup,
   TrashGuideFormat,
   TrashGuideProfile,
   TrashOptions,
+  TrashPreview,
   TrashProfileChoice,
+  TrashServerProfile,
+  TrashServerState,
 } from '@/api/types'
 
 /** 自定义分数允许的范围，与服务端一致。 */
@@ -41,6 +45,51 @@ export const schemeLabel = (id: string) =>
     .map((word) => SCHEME_WORDS[word] ?? word)
     .join(' · ')
 
+const CATEGORY_LABELS: Record<string, string> = {
+  Standard: '标准',
+  Anime: '动画',
+  French: '法语',
+  German: '德语',
+  SQP: 'SQP（特殊配置）',
+}
+export const categoryLabel = (name: string) => CATEGORY_LABELS[name] ?? name
+
+const GROUP_WORDS: Record<string, string> = {
+  Optional: '可选',
+  Required: '基础',
+  'Streaming Services': '流媒体平台',
+  Unwanted: '排除',
+  Audio: '音频',
+  'HDR Formats': 'HDR',
+  'Release Groups': '发布组',
+  'Unwanted Formats': '不想要的版本',
+  'Audio Channels': '声道',
+  'Audio Formats': '音轨格式',
+  General: '通用',
+  Miscellaneous: '其他',
+  Anime: '动画',
+  Asian: '亚洲',
+  Dutch: '荷兰',
+  French: '法语',
+  German: '德语',
+  UK: '英国',
+  HQ: '高质量',
+  Resolutions: '分辨率',
+  Accessibility: '无障碍版本',
+  'Movie Versions': '电影版本',
+  'Series Versions': '剧集版本',
+  'Season Packs': '整季打包',
+  'Language Profiles': '语言',
+  'Anime Versions': '动画版本号',
+  'Repack/Proper': '修正版',
+}
+/** 将 `[Streaming Services] General` 转换为 `流媒体平台 · 通用`；没有译名的部分保留原文。 */
+export function groupLabel(name: string): string {
+  const [, prefix, rest] = /^\[(.+?)\]\s*(.+)$/.exec(name) ?? []
+  const parts = prefix && rest ? [prefix, rest] : [name]
+  return parts.map((part) => GROUP_WORDS[part] ?? part).join(' · ')
+}
+
 /** 所选推荐配置可以使用的分组。 */
 export const groupsOf = (options: TrashOptions, guideId: string) =>
   options.groups.filter((group) => group.profile_ids.includes(guideId))
@@ -73,6 +122,75 @@ export function selectedFormatIds(options: TrashOptions, guide: TrashGuideProfil
 
 export const guideScore = (format: TrashGuideFormat, scoreSet: string | null) =>
   format.scores[scoreSet ?? 'default'] ?? format.scores.default ?? 0
+
+/** 刚选择推荐配置时的状态：全部跟随指南的默认值。 */
+export const newChoice = (profileId: number, guideId: string): TrashProfileChoice => ({
+  profile_id: profileId,
+  guide_id: guideId,
+  sync_qualities: true,
+  reset_unmatched: false,
+})
+
+/** 推荐配置启用的画质，从最优到最差。 */
+export const guideQualities = (guide: TrashGuideProfile) =>
+  guide.qualities.filter((item) => item.allowed).map((item) => item.name)
+
+/** 一个格式在质量配置中的分数：服务器现在的，以及写入后的。 */
+export interface FormatScore {
+  /** 服务器上没有这个格式时为空。 */
+  current: number | null
+  after: number | null
+}
+/** 与服务端规则一致：没有的格式写入 0 分时不算改动。 */
+export const isScoreChanged = ({ current, after }: FormatScore) => (current ?? 0) !== (after ?? 0)
+
+/** 对照服务器的当前分数，得出各格式写入后的分数。 */
+export function compareScores(
+  options: TrashOptions,
+  guide: TrashGuideProfile,
+  choice: TrashProfileChoice,
+  server: TrashServerState,
+  profile: TrashServerProfile,
+) {
+  const selected = new Set(selectedFormatIds(options, guide, choice))
+  const names = new Map((server.formats ?? []).flatMap((item) => (item.format_id ? [[item.format_id, item.name]] : [])))
+  const synced = new Set(profile.synced_formats)
+
+  function unselected(name: string): FormatScore {
+    const current = profile.scores[name] ?? 0
+    return { current, after: synced.has(name) || choice.reset_unmatched ? 0 : current }
+  }
+  const guideFormats = new Map(
+    options.formats.map((format): [string, FormatScore] => {
+      const name = names.get(format.id)
+      if (!selected.has(format.id)) return [format.id, name === undefined ? { current: null, after: null } : unselected(name)]
+      return [
+        format.id,
+        {
+          current: name === undefined ? null : (profile.scores[name] ?? 0),
+          after: choice.scores?.[format.id] ?? guideScore(format, guide.score_set),
+        },
+      ]
+    }),
+  )
+  /** 不在同步范围内、但有分数的格式。 */
+  const others = (server.formats ?? [])
+    .filter((item) => profile.scores[item.name] && !(item.format_id && selected.has(item.format_id)))
+    .map((item) => ({ ...item, ...unselected(item.name) }))
+  // 未选中的指南格式两边都有，只计一次
+  const all = [...guideFormats.values(), ...others.filter((item) => !item.format_id)]
+  return { guideFormats, others, changes: all.filter(isScoreChanged).length }
+}
+
+/** 按动作统计待写入的改动。 */
+export function countActions(preview: TrashPreview | null): Record<TrashChange['action'] | 'total', number> {
+  const counts = { add: 0, update: 0, remove: 0, total: 0 }
+  for (const change of (preview?.groups ?? []).flatMap((group) => group.changes)) {
+    counts[change.action] += 1
+    counts.total += 1
+  }
+  return counts
+}
 
 /** 与指南不同的修改数量，不含可选格式的开关。 */
 export function countCustom(choice: TrashProfileChoice): number {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import type { TrashQualitySize, TrashSizeLimit } from '@/api/types'
+import type { TrashQualitySize, TrashServerState, TrashSizeLimit } from '@/api/types'
 import AppCell from '@/components/AppCell.vue'
 import AppSection from '@/components/AppSection.vue'
 import BottomSheet from '@/components/BottomSheet.vue'
@@ -15,7 +15,13 @@ const FIELDS: { key: Field; label: string }[] = [
   { key: 'max', label: '最大' },
 ]
 
-const props = defineProps<{ size: TrashQualitySize; serverType: 'radarr' | 'sonarr' }>()
+const props = defineProps<{
+  size: TrashQualitySize
+  serverType: 'radarr' | 'sonarr'
+  /** 服务器的当前数值。 */
+  current: NonNullable<TrashServerState['sizes']>
+  serverLabel: string
+}>()
 const open = defineModel<boolean>({ required: true })
 const sizes = defineModel<Record<string, TrashSizeLimit>>('sizes', { required: true })
 
@@ -30,9 +36,15 @@ function merge(limit: Limit): Record<Field, number> {
   const max = custom?.max ?? limit.max
   return { min, max, preferred: custom?.preferred ?? Math.max(min, Math.min(limit.preferred, max)) }
 }
-const describe = (limit: Limit) => {
+const show = (value: (key: Field) => string) => FIELDS.map(({ key, label }) => `${label} ${value(key)}`).join(' · ')
+/** 列出写入后的数值；与服务器不同时，先列出现在的数值。 */
+function describe(limit: Limit): string {
   const merged = merge(limit)
-  return FIELDS.map(({ key, label }) => `${label} ${sizeText(props.serverType, key, merged[key])}`).join(' · ')
+  const after = show((key) => sizeText(props.serverType, key, merged[key]))
+  const now = props.current[limit.quality]
+  if (!now) return after
+  const before = show((key) => sizeText(props.serverType, key, now[key] ?? Infinity))
+  return before === after ? `${after}\n与 ${props.serverLabel} 一致` : `现在 ${before}\n写入后 ${after}`
 }
 /** 输入框为空时实际使用的数值。 */
 const fallback = (limit: Limit, key: Field) =>
@@ -59,11 +71,12 @@ function finish() {
       >
         <template v-for="limit in size.qualities" :key="limit.quality">
           <AppCell
+            class="limit"
             action
             :aria-expanded="expanded === limit.quality"
             :title="limit.quality"
             :subtitle="describe(limit)"
-            :value="sizes[limit.quality] ? '已修改' : ''"
+            :value="sizes[limit.quality] ? '自己改过' : ''"
             @click="expanded = expanded === limit.quality ? '' : limit.quality"
           />
           <template v-if="expanded === limit.quality">
@@ -91,6 +104,10 @@ function finish() {
 </template>
 
 <style scoped>
+.limit :deep(.cell__subtitle) {
+  white-space: pre-line;
+}
+
 .value {
   padding-left: calc(var(--cell-x) * 2);
 }

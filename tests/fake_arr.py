@@ -44,7 +44,7 @@ class FakeArrServer:
         self.formats: dict[int, Resource] = {}
         self.profiles: dict[int, Resource] = {}
         self._next_format_id = 1
-        self.definitions = [
+        self.definitions: list[Resource] = [
             {
                 "id": index,
                 "quality": {"id": quality_id, "name": name},

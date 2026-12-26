@@ -105,9 +105,9 @@ def profile_problem(profile: GuideProfile) -> str:
     """返回合并后的画质设置不能使用的原因；可以使用时为空。"""
     allowed = {item.name for item in profile.items if item.allowed}
     if not allowed:
-        return "至少要启用一种画质"
+        return "至少要接受一种画质"
     if profile.cutoff not in allowed:
-        return f"「画质升级到」所选的 {profile.cutoff} 没有启用"
+        return f"「画质升级到」所选的 {profile.cutoff} 不在接受的画质中"
     return ""
 
 
@@ -181,7 +181,7 @@ def _normalize_profile(
         sync.qualities = None
     if missing := missing_qualities(profile, sync):
         raise ValueError(
-            f"「{profile.name}」启用的画质 {'、'.join(missing)} 已不在指南中，请重新选择"
+            f"「{profile.name}」选择的画质 {'、'.join(missing)} 已不在指南中，请重新选择"
         )
     if sync.sync_qualities and (
         problem := profile_problem(merge_profile(profile, sync))

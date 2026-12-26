@@ -5,6 +5,7 @@
 
 import hashlib
 import json
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -46,7 +47,8 @@ NAMING_PARTS: dict[str, dict[str, tuple[str, str, str | None]]] = {
 # 首选体积达到“上限减去此值”时，表示不限制
 _PREFERRED_MARGIN = {"radarr": 1, "sonarr": 5}
 _FIRST_GROUP_ID = 1000
-_FORMATS_TITLE = "自定义格式"
+
+type Section = Literal["profile", "scores", "sizes", "naming", "formats"]
 
 
 class ManagedState(BaseModel):
@@ -82,8 +84,11 @@ class Change:
 
 @dataclass(slots=True)
 class ChangeGroup:
+    section: Section
     title: str
     changes: list[Change]
+    # 所属的质量配置；其他部分为空
+    profile_id: int | None = None
 
 
 @dataclass(slots=True)
@@ -153,7 +158,7 @@ def build_plan(
     if settings.naming:
         _plan_naming(plan, server_type, guide, settings, state)
     # 新增的格式往往有几十个，放在最后，避免挡住质量配置的改动
-    plan.groups.sort(key=lambda group: group.title == _FORMATS_TITLE)
+    plan.groups.sort(key=lambda group: group.section == "formats")
     plan.groups = [group for group in plan.groups if group.changes]
     return plan
 
@@ -193,6 +198,21 @@ def _plan_profiles(
         _plan_profile(plan, guide, sync, profile, formats, new_names, state)
 
 
+def match_formats(
+    formats: dict[str, GuideFormat], managed: ManagedState, names: Collection[str]
+) -> dict[str, str]:
+    """在服务器已有的格式中找到指南格式，返回 ``{trash_id: 服务器上的名称}``。"""
+    matched = {key: item.name for key, item in formats.items() if item.name in names}
+    claimed = set(matched.values())
+    for trash_id in [key for key in formats if key not in matched]:
+        # 指南改名后，沿用之前写入的格式而不是再新建一个
+        old_name = managed.formats.get(trash_id, "")
+        if old_name in names and old_name not in claimed:
+            matched[trash_id] = old_name
+            claimed.add(old_name)
+    return matched
+
+
 def _plan_formats(
     plan: SyncPlan,
     wanted: dict[str, GuideFormat],
@@ -201,14 +221,10 @@ def _plan_formats(
 ) -> dict[str, str]:
     """规划格式的新建与更新，返回 ``{服务器上的现有名称: 指南名称}``。"""
     current = {item["name"]: item for item in state.formats}
-    matched = {i: current[f.name] for i, f in wanted.items() if f.name in current}
-    claimed = {item["name"] for item in matched.values()}
-    for trash_id in [key for key in wanted if key not in matched]:
-        # 指南改名后，沿用之前写入的格式而不是再新建一个
-        old_name = managed.formats.get(trash_id, "")
-        if old_name in current and old_name not in claimed:
-            matched[trash_id] = current[old_name]
-            claimed.add(old_name)
+    matched = {
+        trash_id: current[name]
+        for trash_id, name in match_formats(wanted, managed, current).items()
+    }
 
     changes: list[Change] = []
     for trash_id, item in wanted.items():
@@ -228,7 +244,7 @@ def _plan_formats(
         plan.managed.formats[trash_id] = item.name
     # 会被替换内容的现有格式排在新增的前面
     changes.sort(key=lambda change: change.action == "add")
-    plan.groups.append(ChangeGroup(_FORMATS_TITLE, changes))
+    plan.groups.append(ChangeGroup("formats", "自定义格式", changes))
     return {item["name"]: wanted[i].name for i, item in matched.items()}
 
 
@@ -332,15 +348,16 @@ def _plan_profile(
     if sync.reset_unmatched:
         scores = dict.fromkeys(current, 0) | scores
 
-    changes: list[Change] = []
+    settings: list[Change] = []
     fields: Resource = {}
     if sync.sync_qualities:
-        # 与服务器的校验规则相同：全部格式都匹配时，也要能达到最低评分
+        # 与服务器的校验规则相同：全部格式都匹配时，也要能达到最低总分
         final = (current | scores).values()
         reachable = max(sum(s for s in final if s > 0), max(final, default=0))
         fields = _plan_profile_fields(
-            plan, target, sync, profile, state, reachable, changes
+            plan, target, sync, profile, state, reachable, settings
         )
+    changes: list[Change] = []
     kept = {item.name for item in formats}
     for name, score in scores.items():
         before = current.get(name)
@@ -352,13 +369,15 @@ def _plan_profile(
         elif not before:
             action = "add"
         changes.append(
-            Change(
-                f"评分：{name}", action, str(before or 0), str(score), name in custom
-            )
+            Change(name, action, str(before or 0), str(score), name in custom)
         )
-    plan.groups.append(ChangeGroup(f"质量配置「{profile['name']}」", changes))
+    title, profile_id = f"质量配置「{profile['name']}」", sync.profile_id
+    plan.groups += [
+        ChangeGroup("profile", title, settings, profile_id),
+        ChangeGroup("scores", f"{title}的分数", changes, profile_id),
+    ]
     plan.profiles.append(
-        ProfileWrite(sync.profile_id, scores, fields, changed=bool(changes))
+        ProfileWrite(profile_id, scores, fields, changed=bool(settings or changes))
     )
     plan.managed.scored[sync.profile_id] = sorted(kept)
 
@@ -376,17 +395,17 @@ def _plan_profile_fields(
     name = profile["name"]
     if missing := missing_qualities(target, sync):
         plan.issues.append(
-            f"「{name}」中您启用的画质 {'、'.join(missing)} 已从指南中移除，请重新选择"
+            f"「{name}」中您选择的画质 {'、'.join(missing)} 已从指南中移除，请重新选择"
         )
     target = merge_profile(target, sync)
     if problem := profile_problem(target):
-        plan.issues.append(f"「{name}」只同步评分：{problem}，请重新选择")
+        plan.issues.append(f"「{name}」只同步分数：{problem}，请重新选择")
         return {}
     items, unknown = build_quality_items(profile["items"], target.items)
     cutoff = next((_item_id(i) for i in items if _item_name(i) == target.cutoff), None)
     if cutoff is None or not any(item["allowed"] for item in items):
         plan.notes.append(
-            f"服务器不支持「{target.name}」需要的画质，「{name}」只同步评分"
+            f"服务器不支持「{target.name}」需要的画质，「{name}」只同步分数"
         )
         return {}
     if unknown:
@@ -396,20 +415,18 @@ def _plan_profile_fields(
 
     fields: Resource = {}
     if _quality_order(items) != _quality_order(profile["items"]):
-        before, after = _allowed_names(profile["items"]), _allowed_names(items)
+        before = "、".join(allowed_names(profile["items"]))
+        after = "、".join(allowed_names(items))
         if before == after:
-            before, after = "", "仅调整未启用画质的顺序或分组"
+            before, after = "", "仅调整其他画质的顺序或分组"
         custom = sync.qualities is not None
         changes.append(
-            Change("启用的画质（从优到劣）", "update", before, after, custom)
+            Change("接受的画质（从优到劣）", "update", before, after, custom)
         )
         fields["items"] = items
     # 画质分组重建后编号可能变化，因此按名称比较，但始终写入编号
     fields["cutoff"] = cutoff
-    old_cutoff = next(
-        (_item_name(i) for i in profile["items"] if _item_id(i) == profile["cutoff"]),
-        "",
-    )
+    old_cutoff = cutoff_name(profile)
     if old_cutoff != target.cutoff:
         custom = sync.cutoff is not None
         changes.append(
@@ -420,9 +437,9 @@ def _plan_profile_fields(
         return "允许" if value else "不允许"
 
     for key, label, custom_value, show in (
-        ("upgradeAllowed", "升级已有文件", sync.upgrade_allowed, show_switch),
-        ("minFormatScore", "最低评分", sync.min_format_score, str),
-        ("cutoffFormatScore", "评分升级到", sync.cutoff_format_score, str),
+        ("upgradeAllowed", "允许升级已有文件", sync.upgrade_allowed, show_switch),
+        ("minFormatScore", "最低总分", sync.min_format_score, str),
+        ("cutoffFormatScore", "总分升级到", sync.cutoff_format_score, str),
         (
             "minUpgradeFormatScore",
             "每次升级至少提高",
@@ -436,7 +453,7 @@ def _plan_profile_fields(
             continue
         if key == "minFormatScore" and value > reachable:
             plan.issues.append(
-                f"「{name}」的最低评分 {value} 高于全部格式的总分 {reachable}，"
+                f"「{name}」的最低总分 {value} 高于全部格式加起来的 {reachable} 分，"
                 "服务器不会接受，已保持现状，请调低"
             )
             continue
@@ -477,8 +494,15 @@ def _quality_order(items: list[Resource]) -> list[tuple[str, bool, frozenset[str
     ]
 
 
-def _allowed_names(items: list[Resource]) -> str:
-    return "、".join(_item_name(item) for item in reversed(items) if item["allowed"])
+def allowed_names(items: list[Resource]) -> list[str]:
+    """返回启用的画质名称，从最优到最差。"""
+    return [_item_name(item) for item in reversed(items) if item["allowed"]]
+
+
+def cutoff_name(profile: Resource) -> str:
+    """返回画质升级目标的名称；目标已不存在时为空。"""
+    names = {_item_id(item): _item_name(item) for item in profile["items"]}
+    return names.get(profile["cutoff"], "")
 
 
 def build_quality_items(
@@ -577,7 +601,7 @@ def _plan_sizes(
             Change(limit.quality, "update", before, after, custom is not None)
         )
         plan.definitions.append(updated)
-    plan.groups.append(ChangeGroup("文件大小限制（MB/分钟）", changes))
+    plan.groups.append(ChangeGroup("sizes", "文件大小限制（MB/分钟）", changes))
 
 
 def _same_size(left: float | None, right: float | None) -> bool:
@@ -628,4 +652,4 @@ def _plan_naming(
             updated[key] = value
     if changes:
         plan.naming = updated
-    plan.groups.append(ChangeGroup("文件命名规则", changes))
+    plan.groups.append(ChangeGroup("naming", "文件命名规则", changes))

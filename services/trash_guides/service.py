@@ -18,19 +18,9 @@ from models.orm import ServerInstance, ServerType, TrashSync
 from models.trash_guides import (
     TrashChangeDto,
     TrashChangeGroupDto,
-    TrashFormatGroupDto,
-    TrashFormatOptionDto,
-    TrashGuideFormatDto,
-    TrashGuideOptionsDto,
-    TrashGuideProfileDto,
-    TrashGuideQualityDto,
     TrashGuideStatusDto,
-    TrashNamingPartDto,
-    TrashNamingSchemeDto,
     TrashPreviewResponse,
-    TrashQualityLimitDto,
-    TrashQualitySizeDto,
-    TrashServerProfileDto,
+    TrashServerStateDto,
     TrashSyncResponse,
     TrashSyncSettings,
 )
@@ -43,14 +33,13 @@ from services.notification_renderer import (
 )
 from services.notification_service import emit_notification_safely
 from services.trash_guides.customize import normalize_settings
+from services.trash_guides.describe import describe_options, describe_server
 from services.trash_guides.guide import (
     Guide,
     GuideStore,
     get_guide_store,
-    plain_text,
 )
 from services.trash_guides.planner import (
-    NAMING_PARTS,
     ManagedState,
     Resource,
     ServerState,
@@ -120,15 +109,14 @@ class TrashGuidesService:
         server = await self._get_server(server_id)
         guide = await self.store.load()
         sync = await self.repo.get(server_id)
-        profiles: list[TrashServerProfileDto] = []
+        state = TrashServerStateDto()
         server_error = ""
         try:
             async with asyncio.timeout(_DESCRIBE_TIMEOUT):
-                resources = await self._client(server).get_resource("qualityprofile")
-            profiles = [
-                TrashServerProfileDto(id=item["id"], name=item["name"])
-                for item in resources
-            ]
+                overview = await _load_overview(self._client(server))
+            state = describe_server(
+                server.server_type, guide, _load_managed(sync), overview
+            )
         except httpx2.HTTPError as exc:
             server_error = describe_http_error(exc)
         except TimeoutError:
@@ -140,8 +128,8 @@ class TrashGuidesService:
             server_name=server.name,
             server_type=cast(Literal["sonarr", "radarr"], str(server.server_type)),
             guide=self.status(),
-            options=_describe_options(server.server_type, guide) if guide else None,
-            server_profiles=profiles,
+            options=describe_options(server.server_type, guide) if guide else None,
+            server=state,
             server_error=server_error,
             settings=_load_settings(sync),
             applied_at=sync.applied_at if sync else None,
@@ -181,6 +169,8 @@ class TrashGuidesService:
             fingerprint=plan.fingerprint,
             groups=[
                 TrashChangeGroupDto(
+                    section=group.section,
+                    profile_id=group.profile_id,
                     title=group.title,
                     changes=[
                         TrashChangeDto(
@@ -195,7 +185,8 @@ class TrashGuidesService:
                 )
                 for group in plan.groups
             ],
-            issues=plan.issues + plan.notes,
+            issues=plan.issues,
+            notes=plan.notes,
             may_redownload=any(write.changed for write in plan.profiles),
         )
 
@@ -220,7 +211,7 @@ class TrashGuidesService:
             await self.session.commit()
 
             client = self._client(server)
-            managed = ManagedState.model_validate_json(sync.managed_json)
+            managed = _load_managed(sync)
             try:
                 await _write_plan(client, plan, managed)
             except httpx2.HTTPError as exc:
@@ -302,7 +293,7 @@ class TrashGuidesService:
             raise TrashSyncError(
                 f"无法读取 {server.name} 的配置：{describe_http_error(exc)}", 502
             ) from exc
-        managed = ManagedState.model_validate_json(sync.managed_json)
+        managed = _load_managed(sync)
         plan = build_plan(server.server_type, guide, settings, managed, state)
         return plan, state
 
@@ -416,99 +407,26 @@ def _load_settings(sync: TrashSync | None) -> TrashSyncSettings:
     return TrashSyncSettings.model_validate_json(sync.settings_json if sync else "{}")
 
 
+def _load_managed(sync: TrashSync | None) -> ManagedState:
+    return ManagedState.model_validate_json(sync.managed_json if sync else "{}")
+
+
 def _load_backup(sync: TrashSync | None) -> Backup | None:
     if sync is None or not sync.backup_json:
         return None
     return Backup.model_validate_json(sync.backup_json)
 
 
-def _describe_options(server_type: str, guide: Guide) -> TrashGuideOptionsDto:
-    app = guide.for_type(server_type)
-    categories = {
-        trash_id: category.name
-        for category in app.categories
-        if category.name != _TEST_CATEGORY
-        for trash_id in category.profiles.values()
-    }
-    order = [key for key in categories if key in app.profiles]
-    return TrashGuideOptionsDto(
-        profiles=[
-            TrashGuideProfileDto(
-                id=key,
-                name=app.profiles[key].name,
-                description=plain_text(app.profiles[key].trash_description),
-                category=categories[key],
-                format_ids=list(app.profiles[key].formatItems.values()),
-                score_set=app.profiles[key].trash_score_set,
-                qualities=[
-                    TrashGuideQualityDto(
-                        name=item.name, allowed=item.allowed, members=item.items
-                    )
-                    for item in app.profiles[key].items
-                ],
-                cutoff=app.profiles[key].cutoff,
-                upgrade_allowed=app.profiles[key].upgradeAllowed,
-                min_format_score=app.profiles[key].minFormatScore,
-                cutoff_format_score=app.profiles[key].cutoffFormatScore,
-                min_upgrade_format_score=app.profiles[key].minUpgradeFormatScore,
-                language=app.profiles[key].language,
-            )
-            for key in order
-        ],
-        formats=[
-            TrashGuideFormatDto(
-                id=item.trash_id, name=item.name, scores=item.trash_scores
-            )
-            for item in sorted(
-                app.formats.values(), key=lambda item: item.name.casefold()
-            )
-        ],
-        groups=[
-            TrashFormatGroupDto(
-                id=group.trash_id,
-                name=group.name,
-                description=plain_text(group.trash_description),
-                default=group.default,
-                profile_ids=[key for key in order if group.applies_to(key)],
-                formats=[
-                    TrashFormatOptionDto(
-                        id=item.trash_id,
-                        name=item.name,
-                        required=item.required,
-                        default=item.default,
-                    )
-                    for item in group.custom_formats
-                ],
-            )
-            for group in app.groups.values()
-        ],
-        quality_sizes=[
-            TrashQualitySizeDto(
-                id=size.trash_id,
-                type=size.type,
-                qualities=[
-                    TrashQualityLimitDto(**limit.model_dump())
-                    for limit in size.qualities
-                ],
-            )
-            for size in app.sizes.values()
-        ],
-        naming=[
-            TrashNamingPartDto(
-                key=part,
-                label=label,
-                schemes=[
-                    TrashNamingSchemeDto(id=scheme, format=value)
-                    for scheme, value in app.naming[part].items()
-                ],
-            )
-            for part, (label, _key, _switch) in NAMING_PARTS[server_type].items()
-            if part in app.naming
-        ],
-    )
-
-
 # --- 与 Sonarr / Radarr 交互 ---
+
+
+async def _load_overview(client: ArrClient[Any, Any]) -> ServerState:
+    """读取同步页面用于对照的当前配置。"""
+    return ServerState(
+        profiles=await client.get_resource("qualityprofile"),
+        definitions=await client.get_resource("qualitydefinition"),
+        naming=await client.get_resource("config/naming"),
+    )
 
 
 async def _load_state(

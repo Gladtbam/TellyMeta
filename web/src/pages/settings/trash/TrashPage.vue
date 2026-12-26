@@ -72,8 +72,16 @@ void sync.load().then(() => {
   <StateView v-if="!sync.data.value" :loading="sync.loading.value" :error="sync.error.value" @retry="sync.load" />
   <template v-else>
     <p class="page__lead">
-      {{ sync.data.value.server_name }} · 只同步您选择的部分，写入前会先列出全部改动。
+      {{ sync.data.value.server_name }} · 把推荐配置和您自己的修改一起写入，只同步选择的部分。
     </p>
+    <TrashEditor
+      v-if="sync.data.value.options"
+      :key="version"
+      :server-id="serverId"
+      :sync="sync.data.value"
+      :options="sync.data.value.options"
+      @reload="reload"
+    />
     <AppSection title="推荐配置">
       <AppCell
         action
@@ -96,13 +104,5 @@ void sync.load().then(() => {
         内容来自 TRaSH Guides（trash-guides.info，MIT 许可）。选择了同步内容后，每天自动检查更新，有改动时通知管理员。
       </template>
     </AppSection>
-    <TrashEditor
-      v-if="sync.data.value.options"
-      :key="version"
-      :server-id="serverId"
-      :sync="sync.data.value"
-      :options="sync.data.value.options"
-      @reload="reload"
-    />
   </template>
 </template>
