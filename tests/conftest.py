@@ -50,7 +50,7 @@ from bot import membership  # noqa: E402
 from core import media_utils  # noqa: E402
 from core.database import async_engine, async_session  # noqa: E402
 from repositories.config_repo import ConfigRepository  # noqa: E402
-from services import notification_service  # noqa: E402
+from services import notification_service, verification_service  # noqa: E402
 from services.notification_renderer import NotificationRenderer  # noqa: E402
 from tests.deployment import Deployment  # noqa: E402
 from tests.support import AppEnv, SentNotification, open_app_env  # noqa: E402
@@ -65,6 +65,7 @@ def _reset_shared_state() -> Iterator[None]:
     ConfigRepository.cache.clear()
     media_utils._ACCOUNT_LOCKS.clear()  # 锁绑定在上一个用例的事件循环上
     membership._handled_notices.clear()
+    verification_service._recently_admitted.clear()
     ConfigRepository.cache.update(cache)
     main.app.state = app_state
     async_session.configure(bind=async_engine)

@@ -1,6 +1,6 @@
 import asyncio
 import contextlib
-from datetime import timedelta
+from datetime import datetime, timedelta
 from random import randint, sample
 from typing import Any, NamedTuple
 
@@ -40,8 +40,26 @@ _TRANSIENT_ERRORS = (
     errors.TimedOutError,
     ConnectionError,
 )
+# 批准后随即到达的入群事件不一定说明是通过申请加入的，须记住以免重复验证
+_ADMISSION_MEMORY = timedelta(minutes=5)
+_recently_admitted: dict[int, datetime] = {}
+
 _REASON_TIMEOUT = "入群验证超时"
 _REASON_WRONG_ANSWER = "入群验证答案错误"
+
+
+def _remember_admission(user_id: int) -> None:
+    """记下刚获批入群的申请者，并清理过期的记录。"""
+    oldest = utc_now() - _ADMISSION_MEMORY
+    for known_id, admitted_at in list(_recently_admitted.items()):
+        if admitted_at < oldest:
+            del _recently_admitted[known_id]
+    _recently_admitted[user_id] = utc_now()
+
+
+def _was_just_admitted(user_id: int) -> bool:
+    admitted_at = _recently_admitted.get(user_id)
+    return admitted_at is not None and utc_now() - admitted_at <= _ADMISSION_MEMORY
 
 
 class Rejection(NamedTuple):
@@ -180,6 +198,9 @@ class VerificationService:
             join_message_id: Telegram 的入群提示，成员未通过验证时一并删除。
         """
 
+        if _was_just_admitted(user_id):
+            logger.info("用户 {} 刚通过入群申请的验证，无需再次验证。", user_id)
+            return Result(success=False, message="")
         url = f"https://t.me/{settings.telegram_bot_name.lstrip('@')}"
         user_name = await self.client.get_user_name(user_id)
         if not user_name:
@@ -280,10 +301,19 @@ class VerificationService:
 
     async def _approve_join_request(self, user_id: int) -> bool:
         """批准入群申请；申请已不存在且用户不在群内时返回 ``False``。"""
-        if not await self.client.answer_join_request(user_id, approved=True):
-            # 管理员可能已手动批准
-            return await self.client.get_participant(user_id) is not None
-        return True
+        # 入群事件可能先于批准的响应到达，因此提前记下
+        _remember_admission(user_id)
+        is_admitted = False
+        try:
+            # 申请不存在时，管理员可能已手动批准
+            is_admitted = (
+                await self.client.answer_join_request(user_id, approved=True)
+                or await self.client.get_participant(user_id) is not None
+            )
+        finally:
+            if not is_admitted:
+                _recently_admitted.pop(user_id, None)
+        return is_admitted
 
     async def _lift_leftover_mute(self, user_id: int) -> None:
         """解除入群后验证时留下的临时禁言；管理员施加的禁言保留。"""

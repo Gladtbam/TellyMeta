@@ -22,7 +22,7 @@ from core.time_utils import utc_now
 from models.orm import VerificationFailure
 from repositories.config_repo import ConfigRepository
 from repositories.verification_repo import VerificationRepository
-from services import verification_audit
+from services import verification_audit, verification_service
 from services.notification_renderer import (
     NotificationRenderer,
     VerificationRejectAuditPayload,
@@ -199,6 +199,47 @@ async def test_applicant_is_admitted_after_answering(env: AppEnv, group: GatedGr
         update = state_change(None, participant(), utc_now(), actor, invite)
         assert await fire(env, update) == 0
     assert not await is_pending()
+
+
+async def test_approved_applicant_is_never_asked_again_in_the_group(
+    env: AppEnv, group: GatedGroup, monkeypatch: pytest.MonkeyPatch
+):
+    """入群事件可能不带审批信息，也可能先于批准的响应到达。"""
+    await apply(env)
+    admit = group.answer_join_request
+    prompts: list[int] = []
+
+    async def admit_and_notify(user_id: int, *, approved: bool) -> bool:
+        result = await admit(user_id, approved=approved)
+        prompts.append(await fire(env, state_change(None, participant(), utc_now())))
+        return result
+
+    monkeypatch.setattr(group, "answer_join_request", admit_and_notify)
+    await click(env)
+    prompts.append(await fire(env, state_change(None, participant(), utc_now())))
+    assert prompts == [0, 0]
+    assert MEMBER not in group.muted_by
+
+    # 只在刚批准后的一小段时间内有效
+    earlier = utc_now() - timedelta(minutes=6)
+    monkeypatch.setitem(verification_service._recently_admitted, MEMBER, earlier)
+    assert await fire(env, state_change(None, participant(), utc_now())) == 1
+    verification_service._remember_admission(8)
+    assert verification_service._recently_admitted.keys() == {8}
+
+
+@pytest.mark.parametrize("reason", ["error", "withdrawn"])
+async def test_failed_approval_does_not_exempt_from_verification(
+    env: AppEnv, group: GatedGroup, reason: str
+):
+    await apply(env)
+    if reason == "error":
+        group.request_error = ConnectionError()
+    else:
+        group.requests.clear()
+    await click(env)
+    group.inside.add(MEMBER)
+    assert await fire(env, state_change(None, participant(), utc_now())) == 1
 
 
 @pytest.mark.parametrize("ending", ["wrong", "timeout"])
