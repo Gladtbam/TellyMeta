@@ -1,0 +1,22 @@
+{
+  "trash_id": "anime-zh-radarr-cf-bluray",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": 300,
+    "zh-hant": 300,
+    "zh-bd": 0
+  },
+  "name": "蓝光片源",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "蓝光 9",
+      "implementation": "SourceSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": 9
+      }
+    }
+  ]
+}

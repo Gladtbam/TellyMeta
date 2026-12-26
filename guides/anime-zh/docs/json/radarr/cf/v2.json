@@ -1,0 +1,22 @@
+{
+  "trash_id": "anime-zh-radarr-cf-v2",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": 2,
+    "zh-hant": 2,
+    "zh-bd": 2
+  },
+  "name": "修正版 v2",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "修正版 v2",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z])v2(?![a-z0-9])"
+      }
+    }
+  ]
+}

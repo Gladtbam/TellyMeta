@@ -1,0 +1,22 @@
+{
+  "trash_id": "anime-zh-sonarr-cf-uncensored",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": 0,
+    "zh-hant": 0,
+    "zh-bd": 0
+  },
+  "name": "无修正",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "无修正",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[无無]修|[规規]制解除|未[删刪][减減]|[无無][圣聖]光|(?<![a-z])Uncen(?:sored)?(?![a-z])"
+      }
+    }
+  ]
+}

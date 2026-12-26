@@ -1,0 +1,49 @@
+{
+  "trash_id": "anime-zh-radarr-cf-sub-hant",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": 0,
+    "zh-hant": 350,
+    "zh-bd": 50
+  },
+  "name": "繁体字幕",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "中文标记",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "繁(?:[体體中日英简簡]|\\s*[／/&]\\s*[简簡])|[简簡][体體]?\\s*[／/&]?\\s*繁|[\\[【(（]\\s*繁\\s*[\\]】)）]"
+      }
+    },
+    {
+      "name": "英文标记",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])(?:CHT|BIG5|zh-?(?:Hant|TW|HK)|JP(?:N_?)?TC|SC[_&]TC)(?:[_&]?(?:JPN?|JAP|MP4))?(?![a-z0-9])|(?<![a-z0-9])(?:CHS|JPN)[_& ]CHT(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "巴哈姆特片源",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[\\[(（]Baha(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "简繁双轨",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])(?:(?:ASS|SRT|PGS)x2|CHI[_&]JPN?|JPCN)(?![a-z0-9])|^【\\d{1,2}月】.*\\s\\d+(?:（完结）)?(?:【[^】]*】)?(?:\\.\\w+)?$|\\[Kamigami\\].*x265|7³ACG|(?:E|19|20)\\d\\d+-\\[\\d+p\\]\\[BDRIP\\]\\[(?:AV1|x26[45])\\.|Feibanyama.*Multi-Subs"
+      }
+    }
+  ]
+}

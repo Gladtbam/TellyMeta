@@ -1,0 +1,40 @@
+{
+  "trash_id": "anime-zh-sonarr-cf-sub-hans",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": 350,
+    "zh-hant": 0,
+    "zh-bd": 50
+  },
+  "name": "简体字幕",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "中文标记",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[简簡](?:[体體中日英繁]|\\s*[／/&]\\s*繁)|繁[体體]?\\s*[／/&]?\\s*[简簡]|[\\[【(（]\\s*[简簡]\\s*[\\]】)）]"
+      }
+    },
+    {
+      "name": "英文标记",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])(?:CHS|zh-?(?:Hans|CN)|JP(?:N_?)?SC|SC[_&]TC)(?:[_&]?(?:JPN?|JAP))?(?![a-z0-9])|(?<!\\d)(?<!\\d\\s)(?<![a-z0-9])GB(?![a-z0-9])|(?<![a-z0-9])GB(?:[_&](?:CN|JPN?|MP4|BIG5)|(?=\\s(?:MP4|1080|720)))(?![a-z0-9])|(?<![a-z0-9])(?:CHT|JPN)[_& ]CHS(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "简繁双轨",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])(?:(?:ASS|SRT|PGS)x2|CHI[_&]JPN?|JPCN)(?![a-z0-9])|^【\\d{1,2}月】.*\\s\\d+(?:（完结）)?(?:【[^】]*】)?(?:\\.\\w+)?$|\\[Kamigami\\].*x265|7³ACG|(?:E|19|20)\\d\\d+-\\[\\d+p\\]\\[BDRIP\\]\\[(?:AV1|x26[45])\\.|Feibanyama.*Multi-Subs"
+      }
+    }
+  ]
+}

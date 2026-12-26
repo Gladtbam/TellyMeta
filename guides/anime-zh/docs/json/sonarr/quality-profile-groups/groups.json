@@ -1,0 +1,10 @@
+[
+  {
+    "name": "中文动漫",
+    "profiles": {
+      "zh-hans": "anime-zh-sonarr-profile-zh-hans",
+      "zh-hant": "anime-zh-sonarr-profile-zh-hant",
+      "zh-bd": "anime-zh-sonarr-profile-zh-bd"
+    }
+  }
+]

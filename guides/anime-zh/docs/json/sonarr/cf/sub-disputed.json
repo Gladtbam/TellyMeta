@@ -1,0 +1,31 @@
+{
+  "trash_id": "anime-zh-sonarr-cf-sub-disputed",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": -50,
+    "zh-hant": -50,
+    "zh-bd": -20
+  },
+  "name": "字幕组 有争议",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "亿次研同好会",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "亿次研同好会|億次研同好會|(?<![a-z0-9])Billion Meta Lab(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "极影字幕社",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "极影字幕|極影字幕|(?<![a-z0-9])KTXP(?![a-z0-9])"
+      }
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "trash_id": "anime-zh-radarr-cf-ai-upscaled",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": -10000,
+    "zh-hant": -10000,
+    "zh-bd": -10000
+  },
+  "name": "AI 拉伸",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "AI 拉伸",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "AI\\s?(?:MAX)?\\s?(?:2160|4K|[超增修])|(?<!\\d)4320p|[补補][帧幀]|(?<![a-z])(?:Upscaled?|(?:R-)?ESRGAN)(?![a-z])|超分辨?率?"
+      }
+    }
+  ]
+}

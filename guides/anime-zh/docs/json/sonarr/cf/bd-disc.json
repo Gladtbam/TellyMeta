@@ -1,0 +1,22 @@
+{
+  "trash_id": "anime-zh-sonarr-cf-bd-disc",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": -10000,
+    "zh-hant": -10000,
+    "zh-bd": -10000
+  },
+  "name": "蓝光原盘",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "原盘",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])(?:BDMV|BDISO|DVDISO)(?![a-z0-9])|原[盘盤]"
+      }
+    }
+  ]
+}

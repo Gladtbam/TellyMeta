@@ -1,0 +1,49 @@
+{
+  "trash_id": "anime-zh-radarr-cf-sub-tier-02",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": 200,
+    "zh-hant": 200,
+    "zh-bd": 60
+  },
+  "name": "字幕组 T2",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "喵萌奶茶屋",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "喵萌奶茶屋|喵萌Production(?![a-z0-9])|(?<![a-z0-9])Nekomoe kissaten(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "诸神字幕组",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "诸神字幕|諸神字幕|(?<![a-z0-9])Kamigami(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "动漫国字幕组",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "动漫国字幕|動漫國字幕|(?<![a-z0-9])DMG(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "拨雪寻春",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "拨雪寻春|撥雪尋春|(?<![a-z0-9])Haruhana(?![a-z0-9])"
+      }
+    }
+  ]
+}

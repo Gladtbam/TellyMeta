@@ -1,0 +1,31 @@
+{
+  "trash_id": "anime-zh-radarr-cf-bd-tier-01",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": 200,
+    "zh-hant": 200,
+    "zh-bd": 1000
+  },
+  "name": "蓝光压制 T1",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "VCB-Studio",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])VCB-Studio(?![a-z0-9])|(?<![a-z0-9])VCB-S(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "mawen1250",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])mawen1250(?![a-z0-9])"
+      }
+    }
+  ]
+}

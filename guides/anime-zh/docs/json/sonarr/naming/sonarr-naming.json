@@ -1,0 +1,22 @@
+{
+  "season": {
+    "zh": "Season {season:00}"
+  },
+  "series": {
+    "zh": "{Series CleanTitleWithoutYear} {(Series Year)}",
+    "zh-emby-tvdb": "{Series CleanTitleWithoutYear} {(Series Year)} [tvdb-{TvdbId}]",
+    "zh-jellyfin-tvdb": "{Series CleanTitleWithoutYear} {(Series Year)} [tvdbid-{TvdbId}]",
+    "zh-plex-tvdb": "{Series CleanTitleWithoutYear} {(Series Year)} {tvdb-{TvdbId}}"
+  },
+  "episodes": {
+    "standard": {
+      "zh": "{Series CleanTitleWithoutYear} {(Series Year)} - S{season:00}E{episode:00} - {Episode CleanTitle:60} {[Quality Full]}{[Mediainfo AudioCodec}{ Mediainfo AudioChannels]}{MediaInfo AudioLanguages}{MediaInfo SubtitleLanguages}[{Mediainfo VideoCodec }{MediaInfo VideoBitDepth}bit]{-Release Group}"
+    },
+    "daily": {
+      "zh": "{Series CleanTitleWithoutYear} {(Series Year)} - {Air-Date} - {Episode CleanTitle:60} {[Quality Full]}{[Mediainfo AudioCodec}{ Mediainfo AudioChannels]}{MediaInfo AudioLanguages}{MediaInfo SubtitleLanguages}[{Mediainfo VideoCodec }{MediaInfo VideoBitDepth}bit]{-Release Group}"
+    },
+    "anime": {
+      "zh": "{Series CleanTitleWithoutYear} {(Series Year)} - S{season:00}E{episode:00} - {absolute:000} - {Episode CleanTitle:60} {[Quality Full]}{[Mediainfo AudioCodec}{ Mediainfo AudioChannels]}{MediaInfo AudioLanguages}{MediaInfo SubtitleLanguages}[{Mediainfo VideoCodec }{MediaInfo VideoBitDepth}bit]{-Release Group}"
+    }
+  }
+}

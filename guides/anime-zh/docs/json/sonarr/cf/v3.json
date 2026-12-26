@@ -1,0 +1,22 @@
+{
+  "trash_id": "anime-zh-sonarr-cf-v3",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": 3,
+    "zh-hant": 3,
+    "zh-bd": 3
+  },
+  "name": "修正版 v3",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "修正版 v3",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z])v3(?![a-z0-9])"
+      }
+    }
+  ]
+}

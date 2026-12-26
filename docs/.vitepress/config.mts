@@ -60,6 +60,8 @@ export default defineConfig({
           { text: '通知与告警', link: '/usage/notifications' },
           { text: '流量采集', link: '/usage/traffic' },
           { text: 'TRaSH Guides 同步', link: '/usage/trash-guides' },
+          { text: '中文动漫配置', link: '/usage/anime-zh' },
+          { text: '组名与风评', link: '/usage/anime-zh-groups' },
         ],
       },
       {

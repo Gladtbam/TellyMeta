@@ -1,0 +1,22 @@
+{
+  "trash_id": "anime-zh-sonarr-cf-bd-low",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": -350,
+    "zh-hant": -350,
+    "zh-bd": -300
+  },
+  "name": "蓝光压制 不推荐",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "DBD-Raws",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])DBD-Raws(?![a-z0-9])|(?<![a-z0-9])DBD制作组|(?<![a-z0-9])DBD製作組"
+      }
+    }
+  ]
+}

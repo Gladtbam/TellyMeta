@@ -1,0 +1,22 @@
+{
+  "trash_id": "anime-zh-sonarr-cf-v0",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": -51,
+    "zh-hant": -51,
+    "zh-bd": -51
+  },
+  "name": "抢先版 v0",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "抢先版 v0",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z])v0(?![a-z0-9])"
+      }
+    }
+  ]
+}

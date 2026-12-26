@@ -1,0 +1,22 @@
+{
+  "trash_id": "anime-zh-sonarr-cf-av1",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": -10000,
+    "zh-hant": -10000,
+    "zh-bd": -10000
+  },
+  "name": "AV1 编码",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "AV1",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])AV1(?![a-z0-9])"
+      }
+    }
+  ]
+}

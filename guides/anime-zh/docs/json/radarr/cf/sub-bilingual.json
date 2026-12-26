@@ -1,0 +1,31 @@
+{
+  "trash_id": "anime-zh-radarr-cf-sub-bilingual",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": 0,
+    "zh-hant": 0,
+    "zh-bd": 0
+  },
+  "name": "双语字幕",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "中文标记",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[简簡繁]日|[双雙][语語]"
+      }
+    },
+    {
+      "name": "英文标记",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])(?:CH[STI]|GB|BIG5)[_&](?:JPN?|JAP)(?![a-z0-9])|(?<![a-z0-9])JPN?_?(?:[ST]C|CN|CH[ST])(?![a-z0-9])"
+      }
+    }
+  ]
+}

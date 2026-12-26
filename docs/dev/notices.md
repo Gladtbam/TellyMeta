@@ -16,6 +16,12 @@ TellyMeta 是独立开发的第三方开源项目，与 Emby、Jellyfin、Sonarr
 
 权利人对图标的使用有异议时，请提交 [Issue](https://github.com/Gladtbam/TellyMeta/issues)。
 
+## 中文动漫配置与 TRaSH Guides
+
+[中文动漫配置](/usage/anime-zh) 由 TellyMeta 维护，不是 TRaSH Guides 的官方内容，也没有得到其认可。
+
+它沿用 [TRaSH-Guides/Guides](https://github.com/TRaSH-Guides/Guides) 的文件格式，文件命名方案和 v0～v4 的分数也改自该项目，原项目以 [MIT 许可证](https://github.com/TRaSH-Guides/Guides/blob/master/LICENSE)发布。文件中的 `trash_id` 等字段名由这种格式规定，ID 本身是 TellyMeta 自己的。
+
 ## 本项目的许可证
 
-除上述图标外，TellyMeta 的代码与文档以 [MIT 许可证](https://github.com/Gladtbam/TellyMeta/blob/master/LICENSE)发布。修改或再次分发时，两个图标不适用 MIT 许可证，需要分别遵守各自权利人的规定。
+除上述内容外，TellyMeta 的代码与文档以 [MIT 许可证](https://github.com/Gladtbam/TellyMeta/blob/master/LICENSE)发布。修改或再次分发时，两个图标不适用 MIT 许可证，需要分别遵守各自权利人的规定。

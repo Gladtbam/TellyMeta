@@ -1,0 +1,22 @@
+{
+  "trash_id": "anime-zh-radarr-cf-bd-small",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": 50,
+    "zh-hant": 50,
+    "zh-bd": 100
+  },
+  "name": "蓝光压制 小体积",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "7³ACG",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?:E|19|20)\\d\\d+-\\[\\d+p\\]\\[BDRIP\\]\\[(?:AV1|x26[45])\\.|(?<![a-z0-9])7³ACG(?![a-z0-9])|(?<![a-z0-9])ktnbytes(?![a-z0-9])"
+      }
+    }
+  ]
+}

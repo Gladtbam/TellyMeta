@@ -1,0 +1,22 @@
+{
+  "trash_id": "anime-zh-radarr-cf-sub-external",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": -50,
+    "zh-hant": -50,
+    "zh-bd": 0
+  },
+  "name": "外挂字幕",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "外挂",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[简簡繁中日英语語体體幕]\\s*外[挂掛]|外[挂掛]\\s*(?:[简簡繁中官字]|[\\]】)）])"
+      }
+    }
+  ]
+}

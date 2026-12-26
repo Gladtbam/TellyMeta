@@ -1,0 +1,103 @@
+{
+  "trash_id": "anime-zh-sonarr-cf-official-sub",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": 50,
+    "zh-hant": 50,
+    "zh-bd": 0
+  },
+  "name": "官方字幕搬运",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "ANi",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[\\[【]ANi[\\]】]"
+      }
+    },
+    {
+      "name": "Skymoon-Raws（天月）",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])Skymoon-Raws(?![a-z0-9])|天月搬运组|天月搬運組"
+      }
+    },
+    {
+      "name": "Nix-Raws",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])Nix-Raws(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "Prejudice-Studio",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])Prejudice-Studio(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "NEST",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[\\[【]NEST[\\]】]"
+      }
+    },
+    {
+      "name": "TOC",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[\\[【]TOC[\\]】]"
+      }
+    },
+    {
+      "name": "SFBgm",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])SFBgm(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "沸班亚马、沸羊羊",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "沸班亚马|沸羊羊|(?<![a-z0-9])Feibanyama(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "Lilith-Raws",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])Lilith-Raws(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "黒ネズミたち",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?:黒ネズミたち|Up to 21°C|Dynamis One|Kirara Fantasia).*[(（]Baha(?![a-z0-9])"
+      }
+    }
+  ]
+}

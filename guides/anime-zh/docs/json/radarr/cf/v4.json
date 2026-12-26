@@ -1,0 +1,22 @@
+{
+  "trash_id": "anime-zh-radarr-cf-v4",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": 4,
+    "zh-hant": 4,
+    "zh-bd": 4
+  },
+  "name": "修正版 v4",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "修正版 v4",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z])v4(?![a-z0-9])"
+      }
+    }
+  ]
+}

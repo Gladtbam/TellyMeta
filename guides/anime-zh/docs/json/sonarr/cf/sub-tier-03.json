@@ -1,0 +1,94 @@
+{
+  "trash_id": "anime-zh-sonarr-cf-sub-tier-03",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": 100,
+    "zh-hant": 100,
+    "zh-bd": 30
+  },
+  "name": "字幕组 T3",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "北宇治字幕组",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "北宇治字幕|(?<![a-z0-9])KitaujiSub(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "桜都字幕组",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "桜都字幕|樱都字幕|櫻都字幕|(?<![a-z0-9])Sakurato(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "霜庭云花",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "霜庭云花|霜庭雲花|(?<![a-z0-9])STYHSub(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "悠哈璃羽字幕社",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "^\\[悠\\]|悠哈璃羽|(?<![a-z0-9])UHA-WINGS(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "澄空学园",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "澄空学园|澄空學園|(?<![a-z0-9])SumiSora(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "星空字幕组",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "星空字幕|(?<![a-z0-9])XK SPIRITS(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "枫叶字幕组",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "^\\[[枫楓]\\]|枫叶字幕|楓葉字幕|(?<![a-z0-9])FYSub(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "幻之字幕组",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "幻之字幕"
+      }
+    },
+    {
+      "name": "华盟字幕社",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "华盟字幕|華盟字幕"
+      }
+    }
+  ]
+}

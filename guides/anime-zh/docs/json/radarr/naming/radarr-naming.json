@@ -1,0 +1,11 @@
+{
+  "folder": {
+    "zh": "{Movie CleanTitle:ZH} ({Release Year})",
+    "zh-emby-tmdb": "{Movie CleanTitle:ZH} ({Release Year}) [tmdb-{TmdbId}]",
+    "zh-jellyfin-tmdb": "{Movie CleanTitle:ZH} ({Release Year}) [tmdbid-{TmdbId}]",
+    "zh-plex-tmdb": "{Movie CleanTitle:ZH} ({Release Year}) {tmdb-{TmdbId}}"
+  },
+  "file": {
+    "zh": "{Movie CleanTitle:ZH} {(Release Year)} - {{Edition Tags}} {[Quality Full]}{[Mediainfo AudioCodec}{ Mediainfo AudioChannels]}{MediaInfo AudioLanguages}{MediaInfo SubtitleLanguages}[{Mediainfo VideoCodec }{MediaInfo VideoBitDepth}bit]{-Release Group}"
+  }
+}

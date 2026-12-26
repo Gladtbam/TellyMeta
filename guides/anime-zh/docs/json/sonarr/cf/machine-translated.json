@@ -1,0 +1,22 @@
+{
+  "trash_id": "anime-zh-sonarr-cf-machine-translated",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": -10000,
+    "zh-hant": -10000,
+    "zh-bd": -10000
+  },
+  "name": "机翻字幕",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "机翻",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[机機][翻译譯]|AI\\s?(?:中字|字幕|翻|[乱亂]?[译譯])|大肥[鱼魚]翻"
+      }
+    }
+  ]
+}

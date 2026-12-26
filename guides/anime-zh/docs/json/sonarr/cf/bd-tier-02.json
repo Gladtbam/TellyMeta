@@ -1,0 +1,76 @@
+{
+  "trash_id": "anime-zh-sonarr-cf-bd-tier-02",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": 150,
+    "zh-hant": 150,
+    "zh-bd": 700
+  },
+  "name": "蓝光压制 T2",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "LittleBakas!",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])LittleBakas"
+      }
+    },
+    {
+      "name": "ANK-Raws",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])ANK-Raws(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "philosophy-raws",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])philosophy-raws(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "Beatrice-Raws",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])Beatrice-Raws(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "THORA",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])THORA(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "Yousei-raws",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])Yousei-raws(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "jsum",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])jsum(?![a-z0-9])"
+      }
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "trash_id": "anime-zh-radarr-cf-chinese-dub",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": -10000,
+    "zh-hant": -10000,
+    "zh-bd": -10000
+  },
+  "name": "中文配音",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "国语或粤语",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?:[国國粤粵][语語配]|中配|台配|中文配音|[汉漢][语語]配音)(?!.*(?:[国國粤粵]日|日[国國粤粵]))|(?<![a-z0-9])YUE(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "不是原声",
+      "implementation": "LanguageSpecification",
+      "negate": true,
+      "required": true,
+      "fields": {
+        "value": -2
+      }
+    }
+  ]
+}

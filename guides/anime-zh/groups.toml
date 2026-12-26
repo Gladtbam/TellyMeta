@@ -1,0 +1,631 @@
+# 组名、别名、分级与依据。修改后运行 build.py 重新生成 JSON 和文档里的表格。
+#
+# role   sub=字幕组  web=WEB 压制  bd=蓝光压制  small=小体积蓝光  low=不推荐的蓝光  official=官方字幕搬运
+# tier   字幕组与蓝光压制用 1/2/3；字幕组 0=评价有争议，不写=资料不足（只识别，不加分）
+# match  标题或种子内文件名里会出现的写法，照原样写；英文别名自动加边界
+# regex  需要手写的正则，通常不需要
+# dual   文件名不写语言、但固定同时带简繁字幕时，用来认出这类文件的正则
+# s1     S1「锐评」帖的分数（-2～+2）    maj  Majimay 横评的分数（-2～+2）
+# refs   其他依据，对应 [sources] 的键
+
+[sources]
+s1 = { title = "S1 字幕组锐评（转帖与评论）", date = "2024-07", url = "https://bgm.tv/group/topic/402946" }
+maj = { title = "Majimay 翻译横评", date = "2024-10", url = "https://bgm.tv/group/topic/407419" }
+sommio = { title = "异闻录：动画资源与制作组介绍", date = "2024-07 修订", url = "https://sommio.moe/c3da/" }
+hupu = { title = "虎扑追番指南", date = "2019-10", url = "https://bbs.hupu.com/29943260.html" }
+dews = { title = "甜酱 BDRip 教程", date = "2022", url = "https://blog.dewsweet.cc/archives/1690423091914" }
+nezumi = { title = "Bangumi：黒ネズミたち 讨论", date = "", url = "https://bgm.tv/group/topic/420846" }
+acg7 = { title = "Bangumi：7³ACG 讨论", date = "", url = "https://bgm.tv/group/topic/457349" }
+acg7rip = { title = "ACG.RIP：7³ACG 讨论", date = "", url = "https://bbs.acgrip.com/thread-13855-1-1.html" }
+dbd = { title = "Bangumi：DBD-Raws 讨论", date = "", url = "https://bgm.tv/subject/topic/32759" }
+dbdrip = { title = "ACG.RIP：DBD-Raws 讨论", date = "", url = "https://bbs.acgrip.com/thread-10465-1-1.html" }
+raws = { title = "Bangumi：Moozzi2、jsum、ReinForce 讨论", date = "", url = "https://bgm.tv/group/topic/412180" }
+
+# ───────────── 字幕组 ─────────────
+
+[[group]]
+name = "SweetSub"
+role = "sub"
+tier = 1
+match = ["SweetSub"]
+s1 = 2
+maj = 2
+refs = ["sommio", "hupu"]
+note = "出品少而精，四个来源评价都很好"
+
+[[group]]
+name = "千夏字幕组"
+role = "sub"
+tier = 1
+match = ["千夏字幕", "Airota"]
+s1 = 1
+maj = 2
+refs = ["sommio", "hupu"]
+note = "产量和质量都稳定，四个来源评价都不错"
+
+[[group]]
+name = "NEO·QSW"
+role = "sub"
+tier = 1
+match = ["NEO·QSW", "NEO.QSW"]
+s1 = 2
+refs = ["hupu"]
+note = "字幕质量评价极高，以机战作品为主"
+
+[[group]]
+name = "雪飘工作室"
+role = "sub"
+tier = 1
+match = ["雪飘工作室", "雪飄工作室", "FLsnow"]
+s1 = 2
+refs = ["sommio", "hupu"]
+note = "擅长光美、偶像类，多为外挂字幕；标题常不写画质，Sonarr 可能识别不了"
+
+[[group]]
+name = "豌豆字幕组"
+role = "sub"
+tier = 1
+match = ["豌豆字幕", "BeanSub"]
+regex = ['^\[豌\]']
+s1 = 2
+refs = ["sommio"]
+note = "小而精，速度和质量兼顾"
+
+[[group]]
+name = "喵萌奶茶屋"
+role = "sub"
+tier = 2
+match = ["喵萌奶茶屋", "喵萌Production", "Nekomoe kissaten"]
+s1 = 1
+maj = 1
+refs = ["sommio"]
+note = "产量大、质量可靠；也有网友觉得译文生硬"
+
+[[group]]
+name = "诸神字幕组"
+role = "sub"
+tier = 2
+match = ["诸神字幕", "諸神字幕", "Kamigami"]
+dual = ['\[Kamigami\].*x265']
+s1 = 2
+maj = 0
+refs = ["sommio", "hupu"]
+note = "多数来源好评，横评认为不够细心"
+
+[[group]]
+name = "动漫国字幕组"
+role = "sub"
+tier = 2
+match = ["动漫国字幕", "動漫國字幕", "DMG"]
+s1 = 1
+refs = ["sommio", "hupu"]
+note = "老牌组，产量和质量都不错"
+
+[[group]]
+name = "拨雪寻春"
+role = "sub"
+tier = 2
+match = ["拨雪寻春", "撥雪尋春", "Haruhana"]
+s1 = 0
+maj = 1
+note = "横评认为文风偏古、功底好"
+
+[[group]]
+name = "北宇治字幕组"
+role = "sub"
+tier = 3
+match = ["北宇治字幕", "KitaujiSub"]
+s1 = 0
+maj = 0
+note = "字体好评，译文水平不够稳定；标题常不写分辨率"
+
+[[group]]
+name = "桜都字幕组"
+role = "sub"
+tier = 3
+match = ["桜都字幕", "樱都字幕", "櫻都字幕", "Sakurato"]
+s1 = 0
+maj = 0
+refs = ["hupu", "sommio"]
+note = "速度快、特效华丽，译文评价中等"
+
+[[group]]
+name = "霜庭云花"
+role = "sub"
+tier = 3
+match = ["霜庭云花", "霜庭雲花", "STYHSub"]
+maj = 0
+note = "只有一个来源"
+
+[[group]]
+name = "悠哈璃羽字幕社"
+role = "sub"
+tier = 3
+match = ["悠哈璃羽", "UHA-WINGS"]
+regex = ['^\[悠\]']  # Sonarr 改写部分标题时，组名只剩第一个字，下同
+s1 = 0
+refs = ["sommio"]
+note = "大学社团组，产量高"
+
+[[group]]
+name = "澄空学园"
+role = "sub"
+tier = 3
+match = ["澄空学园", "澄空學園", "SumiSora"]
+s1 = 0
+maj = 0
+refs = ["sommio"]
+note = "早年口碑很好，近年评价下降：S1 给十年前 0 分、现在 -1 分"
+
+[[group]]
+name = "星空字幕组"
+role = "sub"
+tier = 3
+match = ["星空字幕", "XK SPIRITS"]
+s1 = 1
+refs = ["sommio"]
+note = "不同作品水平差距较大"
+
+[[group]]
+name = "枫叶字幕组"
+role = "sub"
+tier = 3
+match = ["枫叶字幕", "楓葉字幕", "FYSub"]
+regex = ['^\[[枫楓]\]']
+s1 = 0
+note = "只有一个来源"
+
+[[group]]
+name = "幻之字幕组"
+role = "sub"
+tier = 3
+match = ["幻之字幕"]
+s1 = 0
+refs = ["sommio", "hupu"]
+note = "质量不稳定，已基本停更"
+
+[[group]]
+name = "亿次研同好会"
+role = "sub"
+tier = 0
+match = ["亿次研同好会", "億次研同好會", "Billion Meta Lab"]
+s1 = -1
+maj = -1
+note = "两个来源评价偏低"
+
+[[group]]
+name = "极影字幕社"
+role = "sub"
+tier = 0
+match = ["极影字幕", "極影字幕", "KTXP"]
+s1 = -1
+refs = ["sommio", "hupu"]
+note = "有来源提到错误较多，曾有作品被后期人员删减"
+
+[[group]]
+name = "云光字幕组"
+role = "sub"
+match = ["云光字幕", "雲光字幕"]
+maj = -1
+note = "只有一个来源评价偏低，不足以降分"
+
+[[group]]
+name = "S1 百综字幕组"
+role = "sub"
+match = ["S1百综", "S1百綜", "S1YURICON"]
+s1 = -1
+note = "只有一个来源评价偏低，不足以降分"
+
+[[group]]
+name = "华盟字幕社"
+role = "sub"
+tier = 3
+match = ["华盟字幕", "華盟字幕"]
+refs = ["sommio", "hupu"]
+note = "老牌组，早年口碑好，已基本停更"
+
+[[group]]
+name = "绿茶字幕组"
+role = "sub"
+match = ["绿茶字幕", "綠茶字幕", "Studio GreenTea"]
+
+[[group]]
+name = "三明治摆烂组"
+role = "sub"
+match = ["三明治摆烂", "三明治擺爛", "smzase"]
+
+[[group]]
+name = "猎户发布组"
+role = "sub"
+match = ["猎户发布", "猎户压制", "猎户手抄", "獵戶發佈", "獵戶壓制", "獵戶手抄", "orion origin"]
+
+[[group]]
+name = "爱恋字幕社"
+role = "sub"
+match = ["爱恋字幕", "愛戀字幕", "爱恋&漫猫", "愛戀&漫貓", "KissSub"]
+
+[[group]]
+name = "漫猫字幕社"
+role = "sub"
+match = ["漫猫字幕", "漫貓字幕", "Comicat"]
+
+[[group]]
+name = "猫恋汉化组"
+role = "sub"
+match = ["猫恋汉化", "貓戀漢化", "Romanticat"]
+
+[[group]]
+name = "风之圣殿"
+role = "sub"
+match = ["风之圣殿", "風之聖殿", "FZSD"]
+
+[[group]]
+name = "幻樱字幕组"
+role = "sub"
+match = ["幻樱字幕", "幻櫻字幕", "HYSUB"]
+
+[[group]]
+name = "TSDM 字幕组"
+role = "sub"
+match = ["TSDM"]
+
+[[group]]
+name = "樱桃花字幕组"
+role = "sub"
+match = ["樱桃花字幕", "櫻桃花字幕"]
+
+[[group]]
+name = "黑白字幕组"
+role = "sub"
+match = ["黑白字幕", "heibaiSub"]
+
+[[group]]
+name = "银色子弹字幕组"
+role = "sub"
+match = ["银色子弹", "銀色子彈", "SBSUB"]
+note = "专做柯南；`[第1213集 标题]` 的写法 Sonarr 识别不了"
+
+[[group]]
+name = "梦蓝字幕组"
+role = "sub"
+match = ["梦蓝字幕", "夢藍字幕"]
+
+[[group]]
+name = "夜莺家族"
+role = "sub"
+match = ["夜莺家族", "夜鶯家族"]
+
+[[group]]
+name = "丸子家族"
+role = "sub"
+match = ["丸子家族", "Marukazoku"]
+
+[[group]]
+name = "哆啦字幕组"
+role = "sub"
+match = ["哆啦字幕", "DORASUB"]
+
+[[group]]
+name = "MingY"
+role = "sub"
+match = ["MingY", "MingYSub"]
+
+[[group]]
+name = "今晚月色真美"
+role = "sub"
+match = ["今晚月色真美", "Tsukigakirei"]
+
+[[group]]
+name = "轻之国度"
+role = "sub"
+match = ["轻之国度", "輕之國度", "LKSUB"]
+
+[[group]]
+name = "六四位元字幕组"
+role = "sub"
+match = ["六四位元", "64bitsub"]
+
+[[group]]
+name = "晚街与灯"
+role = "sub"
+match = ["晚街与灯", "晚街與燈", "Banngai"]
+
+[[group]]
+name = "隣天使字幕组"
+role = "sub"
+match = ["隣天使字幕", "MahiruSub"]
+
+[[group]]
+name = "萌樱字幕组"
+role = "sub"
+match = ["萌樱字幕", "萌櫻字幕", "MoezakuraSub", "Moezakura"]
+
+[[group]]
+name = "云歌字幕组"
+role = "sub"
+match = ["云歌字幕", "雲歌字幕", "Kumouta"]
+
+[[group]]
+name = "织梦字幕组"
+role = "sub"
+match = ["织梦字幕", "織夢字幕", "Yumezukuri"]
+
+[[group]]
+name = "百冬练习组"
+role = "sub"
+match = ["百冬练习组", "百冬練習組", "hyakuhuyu"]
+
+[[group]]
+name = "离谱Sub"
+role = "sub"
+match = ["离谱Sub", "離譜Sub", "LPSub"]
+
+[[group]]
+name = "驯兽师联盟"
+role = "sub"
+match = ["驯兽师联盟", "馴獸師聯盟", "TamersUnion"]
+
+[[group]]
+name = "SWSUB"
+role = "sub"
+match = ["SWSUB"]
+
+[[group]]
+name = "SFSub"
+role = "sub"
+match = ["SFSub", "SFXXX"]
+
+[[group]]
+name = "AKito"
+role = "sub"
+match = ["AKito"]
+
+[[group]]
+name = "鈴風字幕组"
+role = "sub"
+match = ["铃风字幕", "鈴風字幕", "Suzu-Kaze"]
+
+[[group]]
+name = "种族骑士团"
+role = "sub"
+match = ["种族骑士团", "種族騎士團", "Anti-DEI"]
+
+[[group]]
+name = "FSD粉羽社"
+role = "sub"
+match = ["FSD粉羽社"]
+
+[[group]]
+name = "冷番补完字幕组"
+role = "sub"
+match = ["冷番补完", "冷番補完"]
+note = "专做冷门老番"
+
+[[group]]
+name = "阿特拉斯字幕组"
+role = "sub"
+match = ["阿特拉斯字幕"]
+
+[[group]]
+name = "得宗字幕组"
+role = "sub"
+match = ["得宗字幕"]
+
+[[group]]
+name = "枫雪动漫"
+role = "sub"
+match = ["枫雪动漫", "楓雪動漫", "OPFans"]
+note = "专做《海贼王》"
+
+[[group]]
+name = "GM-Team"
+role = "sub"
+match = ["GM-Team"]
+note = "国漫为主"
+
+# ───────────── WEB 压制 ─────────────
+
+[[group]]
+name = "LoliHouse"
+role = "web"
+match = ["LoliHouse"]
+refs = ["sommio", "hupu", "dews"]
+note = "自己不做字幕，与字幕组合作或内封官方字幕；画面修复好评，体积小。TRaSH 把它列为 LQ，不要同时启用"
+
+# ───────────── 蓝光压制 ─────────────
+
+[[group]]
+name = "VCB-Studio"
+role = "bd"
+tier = 1
+match = ["VCB-Studio", "VCB-S"]
+refs = ["sommio", "hupu", "dews"]
+note = "中文圈最常被推荐的 BDRip 组；单独发布的通常不带中文字幕"
+
+[[group]]
+name = "mawen1250"
+role = "bd"
+tier = 1
+match = ["mawen1250"]
+refs = ["sommio", "dews"]
+note = "评价极高，已停更"
+
+[[group]]
+name = "LittleBakas!"
+role = "bd"
+tier = 2
+regex = ["(?<![a-z0-9])LittleBakas"]
+refs = ["sommio", "hupu", "dews"]
+note = "技术评价高，但锐化明显、带实验性质，喜好因人而异；出品少"
+
+[[group]]
+name = "ANK-Raws"
+role = "bd"
+tier = 2
+match = ["ANK-Raws"]
+refs = ["sommio", "hupu", "dews"]
+note = "老牌组，线条加深明显、基本不保留噪点，喜好因人而异"
+
+[[group]]
+name = "philosophy-raws"
+role = "bd"
+tier = 2
+match = ["philosophy-raws"]
+refs = ["sommio"]
+note = "内容齐全，常附多国音轨"
+
+[[group]]
+name = "Beatrice-Raws"
+role = "bd"
+tier = 2
+match = ["Beatrice-Raws"]
+refs = ["sommio"]
+note = "俄罗斯组，部分作品推荐"
+
+[[group]]
+name = "THORA"
+role = "bd"
+tier = 2
+match = ["THORA"]
+refs = ["sommio"]
+note = "后期作品质量优秀，已停更"
+
+[[group]]
+name = "Yousei-raws"
+role = "bd"
+tier = 2
+match = ["Yousei-raws"]
+refs = ["sommio"]
+note = "俄罗斯组，部分作品推荐，已停更"
+
+[[group]]
+name = "jsum"
+role = "bd"
+tier = 2
+match = ["jsum"]
+refs = ["sommio", "raws"]
+note = "基本不做画面处理，体积大、特典齐全；只在 PT 站发布"
+
+[[group]]
+name = "Moozzi2"
+role = "bd"
+tier = 3
+match = ["Moozzi2"]
+refs = ["sommio", "dews", "raws"]
+note = "锐化和调色较重，评价两极；老番多"
+
+[[group]]
+name = "ReinForce"
+role = "bd"
+tier = 3
+match = ["ReinForce"]
+refs = ["sommio", "dews", "raws"]
+note = "基本不做画面处理，体积大、特典少"
+
+[[group]]
+name = "Snow-Raws"
+role = "bd"
+tier = 3
+match = ["Snow-Raws"]
+refs = ["dews"]
+note = "出片快、体积较小、特典齐全"
+
+[[group]]
+name = "IrizaRaws"
+role = "bd"
+tier = 3
+match = ["IrizaRaws"]
+refs = ["dews"]
+note = "基本不做画面处理，特典齐全"
+
+[[group]]
+name = "Seed-Raws"
+role = "bd"
+tier = 3
+match = ["Seed-Raws"]
+refs = ["sommio"]
+note = "以 720p 小体积为主"
+
+[[group]]
+name = "AI-Raws"
+role = "bd"
+tier = 3
+match = ["AI-Raws"]
+refs = ["sommio", "dews"]
+note = "画面调整较大，出品不多"
+
+[[group]]
+name = "7³ACG"
+role = "small"
+match = ["7³ACG", "ktnbytes"]
+# 文件名不带组名，形如 `… S01E01-[1080p][BDRIP][x265.OPUS]`
+regex = ['(?:E|19|20)\d\d+-\[\d+p\]\[BDRIP\]\[(?:AV1|x26[45])\.']
+dual = ['7³ACG|(?:E|19|20)\d\d+-\[\d+p\]\[BDRIP\]\[(?:AV1|x26[45])\.']
+refs = ["acg7", "acg7rip"]
+note = "体积小、发布快、自带简繁字幕，适合媒体库；音频有损，常用 AV1，画质评价一般"
+
+[[group]]
+name = "DBD-Raws"
+role = "low"
+match = ["DBD-Raws", "DBD制作组", "DBD製作組"]
+refs = ["dbd", "dbdrip"]
+note = "有网友指出 4K 为拉伸、标签标注不准；冷门老番覆盖广，所以只降分"
+
+# ───────────── 官方字幕搬运 ─────────────
+
+[[group]]
+name = "ANi"
+role = "official"
+regex = ['[\[【]ANi[\]】]']
+note = "巴哈姆特动画疯，繁中硬字幕，更新最快"
+
+[[group]]
+name = "Skymoon-Raws（天月）"
+role = "official"
+match = ["Skymoon-Raws", "天月搬运组", "天月搬運組"]
+note = "以繁中为主"
+
+[[group]]
+name = "Nix-Raws"
+role = "official"
+match = ["Nix-Raws"]
+
+[[group]]
+name = "Prejudice-Studio"
+role = "official"
+match = ["Prejudice-Studio"]
+
+[[group]]
+name = "NEST"
+role = "official"
+regex = ['[\[【]NEST[\]】]']
+
+[[group]]
+name = "TOC"
+role = "official"
+regex = ['[\[【]TOC[\]】]']
+
+[[group]]
+name = "SFBgm"
+role = "official"
+match = ["SFBgm"]
+
+[[group]]
+name = "沸班亚马、沸羊羊"
+role = "official"
+match = ["沸班亚马", "沸羊羊", "Feibanyama"]
+dual = ['Feibanyama.*Multi-Subs']
+note = "内封官方简繁字幕；标着 AI2160p、4320p 的是拉伸版，由「AI 拉伸」屏蔽"
+
+[[group]]
+name = "Lilith-Raws"
+role = "official"
+match = ["Lilith-Raws"]
+note = "2023 年停更，旧番仍常见。TRaSH 把它列为 Raws，不要同时启用"
+
+[[group]]
+name = "黒ネズミたち"
+role = "official"
+regex = ['(?:黒ネズミたち|Up to 21°C|Dynamis One|Kirara Fantasia).*[(（]Baha(?![a-z0-9])']
+refs = ["nezumi"]
+note = "文件名为 `Dynamis One`。只有 Baha 源带繁中硬字幕；ABEMA 源没有字幕，CR 源只有西文，B-Global 抽查 43 个仅 1 个有中文"

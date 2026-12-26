@@ -1,0 +1,22 @@
+{
+  "trash_id": "anime-zh-sonarr-cf-web-encoder",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": 200,
+    "zh-hant": 200,
+    "zh-bd": 60
+  },
+  "name": "WEB 压制 LoliHouse",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "LoliHouse",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])LoliHouse(?![a-z0-9])"
+      }
+    }
+  ]
+}

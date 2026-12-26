@@ -1,0 +1,86 @@
+{
+  "trash_id": "anime-zh-sonarr-profile-zh-bd",
+  "name": "[动漫] 蓝光收藏 1080p",
+  "trash_score_set": "zh-bd",
+  "trash_quality_definition": {
+    "anime": "anime-zh-sonarr-size"
+  },
+  "upgradeAllowed": true,
+  "cutoff": "Bluray 1080p",
+  "minFormatScore": -1000,
+  "cutoffFormatScore": 10000,
+  "minUpgradeFormatScore": 1,
+  "items": [
+    {
+      "name": "Bluray 1080p",
+      "allowed": true,
+      "items": [
+        "Bluray-1080p Remux",
+        "Bluray-1080p"
+      ]
+    },
+    {
+      "name": "WEB 1080p",
+      "allowed": true,
+      "items": [
+        "HDTV-1080p",
+        "WEBRip-1080p",
+        "WEBDL-1080p",
+        "WEBRip-480p"
+      ]
+    },
+    {
+      "name": "720p",
+      "allowed": true,
+      "items": [
+        "Bluray-720p",
+        "HDTV-720p",
+        "WEBRip-720p",
+        "WEBDL-720p"
+      ]
+    },
+    {
+      "name": "SD",
+      "allowed": true,
+      "items": [
+        "Bluray-576p",
+        "Bluray-480p",
+        "WEBDL-480p",
+        "DVD",
+        "SDTV"
+      ]
+    }
+  ],
+  "formatItems": {
+    "字幕组 T1": "anime-zh-sonarr-cf-sub-tier-01",
+    "字幕组 T2": "anime-zh-sonarr-cf-sub-tier-02",
+    "字幕组 T3": "anime-zh-sonarr-cf-sub-tier-03",
+    "字幕组 有争议": "anime-zh-sonarr-cf-sub-disputed",
+    "WEB 压制 LoliHouse": "anime-zh-sonarr-cf-web-encoder",
+    "官方字幕搬运": "anime-zh-sonarr-cf-official-sub",
+    "蓝光片源": "anime-zh-sonarr-cf-bluray",
+    "蓝光压制 T1": "anime-zh-sonarr-cf-bd-tier-01",
+    "蓝光压制 T2": "anime-zh-sonarr-cf-bd-tier-02",
+    "蓝光压制 T3": "anime-zh-sonarr-cf-bd-tier-03",
+    "蓝光压制 小体积": "anime-zh-sonarr-cf-bd-small",
+    "蓝光压制 不推荐": "anime-zh-sonarr-cf-bd-low",
+    "简体字幕": "anime-zh-sonarr-cf-sub-hans",
+    "繁体字幕": "anime-zh-sonarr-cf-sub-hant",
+    "内封字幕": "anime-zh-sonarr-cf-sub-soft",
+    "双语字幕": "anime-zh-sonarr-cf-sub-bilingual",
+    "外挂字幕": "anime-zh-sonarr-cf-sub-external",
+    "无中文字幕": "anime-zh-sonarr-cf-no-chinese-sub",
+    "机翻字幕": "anime-zh-sonarr-cf-machine-translated",
+    "中文配音": "anime-zh-sonarr-cf-chinese-dub",
+    "AI 拉伸": "anime-zh-sonarr-cf-ai-upscaled",
+    "AV1 编码": "anime-zh-sonarr-cf-av1",
+    "蓝光原盘": "anime-zh-sonarr-cf-bd-disc",
+    "标清 WebRip": "anime-zh-sonarr-cf-webrip-sd",
+    "无修正": "anime-zh-sonarr-cf-uncensored",
+    "抢先版 v0": "anime-zh-sonarr-cf-v0",
+    "修正版 v1": "anime-zh-sonarr-cf-v1",
+    "修正版 v2": "anime-zh-sonarr-cf-v2",
+    "修正版 v3": "anime-zh-sonarr-cf-v3",
+    "修正版 v4": "anime-zh-sonarr-cf-v4"
+  }
+}

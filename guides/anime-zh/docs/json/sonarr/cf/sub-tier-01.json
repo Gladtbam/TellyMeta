@@ -1,0 +1,58 @@
+{
+  "trash_id": "anime-zh-sonarr-cf-sub-tier-01",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": 300,
+    "zh-hant": 300,
+    "zh-bd": 100
+  },
+  "name": "字幕组 T1",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "SweetSub",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])SweetSub(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "千夏字幕组",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "千夏字幕|(?<![a-z0-9])Airota(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "NEO·QSW",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])NEO·QSW(?![a-z0-9])|(?<![a-z0-9])NEO\\.QSW(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "雪飘工作室",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "雪飘工作室|雪飄工作室|(?<![a-z0-9])FLsnow(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "豌豆字幕组",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "^\\[豌\\]|豌豆字幕|(?<![a-z0-9])BeanSub(?![a-z0-9])"
+      }
+    }
+  ]
+}

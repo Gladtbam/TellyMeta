@@ -1,0 +1,85 @@
+{
+  "trash_id": "anime-zh-radarr-cf-no-chinese-sub",
+  "trash_scores": {
+    "default": 0,
+    "zh-hans": -10000,
+    "zh-hant": -10000,
+    "zh-bd": 0
+  },
+  "name": "无中文字幕",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "不含 简体 中文标记",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": true,
+      "required": true,
+      "fields": {
+        "value": "[简簡](?:[体體中日英繁]|\\s*[／/&]\\s*繁)|繁[体體]?\\s*[／/&]?\\s*[简簡]|[\\[【(（]\\s*[简簡]\\s*[\\]】)）]"
+      }
+    },
+    {
+      "name": "不含 简体 英文标记",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": true,
+      "required": true,
+      "fields": {
+        "value": "(?<![a-z0-9])(?:CHS|zh-?(?:Hans|CN)|JP(?:N_?)?SC|SC[_&]TC)(?:[_&]?(?:JPN?|JAP))?(?![a-z0-9])|(?<!\\d)(?<!\\d\\s)(?<![a-z0-9])GB(?![a-z0-9])|(?<![a-z0-9])GB(?:[_&](?:CN|JPN?|MP4|BIG5)|(?=\\s(?:MP4|1080|720)))(?![a-z0-9])|(?<![a-z0-9])(?:CHT|JPN)[_& ]CHS(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "不含 繁体 中文标记",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": true,
+      "required": true,
+      "fields": {
+        "value": "繁(?:[体體中日英简簡]|\\s*[／/&]\\s*[简簡])|[简簡][体體]?\\s*[／/&]?\\s*繁|[\\[【(（]\\s*繁\\s*[\\]】)）]"
+      }
+    },
+    {
+      "name": "不含 繁体 英文标记",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": true,
+      "required": true,
+      "fields": {
+        "value": "(?<![a-z0-9])(?:CHT|BIG5|zh-?(?:Hant|TW|HK)|JP(?:N_?)?TC|SC[_&]TC)(?:[_&]?(?:JPN?|JAP|MP4))?(?![a-z0-9])|(?<![a-z0-9])(?:CHS|JPN)[_& ]CHT(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "不含 繁体 巴哈姆特片源",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": true,
+      "required": true,
+      "fields": {
+        "value": "[\\[(（]Baha(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "不含 简繁双轨",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": true,
+      "required": true,
+      "fields": {
+        "value": "(?<![a-z0-9])(?:(?:ASS|SRT|PGS)x2|CHI[_&]JPN?|JPCN)(?![a-z0-9])|^【\\d{1,2}月】.*\\s\\d+(?:（完结）)?(?:【[^】]*】)?(?:\\.\\w+)?$|\\[Kamigami\\].*x265|7³ACG|(?:E|19|20)\\d\\d+-\\[\\d+p\\]\\[BDRIP\\]\\[(?:AV1|x26[45])\\.|Feibanyama.*Multi-Subs"
+      }
+    },
+    {
+      "name": "不含 中文字幕字样",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": true,
+      "required": true,
+      "fields": {
+        "value": "^(?!.*(?:[无無](?:中文|[对對]白)?字幕|[无無]中[字文]|生肉)).*(?:中字|中文字幕|中[日英][双雙][语語]|字幕[组組社]|[汉漢]化|翻[译譯][组組])"
+      }
+    },
+    {
+      "name": "不是已知的中文组",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": true,
+      "required": true,
+      "fields": {
+        "value": "^(?!.*(?:[无無](?:中文|[对對]白)?字幕|[无無]中[字文]|生肉)).*(?:(?<![a-z0-9])SweetSub(?![a-z0-9])|千夏字幕|(?<![a-z0-9])Airota(?![a-z0-9])|(?<![a-z0-9])NEO·QSW(?![a-z0-9])|(?<![a-z0-9])NEO\\.QSW(?![a-z0-9])|雪飘工作室|雪飄工作室|(?<![a-z0-9])FLsnow(?![a-z0-9])|^\\[豌\\]|豌豆字幕|(?<![a-z0-9])BeanSub(?![a-z0-9])|喵萌奶茶屋|喵萌Production(?![a-z0-9])|(?<![a-z0-9])Nekomoe kissaten(?![a-z0-9])|诸神字幕|諸神字幕|(?<![a-z0-9])Kamigami(?![a-z0-9])|动漫国字幕|動漫國字幕|(?<![a-z0-9])DMG(?![a-z0-9])|拨雪寻春|撥雪尋春|(?<![a-z0-9])Haruhana(?![a-z0-9])|北宇治字幕|(?<![a-z0-9])KitaujiSub(?![a-z0-9])|桜都字幕|樱都字幕|櫻都字幕|(?<![a-z0-9])Sakurato(?![a-z0-9])|霜庭云花|霜庭雲花|(?<![a-z0-9])STYHSub(?![a-z0-9])|^\\[悠\\]|悠哈璃羽|(?<![a-z0-9])UHA-WINGS(?![a-z0-9])|澄空学园|澄空學園|(?<![a-z0-9])SumiSora(?![a-z0-9])|星空字幕|(?<![a-z0-9])XK SPIRITS(?![a-z0-9])|^\\[[枫楓]\\]|枫叶字幕|楓葉字幕|(?<![a-z0-9])FYSub(?![a-z0-9])|幻之字幕|亿次研同好会|億次研同好會|(?<![a-z0-9])Billion Meta Lab(?![a-z0-9])|极影字幕|極影字幕|(?<![a-z0-9])KTXP(?![a-z0-9])|云光字幕|雲光字幕|(?<![a-z0-9])S1百综|(?<![a-z0-9])S1百綜|(?<![a-z0-9])S1YURICON(?![a-z0-9])|华盟字幕|華盟字幕|绿茶字幕|綠茶字幕|(?<![a-z0-9])Studio GreenTea(?![a-z0-9])|三明治摆烂|三明治擺爛|(?<![a-z0-9])smzase(?![a-z0-9])|猎户发布|猎户压制|猎户手抄|獵戶發佈|獵戶壓制|獵戶手抄|(?<![a-z0-9])orion origin(?![a-z0-9])|爱恋字幕|愛戀字幕|爱恋&漫猫|愛戀&漫貓|(?<![a-z0-9])KissSub(?![a-z0-9])|漫猫字幕|漫貓字幕|(?<![a-z0-9])Comicat(?![a-z0-9])|猫恋汉化|貓戀漢化|(?<![a-z0-9])Romanticat(?![a-z0-9])|风之圣殿|風之聖殿|(?<![a-z0-9])FZSD(?![a-z0-9])|幻樱字幕|幻櫻字幕|(?<![a-z0-9])HYSUB(?![a-z0-9])|(?<![a-z0-9])TSDM(?![a-z0-9])|樱桃花字幕|櫻桃花字幕|黑白字幕|(?<![a-z0-9])heibaiSub(?![a-z0-9])|银色子弹|銀色子彈|(?<![a-z0-9])SBSUB(?![a-z0-9])|梦蓝字幕|夢藍字幕|夜莺家族|夜鶯家族|丸子家族|(?<![a-z0-9])Marukazoku(?![a-z0-9])|哆啦字幕|(?<![a-z0-9])DORASUB(?![a-z0-9])|(?<![a-z0-9])MingY(?![a-z0-9])|(?<![a-z0-9])MingYSub(?![a-z0-9])|今晚月色真美|(?<![a-z0-9])Tsukigakirei(?![a-z0-9])|轻之国度|輕之國度|(?<![a-z0-9])LKSUB(?![a-z0-9])|六四位元|(?<![a-z0-9])64bitsub(?![a-z0-9])|晚街与灯|晚街與燈|(?<![a-z0-9])Banngai(?![a-z0-9])|隣天使字幕|(?<![a-z0-9])MahiruSub(?![a-z0-9])|萌樱字幕|萌櫻字幕|(?<![a-z0-9])MoezakuraSub(?![a-z0-9])|(?<![a-z0-9])Moezakura(?![a-z0-9])|云歌字幕|雲歌字幕|(?<![a-z0-9])Kumouta(?![a-z0-9])|织梦字幕|織夢字幕|(?<![a-z0-9])Yumezukuri(?![a-z0-9])|百冬练习组|百冬練習組|(?<![a-z0-9])hyakuhuyu(?![a-z0-9])|离谱Sub(?![a-z0-9])|離譜Sub(?![a-z0-9])|(?<![a-z0-9])LPSub(?![a-z0-9])|驯兽师联盟|馴獸師聯盟|(?<![a-z0-9])TamersUnion(?![a-z0-9])|(?<![a-z0-9])SWSUB(?![a-z0-9])|(?<![a-z0-9])SFSub(?![a-z0-9])|(?<![a-z0-9])SFXXX(?![a-z0-9])|(?<![a-z0-9])AKito(?![a-z0-9])|铃风字幕|鈴風字幕|(?<![a-z0-9])Suzu-Kaze(?![a-z0-9])|种族骑士团|種族騎士團|(?<![a-z0-9])Anti-DEI(?![a-z0-9])|(?<![a-z0-9])FSD粉羽社|冷番补完|冷番補完|阿特拉斯字幕|得宗字幕|枫雪动漫|楓雪動漫|(?<![a-z0-9])OPFans(?![a-z0-9])|(?<![a-z0-9])GM-Team(?![a-z0-9])|(?:E|19|20)\\d\\d+-\\[\\d+p\\]\\[BDRIP\\]\\[(?:AV1|x26[45])\\.|(?<![a-z0-9])7³ACG(?![a-z0-9])|(?<![a-z0-9])ktnbytes(?![a-z0-9])|[\\[【]ANi[\\]】]|(?<![a-z0-9])Skymoon-Raws(?![a-z0-9])|天月搬运组|天月搬運組|(?<![a-z0-9])Nix-Raws(?![a-z0-9])|(?<![a-z0-9])Prejudice-Studio(?![a-z0-9])|[\\[【]NEST[\\]】]|[\\[【]TOC[\\]】]|(?<![a-z0-9])SFBgm(?![a-z0-9])|沸班亚马|沸羊羊|(?<![a-z0-9])Feibanyama(?![a-z0-9])|(?<![a-z0-9])Lilith-Raws(?![a-z0-9])|(?:黒ネズミたち|Up to 21°C|Dynamis One|Kirara Fantasia).*[(（]Baha(?![a-z0-9]))"
+      }
+    }
+  ]
+}
