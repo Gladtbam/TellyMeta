@@ -44,6 +44,7 @@ from services.notification_renderer.community import (
     ScoreSettlementReportPayload,
     ServiceAnnouncementPayload,
     VerificationRejectAuditPayload,
+    VerificationRejectSummaryPayload,
     WatchTimeLeaderboardEntry,
     WatchTimeLeaderboardPayload,
 )
@@ -190,6 +191,7 @@ __all__ = [
     "TrashGuidesUpdatePayload",
     "UserPolicySyncSummaryPayload",
     "VerificationRejectAuditPayload",
+    "VerificationRejectSummaryPayload",
     "WatchTimeLeaderboardEntry",
     "WatchTimeLeaderboardPayload",
     "WatchTimeRenewalEligiblePayload",

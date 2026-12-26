@@ -360,6 +360,7 @@ class SystemConfigResponse(BaseModel):
     points_discount_pin_announcement: bool = False
     points_discount_pin_notify: bool = True
     verification_timeout_minutes: int = 5
+    verification_max_failures: int = 3
     welcome_message_keep_minutes: int = 5
     account_delete_grace_days: int = 7
     account_renew_advance_days: int = 7
@@ -445,6 +446,7 @@ class PolicyConfigUpdateDto(BaseModel):
     """验证超时与账号/求片宽限期配置更新请求"""
 
     verification_timeout_minutes: int = 5
+    verification_max_failures: int = 3
     welcome_message_keep_minutes: int = 5
     account_delete_grace_days: int = 7
     account_renew_advance_days: int = 7

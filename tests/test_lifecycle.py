@@ -17,6 +17,8 @@ from fastapi import FastAPI
 import bootstrap.lifespan
 from core.database import async_session
 from models.orm import ServerInstance
+from services.notification_renderer import VerificationRejectAuditPayload
+from services.verification_audit import get_rejection_digest
 from tests.support import AppEnv, FakeTelegram
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,6 +54,13 @@ async def test_startup_loads_servers_and_shutdown_releases_them(
         assert app.state.scheduler.running
         assert app.state.scheduler.get_jobs()
 
+        digest = get_rejection_digest(app)
+        async with async_session() as session:
+            for user_id in (7, 8):
+                await digest.add(VerificationRejectAuditPayload(user_id), session)
+
+    sent = [str(kwargs) for _, _, kwargs in app.state.telethon_client.calls]
+    assert sum("入群验证" in text for text in sent) == 2, "退出前发出留待合并的通知"
     assert all(client._client.is_closed for client in clients)
     assert not app.state.scheduler.running
     assert not app.state.telethon_client.connected

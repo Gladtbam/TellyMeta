@@ -734,6 +734,12 @@ class SettingsServices:
             <= ConfigRepository.MAX_WELCOME_KEEP_MINUTES
         ):
             return Result(success=False, message="欢迎消息最多保留 1440 分钟")
+        if not (
+            0
+            <= payload.verification_max_failures
+            <= ConfigRepository.MAX_VERIFICATION_FAILURES
+        ):
+            return Result(success=False, message="验证失败次数上限应为 0 到 100")
         days = (
             payload.account_delete_grace_days,
             payload.account_renew_advance_days,
@@ -753,6 +759,9 @@ class SettingsServices:
         items = {
             ConfigRepository.KEY_VERIFICATION_TIMEOUT_MINUTES: str(
                 payload.verification_timeout_minutes
+            ),
+            ConfigRepository.KEY_VERIFICATION_MAX_FAILURES: str(
+                payload.verification_max_failures
             ),
             ConfigRepository.KEY_WELCOME_KEEP_MINUTES: str(
                 payload.welcome_message_keep_minutes

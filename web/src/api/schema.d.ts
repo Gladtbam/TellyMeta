@@ -3835,6 +3835,11 @@ export interface components {
              */
             verification_timeout_minutes: number;
             /**
+             * Verification Max Failures
+             * @default 3
+             */
+            verification_max_failures: number;
+            /**
              * Welcome Message Keep Minutes
              * @default 5
              */
@@ -4832,6 +4837,11 @@ export interface components {
              * @default 5
              */
             verification_timeout_minutes: number;
+            /**
+             * Verification Max Failures
+             * @default 3
+             */
+            verification_max_failures: number;
             /**
              * Welcome Message Keep Minutes
              * @default 5

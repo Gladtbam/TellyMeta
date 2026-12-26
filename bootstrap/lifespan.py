@@ -49,6 +49,7 @@ from services.server_clients import (
 )
 from services.settings_service import SettingsServices
 from services.traffic_service import sync_traffic_listener
+from services.verification_audit import get_rejection_digest
 from workers.mkv_worker import mkv_merge_task
 
 
@@ -183,6 +184,7 @@ async def _shutdown(app: FastAPI) -> None:
             await _shutdown_step(attr, client.close())
     await _shutdown_step("服务器客户端", release_all_server_clients(app))
 
+    await _shutdown_step("入群拒审通知", get_rejection_digest(app).flush())
     # 先排空并停止异步通知队列，再断开 Telethon 与释放数据库引擎
     # Docker 默认 10 秒后强制终止，须留出时间让未送达的通知转存到站内收件箱
     runtime = getattr(state, "notification_runtime", None)

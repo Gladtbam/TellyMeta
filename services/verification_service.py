@@ -1,9 +1,8 @@
 import asyncio
 import contextlib
-import contextvars
 from datetime import timedelta
 from random import randint, sample
-from typing import Any
+from typing import Any, NamedTuple
 
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -25,13 +24,14 @@ from repositories.server_repo import ServerRepository
 from repositories.verification_repo import VerificationMessages, VerificationRepository
 from services.captcha import generate_captcha
 from services.notification_renderer import VerificationRejectAuditPayload
-from services.notification_service import emit_notification_safely
 from services.result import Result
 from services.score_service import resolve_telegram_display_name
 from services.user_service import UserService
+from services.verification_audit import get_rejection_digest
 
 settings = get_settings()
 KICK_TASK_SEMAPHORE = asyncio.Semaphore(3)  # 限制同时踢人任务的数量
+_CAPTCHA_SEMAPHORE = asyncio.Semaphore(5)  # 大量账号同时申请入群时，限制并发发送
 _RETRY_SECONDS = 600
 # 稍后重试可能成功的 Telegram 故障
 _TRANSIENT_ERRORS = (
@@ -40,10 +40,26 @@ _TRANSIENT_ERRORS = (
     errors.TimedOutError,
     ConnectionError,
 )
-# 通过上下文变量透传验证踢出原因，避免改动既有定时调用或单测对 kick_unverified_user(user_id) 的参数契约
-_verification_reject_reason_var: contextvars.ContextVar[str | None] = (
-    contextvars.ContextVar("verification_reject_reason", default=None)
-)
+_REASON_TIMEOUT = "入群验证超时"
+_REASON_WRONG_ANSWER = "入群验证答案错误"
+
+
+class Rejection(NamedTuple):
+    """未通过验证者的处理结果。"""
+
+    # 因 Telegram 暂时性故障未能移出、已安排重试时为 ``False``
+    is_removed: bool
+    is_banned: bool = False
+    # 封禁前还能失败的次数，不限次数时为 ``None``
+    attempts_left: int | None = None
+
+    def advice(self, *, is_join_request: bool) -> str:
+        """告诉用户接下来可以怎么做。"""
+        if self.is_banned:
+            return "您多次未通过验证，无法再次加入群组。如有疑问，请联系群组管理员。"
+        action = "重新申请加入群组" if is_join_request else "重新加入群组"
+        chances = f"，还有 {self.attempts_left} 次机会" if self.attempts_left else ""
+        return f"请{action}后再试{chances}。"
 
 
 async def _remove_messages(
@@ -191,21 +207,9 @@ class VerificationService:
             ],
         ]
 
-        kick_time = utc_now() + timedelta(minutes=timeout_minutes)
-        job = self.scheduler.add_job(
-            kick_unverified_user,
-            "date",
-            run_date=kick_time,
-            args=[user_id],
-            id=f"kick_{user_id}",
-            replace_existing=True,
-            misfire_grace_time=None,
-        )
-
         # 未收到离群事件时，重新入群的成员可能还留有上一次的验证
-        stale = await self.verification_repo.delete(user_id)
-        await self.verification_repo.create(
-            user_id, job.id, VerificationMessages(join_id=join_message_id)
+        stale = await self._open_challenge(
+            user_id, timeout_minutes, VerificationMessages(join_id=join_message_id)
         )
 
         try:
@@ -216,6 +220,113 @@ class VerificationService:
         if stale is not None:
             await self._remove_prompts(user_id, stale)
         return Result(success=True, message=welcome_message, keyboard=keyboard)
+
+    async def _open_challenge(
+        self, user_id: int, timeout_minutes: int, messages: VerificationMessages
+    ) -> VerificationMessages | None:
+        """登记待验证记录与超时任务，返回被取代的上一次验证。"""
+        job = self.scheduler.add_job(
+            kick_unverified_user,
+            "date",
+            run_date=utc_now() + timedelta(minutes=timeout_minutes),
+            args=[user_id],
+            id=f"kick_{user_id}",
+            replace_existing=True,
+            misfire_grace_time=None,
+        )
+        stale = await self.verification_repo.delete(user_id)
+        await self.verification_repo.create(user_id, job.id, messages)
+        return stale
+
+    async def start_join_request(self, user_id: int) -> None:
+        """用户申请入群时私聊发送验证码，通过后才批准，未通过者不会在群内留下消息。"""
+        challenge = await self.verification_repo.get(user_id)
+        if (
+            challenge is not None
+            and challenge.is_join_request
+            and challenge.captcha_message_id is not None
+        ):
+            # 撤回后重新申请，或 Telegram 重复推送：继续使用已发出的验证码
+            return
+        if not await self.client.get_user_name(user_id):
+            logger.info("非法用户名用户 {} 申请加入群组，已拒绝。", user_id)
+            with contextlib.suppress(errors.RPCError, ConnectionError, ValueError):
+                await self.client.answer_join_request(user_id, approved=False)
+            return
+
+        policy_cfg = await self.config_repo.get_policy_config()
+        stale = await self._open_challenge(
+            user_id,
+            policy_cfg["verification_timeout_minutes"],
+            VerificationMessages(is_join_request=True),
+        )
+        if stale is not None:
+            await self._remove_prompts(user_id, stale)
+
+        details = await self.create_get_challenge_details(user_id)
+        if details is None:
+            return
+        caption, image_data, keyboard = details
+        try:
+            async with _CAPTCHA_SEMAPHORE:
+                message = await self.client.send_message(
+                    user_id, caption, file=image_data, buttons=keyboard
+                )
+        except (errors.RPCError, ConnectionError, ValueError) as exc:
+            # 用户仍可私聊 Bot 点击开始来获取验证码
+            logger.warning("向申请入群的用户 {} 发送验证码失败: {}", user_id, exc)
+            return
+        await self.remember_captcha(user_id, message.id)
+
+    async def _approve_join_request(self, user_id: int) -> bool:
+        """批准入群申请；申请已不存在且用户不在群内时返回 ``False``。"""
+        if not await self.client.answer_join_request(user_id, approved=True):
+            # 管理员可能已手动批准
+            return await self.client.get_participant(user_id) is not None
+        return True
+
+    async def _lift_leftover_mute(self, user_id: int) -> None:
+        """解除入群后验证时留下的临时禁言；管理员施加的禁言保留。"""
+        try:
+            if await self.client.get_mute_source(
+                user_id
+            ) == "bot" and not await self.verification_repo.is_marked_muted(user_id):
+                await self.client.unban_user(user_id)
+        except (errors.RPCError, ConnectionError, ValueError) as exc:
+            logger.warning("检查用户 {} 的禁言状态失败: {}", user_id, exc)
+
+    async def _ban_applicant(self, user_id: int) -> bool:
+        """封禁尚未入群的申请者，使其不能再次申请；返回是否成功。"""
+        try:
+            notice_id = await self.client.kick_and_ban_participant(user_id)
+        except (errors.RPCError, ConnectionError, ValueError) as exc:
+            logger.warning("封禁多次未通过验证的用户 {} 失败: {}", user_id, exc)
+            return False
+        await self._remove_from_group(notice_id)
+        return True
+
+    async def _attempts_left(self, user_id: int) -> int | None:
+        """计入本次失败后，封禁前还能失败的次数；不限次数时返回 ``None``。"""
+        policy_cfg = await self.config_repo.get_policy_config()
+        limit = policy_cfg["verification_max_failures"]
+        if limit == 0:
+            return None
+        failures = await self.verification_repo.count_failures(user_id) + 1
+        return max(0, limit - failures)
+
+    async def _expire_captcha(
+        self, user_id: int, captcha_id: int | None, text: str
+    ) -> None:
+        """把申请者未作答的验证码改为说明；申请结束后 Bot 不一定还能向其发送新消息。"""
+        if captcha_id is None:
+            return
+        try:
+            await self.client.edit_message(
+                user_id, captcha_id, text, clear_buttons=True
+            )
+        except (errors.RPCError, ConnectionError, ValueError) as exc:
+            logger.warning("更新用户 {} 的验证码说明失败: {}", user_id, exc)
+            await _remove_messages(self.client, user_id, captcha_id)
 
     async def _remove_from_group(self, *message_ids: int | None) -> None:
         """删除群内消息。"""
@@ -269,6 +380,12 @@ class VerificationService:
         if messages is not None:
             await self.remove_traces(user_id, messages, notice_id)
 
+    async def close_join_request(self, user_id: int) -> None:
+        """申请者未作答就已入群或被封禁时，结束其验证。"""
+        challenge = await self.verification_repo.get(user_id)
+        if challenge is not None and challenge.is_join_request:
+            await self.cancel_verification(user_id)
+
     @staticmethod
     async def mute_member(
         session: AsyncSession, client: TelethonClientWarper, user_id: int
@@ -304,15 +421,29 @@ class VerificationService:
         except (errors.RPCError, ConnectionError, ValueError) as exc:
             # 不能留下仍带有踢出、封禁按钮的验证提示
             logger.warning("更新群组验证欢迎消息失败: {}", exc)
-            keep_minutes = 0
+            _schedule_welcome_removal(self.scheduler, prompt_id, timedelta())
         else:
-            policy_cfg = await self.config_repo.get_policy_config()
-            keep_minutes = policy_cfg["welcome_message_keep_minutes"]
-            if keep_minutes == 0:
-                return
-        _schedule_welcome_removal(
-            self.scheduler, prompt_id, timedelta(minutes=keep_minutes)
-        )
+            await self._keep_welcome(prompt_id)
+
+    async def _welcome_applicant(self, user_id: int) -> None:
+        """为获批入群的申请者发送欢迎消息，并按设置安排删除。"""
+        try:
+            message = await self.client.send_message(
+                settings.telegram_chat_id,
+                await self._build_group_welcome_message(user_id),
+            )
+        except (errors.RPCError, ConnectionError, ValueError) as exc:
+            logger.warning("发送群组欢迎消息失败: {}", exc)
+        else:
+            await self._keep_welcome(message.id)
+
+    async def _keep_welcome(self, message_id: int) -> None:
+        """按设置的时长保留欢迎消息。"""
+        policy_cfg = await self.config_repo.get_policy_config()
+        if keep_minutes := policy_cfg["welcome_message_keep_minutes"]:
+            _schedule_welcome_removal(
+                self.scheduler, message_id, timedelta(minutes=keep_minutes)
+            )
 
     async def _build_group_welcome_message(self, user_id: int) -> str:
         """构造新成员通过入群验证后的群组欢迎文案。
@@ -362,7 +493,18 @@ class VerificationService:
         keyboard = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
         policy_cfg = await self.config_repo.get_policy_config()
         timeout_minutes = policy_cfg["verification_timeout_minutes"]
-        caption = f"欢迎！请在入群后 **{timeout_minutes} 分钟内**选择下方正确答案："
+        if not challenge.is_join_request:
+            caption = f"欢迎！请在入群后 **{timeout_minutes} 分钟内**选择下方正确答案："
+            return caption, image_data, keyboard
+
+        chat_title = ""
+        with contextlib.suppress(errors.RPCError, ConnectionError, ValueError):
+            chat_title = await self.client.get_chat_title()
+        caption = TelegramMessage.render_markdown(t"""\
+            您正在申请加入 **{chat_title or "群组"}**。
+
+            请在 **{timeout_minutes} 分钟内**选择下方正确答案，答对后会自动批准。
+        """)
         return caption, image_data, keyboard
 
     async def process_verifocation_attempt(
@@ -385,8 +527,10 @@ class VerificationService:
 
         job_id = challenge.scheduler_job_id
         correct_answer = challenge.captcha_answer
-        # 先于答案检查：移出群组会解除全部限制，故意答错后重新入群就能绕过禁言
-        if await self._is_muted_by_admin(user_id):
+        is_join_request = challenge.is_join_request
+        # 先于答案检查：移出群组会解除全部限制，故意答错后重新入群就能绕过禁言。
+        # 申请者尚未入群，Telegram 会在其入群后维持原有禁言
+        if not is_join_request and await self._is_muted_by_admin(user_id):
             # 等待验证期间被管理员禁言
             messages = await self.verification_repo.delete(user_id)
             with contextlib.suppress(JobLookupError):
@@ -400,31 +544,43 @@ class VerificationService:
         if correct_answer != answer:
             with contextlib.suppress(JobLookupError):
                 self.scheduler.remove_job(job_id)
-            token = _verification_reject_reason_var.set("入群验证答案错误")
-            try:
-                await kick_unverified_user(user_id)
-            finally:
-                _verification_reject_reason_var.reset(token)
-            return Result(success=False, message="验证码错误，请重新加入群组重试。")
+            rejection = await reject_unverified_user(user_id, _REASON_WRONG_ANSWER)
+            advice = rejection.advice(is_join_request=is_join_request)
+            return Result(success=False, message=f"答案错误。{advice}")
 
         # 以删除记录抢占处理权，与超时移出任务互斥
         messages = await self.verification_repo.delete(user_id)
         if messages is None:
-            return Result(success=False, message="验证已超时，请重新加入群组重试。")
+            advice = Rejection(True).advice(is_join_request=is_join_request)
+            return Result(success=False, message=f"验证已超时，{advice}")
+        action = "批准入群" if is_join_request else "解除禁言"
+        is_admitted = True
         try:
-            await self.client.unban_user(user_id)
+            if is_join_request:
+                is_admitted = await self._approve_join_request(user_id)
+            else:
+                await self.client.unban_user(user_id)
         except (errors.RPCError, ConnectionError, ValueError) as exc:
             # 恢复记录并保留超时任务，用户可再次点选答案重试
-            logger.error("用户 {} 验证通过但解除禁言失败: {}", user_id, exc)
+            logger.error("用户 {} 验证通过但{}失败: {}", user_id, action, exc)
             await self.verification_repo.create(user_id, job_id, messages, answer)
             return Result(
                 success=False,
-                message="验证通过，但解除禁言失败，请稍后再次点击答案重试。",
+                message=f"验证通过，但{action}失败，请稍后再次点击答案重试。",
             )
         with contextlib.suppress(JobLookupError):
             self.scheduler.remove_job(job_id)
 
         await _remove_messages(self.client, user_id, messages.captcha_id)
+        if not is_admitted:
+            return Result(
+                success=False, message="您的入群申请已失效，请重新申请加入群组。"
+            )
+        await self.verification_repo.clear_failures(user_id)
+        if is_join_request:
+            await self._lift_leftover_mute(user_id)
+            await self._welcome_applicant(user_id)
+            return Result(success=True, message="验证成功！已批准您加入群组。")
         if messages.prompt_id is not None:
             await self._welcome(user_id, messages.prompt_id)
         return Result(success=True, message="验证成功！您现在可以在群组中发言了。")
@@ -455,12 +611,8 @@ class VerificationService:
         # 先移除超时任务：移出失败时会以相同 ID 登记重试任务
         with contextlib.suppress(JobLookupError):
             self.scheduler.remove_job(challenge.scheduler_job_id)
-        token = _verification_reject_reason_var.set(reject_reason)
-        try:
-            is_removed = await kick_unverified_user(user_id, is_ban=is_ban)
-        finally:
-            _verification_reject_reason_var.reset(token)
-        if not is_removed:
+        rejection = await reject_unverified_user(user_id, reject_reason, is_ban=is_ban)
+        if not rejection.is_removed:
             return Result(
                 success=False,
                 message=f"暂时无法移出 {user_name}，稍后会自动重试。",
@@ -471,16 +623,25 @@ class VerificationService:
 
 
 async def kick_unverified_user(user_id: int, is_ban: bool = False) -> bool:
-    """将未通过验证的用户移出群组、清理关联账号并发射入群验证清理审计通知。
+    """验证超时任务，见 ``reject_unverified_user``；返回是否已处理完毕、无需重试。"""
+    rejection = await reject_unverified_user(user_id, _REASON_TIMEOUT, is_ban=is_ban)
+    return rejection.is_removed
 
-    Returns:
-        因 Telegram 暂时性故障未能移出、已安排重试时返回 ``False``。
+
+async def reject_unverified_user(
+    user_id: int, reason: str, *, is_ban: bool = False
+) -> Rejection:
+    """拒绝入群申请，或将已入群的成员移出并清理关联账号，然后通知管理员。
+
+    Args:
+        user_id: 未通过验证者的 Telegram ID。
+        reason: 写入管理员通知的原因；超时与答错会计入失败次数，达到上限时自动封禁。
+        is_ban: 是否由管理员要求封禁。
     """
     app = get_current_app()
 
     session_factory: async_sessionmaker[AsyncSession] = async_session
     client: TelethonClientWarper = app.state.telethon_client
-    reject_reason = _verification_reject_reason_var.get() or "入群验证超时"
     display_name = await resolve_telegram_display_name(client, user_id)
 
     async with KICK_TASK_SEMAPHORE, session_factory() as session:
@@ -489,16 +650,34 @@ async def kick_unverified_user(user_id: int, is_ban: bool = False) -> bool:
         messages = await service.verification_repo.delete(user_id)
         if messages is None:
             logger.info("用户 {} 已无待验证记录，跳过移出。", user_id)
-            return True
-        is_timeout = _verification_reject_reason_var.get() is None and not is_ban
-        if is_timeout and await service._is_muted_by_admin(user_id):
+            return Rejection(True)
+        is_join_request = messages.is_join_request
+        is_timeout = reason == _REASON_TIMEOUT and not is_ban
+        if (
+            is_timeout
+            and not is_join_request
+            and await service._is_muted_by_admin(user_id)
+        ):
             # 移出群组会解除管理员的禁言；保持禁言即可，不必移出
             logger.info("用户 {} 已被管理员禁言，验证超时后不移出。", user_id)
             await service._remove_prompts(user_id, messages)
-            return True
+            return Rejection(True)
+
+        # 验证码未能送达的申请者没有机会作答，不计为失败
+        is_failure = (is_timeout or reason == _REASON_WRONG_ANSWER) and (
+            not is_join_request or messages.captcha_id is not None
+        )
+        attempts_left = await service._attempts_left(user_id) if is_failure else None
+        is_banned = is_ban or attempts_left == 0
         notice_id: int | None = None
         try:
-            if is_ban:
+            if is_join_request:
+                if not await client.answer_join_request(user_id, approved=False):
+                    logger.info("用户 {} 的入群申请已撤回或已被处理。", user_id)
+                    await service._remove_prompts(user_id, messages)
+                    return Rejection(True)
+                is_banned = is_banned and await service._ban_applicant(user_id)
+            elif is_banned:
                 notice_id = await client.kick_and_ban_participant(user_id)
             else:
                 notice_id = await client.kick_participant(user_id)
@@ -516,47 +695,72 @@ async def kick_unverified_user(user_id: int, is_ban: bool = False) -> bool:
                 misfire_grace_time=None,
             )
             await service.verification_repo.create(user_id, f"kick_{user_id}", messages)
-            return False
+            return Rejection(False)
         except (errors.RPCError, ValueError) as e:
             logger.warning("移出未验证用户 {} 失败: {}", user_id, e)
+            is_failure, is_banned, attempts_left = False, is_ban, None
 
-        await service.remove_traces(user_id, messages, notice_id)
-        if is_timeout and messages.captcha_id is not None:
-            # 验证码已删除，不说明原因的话成员只会看到空白的私聊
-            try:
-                await client.send_message(
-                    user_id, "您未能完成入群验证，已被移出群组。请重新加入群组后再试。"
+        if is_banned:
+            # 管理员日后解封时重新计数
+            await service.verification_repo.clear_failures(user_id)
+        elif is_failure:
+            await service.verification_repo.record_failure(user_id)
+        rejection = Rejection(True, is_banned, attempts_left)
+        advice = rejection.advice(is_join_request=is_join_request)
+
+        if is_join_request:
+            if is_timeout:
+                await service._expire_captcha(
+                    user_id,
+                    messages.captcha_id,
+                    f"您未在时限内完成验证，入群申请已失效。{advice}",
                 )
-            except (errors.RPCError, ConnectionError, ValueError) as e:
-                logger.warning("通知用户 {} 验证超时失败: {}", user_id, e)
+            else:
+                await service._remove_prompts(user_id, messages)
+        else:
+            await service.remove_traces(user_id, messages, notice_id)
+            if is_timeout and messages.captcha_id is not None:
+                # 验证码已删除，不说明原因的话成员只会看到空白的私聊
+                try:
+                    await client.send_message(
+                        user_id, f"您未能完成入群验证，已被移出群组。{advice}"
+                    )
+                except (errors.RPCError, ConnectionError, ValueError) as e:
+                    logger.warning("通知用户 {} 验证超时失败: {}", user_id, e)
 
         try:
-            user_service = UserService(app, session)
-            (
-                cleaned_servers,
-                del_success,
-                del_detail,
-            ) = await cleanup_user_with_server_audit(session, user_id, user_service)
-            logger.info("用户 {} 未通过验证，已被移出群组。", user_id)
-
-            cleaned_summary = _format_cleaned_accounts_summary(
-                cleaned_servers, del_success, del_detail
-            )
-            await emit_notification_safely(
-                app,
+            cleaned_summary = ""
+            if not is_join_request:
+                (
+                    cleaned_servers,
+                    del_success,
+                    del_detail,
+                ) = await cleanup_user_with_server_audit(
+                    session, user_id, UserService(app, session)
+                )
+                cleaned_summary = _format_cleaned_accounts_summary(
+                    cleaned_servers, del_success, del_detail
+                )
+            logger.info("用户 {} 未通过验证，已被移出群组或拒绝申请。", user_id)
+            if is_banned and not is_ban:
+                reason = f"{reason}，连续失败达到上限"
+            await get_rejection_digest(app).add(
                 VerificationRejectAuditPayload(
                     user_id=user_id,
                     user_name=display_name,
-                    action="banned" if is_ban else "kicked",
-                    reason=reject_reason,
+                    action="banned"
+                    if is_banned
+                    else "declined"
+                    if is_join_request
+                    else "kicked",
+                    reason=reason,
                     cleaned_accounts_summary=cleaned_summary,
                 ),
-                source_key=f"verify_reject:{user_id}",
-                session=session,
+                session,
             )
         except SQLAlchemyError as e:
             await session.rollback()
             logger.error("移出未验证用户 {} 失败: {}", user_id, e)
         finally:
             await session.close()
-    return True
+    return rejection

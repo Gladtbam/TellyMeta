@@ -20,7 +20,8 @@ from telethon.tl.types import (
 import main
 from bot.admin import ban_handler, kick_handler
 from bot.games import chest_claim_callback_handler
-from bot.system import start_handler, user_join_handler, verify_handler
+from bot.membership import user_join_handler
+from bot.system import start_handler, verify_handler
 from core.database import async_session
 from core.telegram_manager import TelethonClientWarper
 from core.time_utils import utc_now
@@ -113,7 +114,7 @@ class Group(FakeTelegram):
         self.muted_by.pop(user_id, None)
         return self.post(GROUP, "Bot 移出了成员").id
 
-    async def kick_and_ban_participant(self, user_id: int) -> int:
+    async def kick_and_ban_participant(self, user_id: int) -> int | None:
         return await self.kick_participant(user_id)
 
 
@@ -321,24 +322,25 @@ async def open_bot(env: AppEnv) -> None:
     await start_handler(env.app, event)  # type: ignore[arg-type]
 
 
-async def click(env: AppEnv, value: str | None = None, message_id: int = 0) -> None:
-    """成员点选验证码答案；缺省时点选正确答案。"""
+async def click(
+    env: AppEnv, value: str | None = None, message_id: int = 0
+) -> str | None:
+    """成员点选验证码答案，缺省时点选正确答案；返回弹窗的内容。"""
     group: Any = env.telegram
     async with async_session() as session:
         pending = await VerificationRepository(session).get(MEMBER)
     if pending is not None:
         value = value or pending.captcha_answer
 
-    async def respond(text: str, **_: Any) -> SimpleNamespace:
-        return group.post(MEMBER, text)
-
     event = SimpleNamespace(
         sender_id=MEMBER,
         message_id=message_id or max(group.chats[MEMBER]),
         pattern_match=SimpleNamespace(group=lambda _index: str(value).encode()),
-        respond=respond,
+        answer=AsyncMock(),
     )
     await verify_handler(env.app, event)  # type: ignore[arg-type]
+    [popup] = event.answer.await_args_list
+    return popup.args[0]
 
 
 async def press(env: AppEnv, handler: Any, prompt_id: int) -> str:
@@ -403,10 +405,12 @@ async def test_failing_leaves_nothing_in_the_group(
     explanation = []
     if ending == "wrong":
         await click(env, "99999")
-        explanation = ["验证码错误，请重新加入群组重试。"]
+        explanation = ["答案错误。请重新加入群组后再试，还有 2 次机会。"]
     elif ending == "timeout":
         assert await kick_unverified_user(MEMBER)
-        explanation = ["您未能完成入群验证，已被移出群组。请重新加入群组后再试。"]
+        explanation = [
+            "您未能完成入群验证，已被移出群组。请重新加入群组后再试，还有 2 次机会。"
+        ]
     elif ending == "left":
         await leave(env)
     else:

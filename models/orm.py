@@ -421,6 +421,22 @@ class PendingVerification(Base):
     message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     captcha_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     join_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # 尚未入群的申请者：通过验证后批准其申请，未通过则拒绝
+    is_join_request: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+
+
+class VerificationFailure(Base):
+    """入群验证连续失败的次数，达到上限后自动封禁；通过验证或封禁后清零。"""
+
+    __tablename__ = "verification_failures"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=False
+    )
+    count: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_failed_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
 
 
 class GroupMute(Base):

@@ -10,6 +10,7 @@ const system = useSystem()
 const state = useSystemForm(
   (s) => ({
     verification_timeout_minutes: s.verification_timeout_minutes,
+    verification_max_failures: s.verification_max_failures,
     welcome_message_keep_minutes: s.welcome_message_keep_minutes,
     account_delete_grace_days: s.account_delete_grace_days,
     account_renew_advance_days: s.account_renew_advance_days,
@@ -21,11 +22,14 @@ const state = useSystemForm(
 
 <template>
   <AppForm :dirty="state.dirty" :saving="state.saving" @save="state.save()" @reset="state.reset()">
-    <AppSection title="群组成员">
+    <AppSection
+      title="群组成员"
+      footer="在 Telegram 群设置中开启「批准新成员」后，申请者通过验证才能入群，没通过的不会在群里留下任何消息。Bot 需要「邀请用户」的管理员权限。"
+    >
       <SystemSwitch
         setting="enable_verification"
         title="入群验证"
-        subtitle="新成员需要在私聊中完成人机验证，超时未完成会被移出群组"
+        subtitle="新成员需要在私聊中完成人机验证，超时未完成会被移出群组或拒绝申请"
       />
       <NumberField
         v-if="system.enable_verification"
@@ -33,6 +37,15 @@ const state = useSystemForm(
         label="验证时限"
         unit="分钟"
         :min="1"
+      />
+      <NumberField
+        v-if="system.enable_verification"
+        v-model="state.form.verification_max_failures"
+        label="失败多少次后封禁"
+        note="连续答错或超时达到次数后自动封禁，通过验证后清零；填 0 则不封禁"
+        unit="次"
+        :min="0"
+        :max="100"
       />
       <NumberField
         v-if="system.enable_verification"

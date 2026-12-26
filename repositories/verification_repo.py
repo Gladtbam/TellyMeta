@@ -1,10 +1,15 @@
+from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
-from models.orm import GroupMute, PendingVerification
+from core.time_utils import utc_now
+from models.orm import GroupMute, PendingVerification, VerificationFailure
+
+# 距上次失败超过该时长后重新计数，避免偶尔失误的成员多年后被封禁
+_FAILURE_MEMORY = timedelta(days=30)
 
 
 class VerificationMessages(NamedTuple):
@@ -13,6 +18,8 @@ class VerificationMessages(NamedTuple):
     prompt_id: int | None = None
     captcha_id: int | None = None
     join_id: int | None = None
+    # 尚未入群的申请者，群内没有任何消息
+    is_join_request: bool = False
 
 
 class VerificationRepository:
@@ -36,6 +43,7 @@ class VerificationRepository:
         challenge.message_id = messages.prompt_id
         challenge.captcha_message_id = messages.captcha_id
         challenge.join_message_id = messages.join_id
+        challenge.is_join_request = messages.is_join_request
         await self.session.commit()
         await self.session.refresh(challenge)
         return challenge
@@ -53,11 +61,46 @@ class VerificationRepository:
                 PendingVerification.message_id,
                 PendingVerification.captcha_message_id,
                 PendingVerification.join_message_id,
+                PendingVerification.is_join_request,
             )
         )
         row = result.one_or_none()
         await self.session.commit()
         return VerificationMessages(*row) if row is not None else None
+
+    async def count_failures(self, user_id: int) -> int:
+        """返回近期连续未通过验证的次数。"""
+        count = await self.session.scalar(
+            select(VerificationFailure.count).where(
+                VerificationFailure.user_id == user_id,
+                VerificationFailure.last_failed_at >= self._oldest_counted_failure(),
+            )
+        )
+        return count or 0
+
+    async def record_failure(self, user_id: int) -> None:
+        """累计一次验证失败，并清理不再计入的旧记录。"""
+        count = await self.count_failures(user_id) + 1
+        await self.session.merge(
+            VerificationFailure(user_id=user_id, count=count, last_failed_at=utc_now())
+        )
+        await self.session.execute(
+            delete(VerificationFailure).where(
+                VerificationFailure.last_failed_at < self._oldest_counted_failure()
+            )
+        )
+        await self.session.commit()
+
+    async def clear_failures(self, user_id: int) -> None:
+        """清零验证失败次数。"""
+        await self.session.execute(
+            delete(VerificationFailure).where(VerificationFailure.user_id == user_id)
+        )
+        await self.session.commit()
+
+    @staticmethod
+    def _oldest_counted_failure() -> datetime:
+        return utc_now() - _FAILURE_MEMORY
 
     async def mark_muted(self, user_id: int) -> None:
         """记录该成员由管理员禁言。"""

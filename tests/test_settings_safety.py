@@ -26,6 +26,7 @@ from tests.support import AppEnv, FakeTelegram, login
 
 POLICY = {
     "verification_timeout_minutes": 5,
+    "verification_max_failures": 3,
     "welcome_message_keep_minutes": 5,
     "account_delete_grace_days": 7,
     "account_renew_advance_days": 7,
@@ -46,6 +47,8 @@ BAD_SETTINGS = [
     ("policy", {**POLICY, "account_renew_advance_days": 10**7}),
     ("policy", {**POLICY, "request_expire_days": 10**7}),
     ("policy", {**POLICY, "verification_timeout_minutes": 10**12}),
+    ("policy", {**POLICY, "verification_max_failures": 101}),
+    ("policy", {**POLICY, "verification_max_failures": -1}),
     ("policy", {**POLICY, "welcome_message_keep_minutes": 1441}),
     ("policy", {**POLICY, "welcome_message_keep_minutes": -1}),
 ]

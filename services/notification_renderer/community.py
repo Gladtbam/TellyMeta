@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -85,10 +86,19 @@ class VerificationRejectAuditPayload:
 
     user_id: int
     user_name: str = ""
-    action: Literal["kicked", "banned"] = "kicked"
+    action: Literal["kicked", "banned", "declined"] = "kicked"
     reason: str = "入群验证超时或未通过"
     cleaned_accounts_summary: str = ""
     action_url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class VerificationRejectSummaryPayload:
+    """短时间内多次入群验证未通过的汇总载荷（VERIFICATION_REJECT_AUDIT）。"""
+
+    event: ClassVar[NotificationEvent] = NotificationEvent.VERIFICATION_REJECT_AUDIT
+
+    rejections: Sequence[VerificationRejectAuditPayload]
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,11 +241,75 @@ def _render_service_announcement(
     )
 
 
+_REJECT_ACTION_LABELS = {
+    "kicked": "踢出群组",
+    "banned": "封禁移出",
+    "declined": "拒绝入群申请",
+}
+# 汇总中最多列出的成员数；清理了媒体账号的成员较重要，单独列出更多
+_SUMMARY_MEMBERS = 10
+_SUMMARY_CLEANED_MEMBERS = 20
+
+
+def _render_verification_reject_summary(
+    payload: VerificationRejectSummaryPayload,
+) -> RenderedNotification:
+    """渲染短时间内多次入群验证未通过的汇总。"""
+
+    def mention(item: VerificationRejectAuditPayload) -> str:
+        name = _truncate_text(item.user_name or str(item.user_id), 32)
+        return TelegramMessage.render_html(
+            t'<a href="tg://user?id={item.user_id}">{name}</a>'
+        )
+
+    def more(total: int, shown: int) -> str:
+        return f"，另有 {total - shown} 人" if total > shown else ""
+
+    # 同一账号可能反复申请，按最近一次列出
+    members = {item.user_id: item for item in payload.rejections}
+    cleaned = [
+        item for item in payload.rejections if item.cleaned_accounts_summary.strip()
+    ]
+    reasons = Counter(item.reason for item in payload.rejections)
+    lines = [
+        "🛡️ <b>入群验证未通过汇总</b>",
+        "",
+        TelegramMessage.render_html(
+            t"上次通知后共 <b>{len(payload.rejections)}</b> 次，涉及 {len(members)} 人"
+        ),
+        *(
+            TelegramMessage.render_html(t"• {reason}: <code>{count}</code>")
+            for reason, count in reasons.most_common()
+        ),
+        "",
+        "用户: "
+        + "、".join(mention(item) for item in list(members.values())[:_SUMMARY_MEMBERS])
+        + more(len(members), _SUMMARY_MEMBERS),
+    ]
+    if cleaned:
+        lines += ["", "<b>已清理媒体账号</b>"]
+        for item in cleaned[:_SUMMARY_CLEANED_MEMBERS]:
+            detail = TelegramMessage.render_html(
+                t"{_truncate_text(item.cleaned_accounts_summary, 80)}"
+            )
+            lines.append(f"• {mention(item)}: {detail}")
+        if hidden := more(len(cleaned), _SUMMARY_CLEANED_MEMBERS):
+            lines.append(hidden.removeprefix("，"))
+    lines += ["", "#社区治理 #入群验证"]
+    return _make_rendered(
+        NotificationEvent.VERIFICATION_REJECT_AUDIT,
+        title=f"入群验证未通过汇总：{len(payload.rejections)} 次",
+        telegram_html="\n".join(lines),
+    )
+
+
 def _render_verification_reject_audit(
-    payload: VerificationRejectAuditPayload,
+    payload: VerificationRejectAuditPayload | VerificationRejectSummaryPayload,
 ) -> RenderedNotification:
     """渲染 VERIFICATION_REJECT_AUDIT 入群验证拒审/超时踢封审计。"""
-    action_label = "封禁移出" if payload.action == "banned" else "踢出群组"
+    if isinstance(payload, VerificationRejectSummaryPayload):
+        return _render_verification_reject_summary(payload)
+    action_label = _REJECT_ACTION_LABELS[payload.action]
     display_name = payload.user_name or str(payload.user_id)
     cleaned_line = (
         TelegramMessage.render_html(

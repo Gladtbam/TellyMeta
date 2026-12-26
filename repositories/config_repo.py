@@ -111,6 +111,8 @@ class ConfigRepository:
     MAX_INTERVAL_HOURS = 720
     MAX_INTERVAL_MINUTES = 10080
     KEY_VERIFICATION_TIMEOUT_MINUTES = "policy:verification_timeout_minutes"
+    KEY_VERIFICATION_MAX_FAILURES = "policy:verification_max_failures"
+    MAX_VERIFICATION_FAILURES = 100
     KEY_WELCOME_KEEP_MINUTES = "policy:welcome_message_keep_minutes"
     MAX_WELCOME_KEEP_MINUTES = 1440
     KEY_ACCOUNT_DELETE_GRACE_DAYS = "policy:account_delete_grace_days"
@@ -797,6 +799,12 @@ class ConfigRepository:
                 1,
                 cls.MAX_INTERVAL_MINUTES,
             ),
+            "verification_max_failures": cls._parse_int(
+                source.get(cls.KEY_VERIFICATION_MAX_FAILURES),
+                3,
+                0,
+                cls.MAX_VERIFICATION_FAILURES,
+            ),
             "welcome_message_keep_minutes": cls._parse_int(
                 source.get(cls.KEY_WELCOME_KEEP_MINUTES),
                 5,
@@ -818,6 +826,7 @@ class ConfigRepository:
         """读取数据库/缓存中的验证超时与账号/求片宽限期配置。"""
         keys = (
             self.KEY_VERIFICATION_TIMEOUT_MINUTES,
+            self.KEY_VERIFICATION_MAX_FAILURES,
             self.KEY_WELCOME_KEEP_MINUTES,
             self.KEY_ACCOUNT_DELETE_GRACE_DAYS,
             self.KEY_ACCOUNT_RENEW_ADVANCE_DAYS,

@@ -70,6 +70,7 @@ from services.notification_renderer.community import (
     ScoreSettlementReportPayload,
     ServiceAnnouncementPayload,
     VerificationRejectAuditPayload,
+    VerificationRejectSummaryPayload,
     WatchTimeLeaderboardPayload,
     _render_member_left_cleanup_audit,
     _render_score_settlement_report,
@@ -242,6 +243,7 @@ NotificationPayload = (
     | WatchTimeLeaderboardPayload
     | ServiceAnnouncementPayload
     | VerificationRejectAuditPayload
+    | VerificationRejectSummaryPayload
     | MemberLeftCleanupAuditPayload
     | SystemTestPayload
 )

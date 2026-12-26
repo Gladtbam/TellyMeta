@@ -128,6 +128,7 @@ class TelethonClientWarper:
         self.chat_id = settings.telegram_chat_id
         # 缓存当前 Bot 自身的用户 ID，避免频繁调用 get_me()
         self._cached_me_id: int | None = None
+        self._cached_chat_title: str | None = None
         # 已连接且登录成功；断线后由 keep_connected 清除
         self._online = asyncio.Event()
         self._register_handlers()
@@ -355,6 +356,34 @@ class TelethonClientWarper:
         if self._cached_me_id is None:
             self._cached_me_id = getattr(await self.client.get_me(), "id", None)
         return self._cached_me_id
+
+    async def get_chat_title(self) -> str:
+        """返回主群名称；仅查询一次，改名后重启程序生效。"""
+        title = self._cached_chat_title
+        if title is None:
+            await self._wait_until_online()
+            chat = await self.client.get_entity(self.chat_id)
+            title = self._cached_chat_title = getattr(chat, "title", None) or ""
+        return title
+
+    async def answer_join_request(self, user_id: int, *, approved: bool) -> bool:
+        """批准或拒绝加入主群的申请，需要「邀请用户」的管理员权限。
+
+        Returns:
+            申请已撤回，或已由其他管理员处理时返回 ``False``。
+        """
+        await self._wait_until_online()
+        try:
+            await self.client(
+                functions.messages.HideChatJoinRequestRequest(
+                    peer=await self.client.get_input_entity(self.chat_id),  # type: ignore
+                    user_id=await self.client.get_input_entity(user_id),  # type: ignore
+                    approved=approved,
+                )
+            )
+        except errors.HideRequesterMissingError, errors.UserAlreadyParticipantError:
+            return False
+        return True
 
     async def send_message(
         self,

@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 from typing import Any
 
 from fastapi import FastAPI
@@ -11,7 +12,6 @@ from bot.utils import (
     safe_delete,
     safe_reply,
     safe_respond,
-    safe_respond_keyboard,
 )
 from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
@@ -22,18 +22,12 @@ from services.games.common import (
     extract_message_topic_id,
     get_or_create_chat_drop_state,
 )
-from services.notification_renderer import MemberLeftCleanupAuditPayload
-from services.notification_service import emit_notification_safely
 from services.score_service import (
     MessageTrackingState,
     ScoreService,
     resolve_telegram_display_name,
 )
-from services.user_service import UserService
-from services.verification_service import (
-    VerificationService,
-    cleanup_user_with_server_audit,
-)
+from services.verification_service import VerificationService
 
 settings = get_settings()
 
@@ -166,95 +160,6 @@ async def chat_id_handler(app: FastAPI, event: events.NewMessage.Event) -> None:
         await safe_reply(event, f"当前群组ID: `{event.chat_id}`")
 
 
-def _extract_action_user_ids(event: events.ChatAction.Event) -> list[int]:
-    """从群成员变动事件中提取去重后的目标用户 ID 列表（兼容批量拉人）。"""
-    users = getattr(event, "users", None) or []
-    ids: list[int] = []
-    for u in users:
-        uid = getattr(u, "id", None)
-        if isinstance(uid, int) and uid not in ids:
-            ids.append(uid)
-    if not ids and isinstance(event.user_id, int):
-        ids.append(event.user_id)
-    return ids
-
-
-@TelethonClientWarper.handler(events.ChatAction(chats=settings.telegram_chat_id))
-@provide_db_session
-async def user_join_handler(
-    app: FastAPI, event: events.ChatAction.Event, session: AsyncSession
-) -> None:
-    """群组成员变动处理器：处理新成员入群验证与成员退群/被踢清理。"""
-    target_ids = _extract_action_user_ids(event)
-    if not target_ids:
-        return
-
-    me_id = await app.state.telethon_client.get_own_id()
-    admin_ids = app.state.admin_ids
-    effective_ids = [uid for uid in target_ids if uid != me_id and uid not in admin_ids]
-    if not effective_ids:
-        return
-
-    verification_enabled = (
-        ConfigRepository.cache.get(ConfigRepository.KEY_ENABLE_VERIFICATION, "true")
-        == "true"
-    )
-
-    # 一条提示可能包含多名成员，此时不能因其中一人未通过验证而删除
-    notice = getattr(event, "action_message", None)
-    notice_id: int | None = (
-        notice.id if notice is not None and len(target_ids) == 1 else None
-    )
-
-    if (event.user_joined or event.user_added) and verification_enabled:
-        added_by_id = getattr(getattr(event, "added_by", None), "id", None)
-        if event.user_added and added_by_id in admin_ids:
-            logger.info(
-                "用户 {} 由管理员 {} 邀请，已跳过验证流程。", effective_ids, added_by_id
-            )
-            return
-
-        verification_service = VerificationService(app, session)
-        for user_id in effective_ids:
-            logger.info("用户 {} 加入", user_id)
-            result = await verification_service.start_verification(user_id, notice_id)
-            if not result.success:
-                continue
-            # 验证结束时由验证服务删除，不设定时删除
-            message = await safe_respond_keyboard(
-                event, result.message, result.keyboard, delete_after=None
-            )
-            if message and message.id:
-                await verification_service.remember_prompt(user_id, message.id)
-
-    if event.user_left or event.user_kicked:
-        verification_service = VerificationService(app, session)
-        user_service = UserService(app, session)
-        client = getattr(getattr(app, "state", None), "telethon_client", None)
-        for user_id in effective_ids:
-            logger.info("用户 {} 离开", user_id)
-            display_name = await resolve_telegram_display_name(client, user_id)
-            await verification_service.cancel_verification(user_id, notice_id)
-
-            (
-                cleaned_servers,
-                del_success,
-                del_detail,
-            ) = await cleanup_user_with_server_audit(session, user_id, user_service)
-            await emit_notification_safely(
-                app,
-                MemberLeftCleanupAuditPayload(
-                    user_id=user_id,
-                    user_name=display_name,
-                    cleaned_servers=cleaned_servers,
-                    success=del_success,
-                    detail=del_detail,
-                ),
-                source_key=f"member_left:{user_id}",
-                session=session,
-            )
-
-
 @TelethonClientWarper.handler(events.CallbackQuery(pattern=b"verify_(\\d+)"))
 @provide_db_session
 async def verify_handler(
@@ -267,8 +172,16 @@ async def verify_handler(
     result = await VerificationService(app, session).process_verifocation_attempt(
         user_id, answer, event.message_id
     )
-    # 验证码已删除，保留结果说明
-    await safe_respond(event, result.message, delete_after=None)
+    try:
+        await app.state.telethon_client.send_message(user_id, result.message)
+    except (errors.RPCError, ConnectionError, ValueError) as exc:
+        # 入群申请处理完毕后，Bot 不能再向从未点过「开始」的用户发送消息
+        logger.info("无法私聊用户 {} 验证结果，改用弹窗: {}", user_id, exc)
+        popup = result.message
+    else:
+        popup = None
+    with contextlib.suppress(errors.RPCError):  # 点击后过久，弹窗已不能显示
+        await event.answer(popup, alert=popup is not None)
 
 
 @TelethonClientWarper.handler(
