@@ -12,7 +12,7 @@
     "gen:api": "cd .. && uv run python -m scripts.export_miniapp_openapi web/openapi.json && cd web && openapi-typescript openapi.json -o src/api/schema.d.ts"
   },
   "dependencies": {
-    "@lucide/vue": "^1.95.0",
+    "@lucide/vue": "^1.96.0",
     "vue": "^3.5.48",
     "vue-router": "^5.7.6"
   },
