@@ -76,7 +76,7 @@ radarr:
 ```
 
 > [!WARNING]
-> 文件大小和命名对整台服务器生效。Sonarr/Radarr 里还有其他影视时，去掉 `quality_definition` 和 `media_naming`。
+> 文件大小和命名对整台服务器生效。Sonarr/Radarr 里还有其他影视时，去掉 `quality_definition` 和 `media_naming`，写法见 [与 TRaSH Guides 合用](#与-trash-guides-合用)。
 
 ### 手动导入
 
@@ -90,6 +90,34 @@ radarr:
 
 > [!NOTE]
 > WEBRip-480p 不能漏。北宇治字幕组等不在标题里写分辨率，Sonarr 会把它们当成 480p；真正写明 480p 的 WebRip 由「标清 WebRip」屏蔽。
+
+## 与 TRaSH Guides 合用
+
+可以合用，**不同的剧集各选各的质量配置**即可，例如欧美剧用官方的 `WEB-1080p`，动漫用这里的 `[动漫] 简体中文 1080p`。两边的自定义格式和质量配置没有重名或重复的 ID，分数按质量配置分开计算，互不影响。
+
+使用 Recyclarr 时，`settings.yml` 仍按上面的方法添加，再在 `recyclarr.yml` 中同时列出两个配置：
+
+```yaml
+sonarr:
+  main:
+    base_url: http://sonarr:8989
+    api_key: 你的密钥
+    quality_definition:
+      type: series # 官方的文件大小
+    quality_profiles:
+      - trash_id: 72dae194fc92bf828f32cde7744e51a1 # 官方 WEB-1080p
+      - trash_id: anime-zh-sonarr-profile-zh-hans # [动漫] 简体中文 1080p
+```
+
+其他官方配置的 ID 用 `recyclarr list quality-profiles sonarr` 查看，Radarr 把 `sonarr` 换成 `radarr`。
+
+合用时注意：
+
+* **不要把官方的动漫格式加进这里的质量配置。** 官方的 `Anime LQ Groups`、`Anime Raws`、`Dubs Only` 和 `VOSTFR` 都是 -10000 分。用 7766 条真实标题测试，简体配置原本接受 5216 条，加入后有 515 条被屏蔽：504 条是 LoliHouse，另外 11 条被 `Dubs Only` 屏蔽，其中有标着「Japanese Dub」的日语原声版。
+* **文件大小和命名只能选一套。** 命名对整台服务器生效，文件大小在 Sonarr v4 和 Radarr 上也是如此。还有其他影视时，建议都用官方的。
+* **用 TellyMeta 同步官方指南时，不要选这里的质量配置作为目标**，否则官方的分数会写进去。同步到其他质量配置没有影响。
+
+同一部番只能选一个质量配置。要看中文字幕就用这里的，官方的动漫配置要求至少 100 分，上述标题中只有 15 条达到。
 
 ## 分数
 
@@ -139,7 +167,6 @@ radarr:
 
 ## 其他设置
 
-* **不要同时启用** TRaSH Guides 的 `Anime LQ Groups` 和 `Anime Raws`，它们会屏蔽 LoliHouse 等组。
 * 外挂字幕：在「设置 → 媒体管理」中开启「导入额外文件」，填 `ass,srt,ssa,sup`。
 * Sonarr 中把剧集类型设为「动画」，才会按绝对集数匹配。
 * 同一集可能先下载 ANi 等官方字幕版，等字幕组发布后再替换一次。不想重复下载时，在「设置 → 配置」中给 BT 添加延迟配置，或调低「升级截止分数」。
