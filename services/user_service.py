@@ -195,14 +195,17 @@ class UserService:
             base_score = randint(checkin_min, checkin_max)
             final_score = base_score + bonus
 
-            await self.telegram_repo.update_score(
+            user = await self.telegram_repo.update_score(
                 user_id, final_score, reason=ScoreReason.CHECKIN
             )
+            outcome = "获得了" if final_score >= 0 else "手气不佳，抽到"
             msg = TelegramMessage.render_markdown(
-                t"✅ 签到成功！[{username}](tg://user?id={user_id})获得了 **{final_score}** 积分。"
+                t"✅ 签到成功！[{username}](tg://user?id={user_id}){outcome} **{final_score}** 积分。"
             )
             if is_consecutive:
                 msg += f"\n(基础 {base_score} + 连签 {bonus})"
+            if final_score < 0 and user.score == 0:
+                msg += "\n(积分已为 0，不会扣成负数)"
             return Result(success=True, message=msg)
         return await self._perform_lucky_checkin(
             user, username, is_consecutive, points_cfg=points_cfg

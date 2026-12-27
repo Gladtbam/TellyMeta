@@ -76,8 +76,13 @@ const discountStatus = computed(() => {
       <AppSection title="获取积分">
         <SystemSwitch setting="enable_points_checkin" title="每日签到" subtitle="发送 /checkin 领取积分" />
         <template v-if="system.enable_points_checkin">
-          <NumberField v-model="state.form.points_checkin_min" label="签到最少获得" unit="积分" :min="0" />
-          <NumberField v-model="state.form.points_checkin_max" label="签到最多获得" unit="积分" :min="0" />
+          <NumberField
+            v-model="state.form.points_checkin_min"
+            label="签到最少获得"
+            note="可以填负数，抽到时扣分，最多扣到 0"
+            unit="积分"
+          />
+          <NumberField v-model="state.form.points_checkin_max" label="签到最多获得" unit="积分" />
           <NumberField
             v-model="state.form.points_checkin_consecutive_bonus"
             label="连续签到加成"
@@ -87,7 +92,7 @@ const discountStatus = computed(() => {
           <NumberField
             v-model="state.form.points_checkin_lucky_interval"
             label="幸运签到周期"
-            note="每连续签到这么多天触发一次，0 表示关闭"
+            note="每连续签到这么多天触发一次，不会扣分；0 表示关闭"
             unit="天"
             :min="0"
           />

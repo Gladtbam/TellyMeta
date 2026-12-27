@@ -476,16 +476,19 @@ class ConfigRepository:
 
     @staticmethod
     def _parse_int(
-        raw: str | None, default: int, minimum: int = 0, maximum: int | None = None
+        raw: str | None,
+        default: int,
+        minimum: int | None = 0,
+        maximum: int | None = None,
     ) -> int:
-        """将配置字符串解析为不小于 ``minimum`` 的整数，无效时返回默认值，过大时取 ``maximum``。"""
+        """将配置字符串解析为整数，无效或小于 ``minimum`` 时返回默认值，过大时取 ``maximum``。"""
         if not raw or not raw.strip():
             return default
         try:
             val = int(raw.strip())
         except ValueError:
             return default
-        if val < minimum:
+        if minimum is not None and val < minimum:
             return default
         return val if maximum is None else min(val, maximum)
 
@@ -513,8 +516,9 @@ class ConfigRepository:
         if renew_max < renew_min:
             renew_max = renew_min
 
-        checkin_min = cls._parse_int(source.get(cls.KEY_POINTS_CHECKIN_MIN), 1, 0)
-        checkin_max = cls._parse_int(source.get(cls.KEY_POINTS_CHECKIN_MAX), 3, 0)
+        # 签到区间可以为负数，抽到时扣分
+        checkin_min = cls._parse_int(source.get(cls.KEY_POINTS_CHECKIN_MIN), 1, None)
+        checkin_max = cls._parse_int(source.get(cls.KEY_POINTS_CHECKIN_MAX), 3, None)
         if checkin_max < checkin_min:
             checkin_max = checkin_min
 

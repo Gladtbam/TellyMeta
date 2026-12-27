@@ -562,7 +562,7 @@ def calculate_lucky_points_reward(
 
     Args:
         spec: 目标积分奖励档位定义（双倍、三倍或超级福袋）。
-        checkin_min: 系统配置的每日签到最小基础积分。
+        checkin_min: 系统配置的每日签到最小基础积分；为负数时从 1 起算，幸运签到不扣分。
         checkin_max: 系统配置的每日签到最大基础积分。
         consecutive_bonus: 系统配置的连续签到额外奖励积分。
         is_consecutive: 本次是否处于连续签到周期。
@@ -571,7 +571,7 @@ def calculate_lucky_points_reward(
     Returns:
         包含总积分、基础随机值、倍率及连签加成的 ``LuckyPointsBreakdown``。
     """
-    low = max(0, int(checkin_min))
+    low = int(checkin_min) if checkin_min >= 0 else 1
     high = max(low, int(checkin_max))
     bonus = max(0, int(consecutive_bonus)) if is_consecutive else 0
 

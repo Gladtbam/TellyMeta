@@ -595,8 +595,6 @@ class SettingsServices:
             return Result(success=False, message="续费/注册积分不能为负数")
         if payload.points_renew_max < payload.points_renew_min:
             return Result(success=False, message="动态中位数上限不能小于下限")
-        if payload.points_checkin_min < 0 or payload.points_checkin_max < 0:
-            return Result(success=False, message="签到基础积分不能为负数")
         if payload.points_checkin_max < payload.points_checkin_min:
             return Result(success=False, message="签到积分最大值不能小于最小值")
         if payload.points_checkin_consecutive_bonus < 0:
