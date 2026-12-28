@@ -988,7 +988,7 @@ export interface paths {
         put?: never;
         /**
          * Redeem Code
-         * @description 使用兑换码（注册码/续期码）
+         * @description 使用兑换码（注册码/续期码）；注册码没有附带用户名时不会被使用，``needs_media_name`` 为真
          */
         post: operations["redeem_code_api_miniapp_redeem_code_post"];
         delete?: never;
@@ -1031,6 +1031,26 @@ export interface paths {
          * @description 切换账户 NSFW 状态
          */
         post: operations["toggle_account_nsfw_api_miniapp_accounts__server_id__toggle_nsfw_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/accounts/{server_id}/rename": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rename Account
+         * @description 修改媒体账号的登录用户名
+         */
+        post: operations["rename_account_api_miniapp_accounts__server_id__rename_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2807,6 +2827,26 @@ export interface components {
              * @default 0
              */
             base_request_points_cost: number;
+            /**
+             * Rename Open
+             * @default true
+             */
+            rename_open: boolean;
+            /**
+             * Rename Points Cost
+             * @default 0
+             */
+            rename_points_cost: number;
+            /**
+             * Base Rename Points Cost
+             * @default 0
+             */
+            base_rename_points_cost: number;
+            /**
+             * Free Rename
+             * @default false
+             */
+            free_rename: boolean;
             /** Tos */
             tos?: string | null;
             /**
@@ -3097,6 +3137,14 @@ export interface components {
              */
             status: string;
             request?: components["schemas"]["OpenRequestDto"] | null;
+        };
+        /**
+         * MediaNameUpdateDto
+         * @description 修改媒体账号用户名的请求体
+         */
+        MediaNameUpdateDto: {
+            /** Media Name */
+            media_name: string;
         };
         /**
          * MetadataConfigUpdateDto
@@ -3754,6 +3802,11 @@ export interface components {
              */
             points_discount_apply_request: boolean;
             /**
+             * Points Discount Apply Rename
+             * @default false
+             */
+            points_discount_apply_rename: boolean;
+            /**
              * Points Discount Apply Traffic Pack
              * @default false
              */
@@ -3818,6 +3871,11 @@ export interface components {
              * @default false
              */
             apply_request: boolean;
+            /**
+             * Apply Rename
+             * @default false
+             */
+            apply_rename: boolean;
             /**
              * Apply Traffic Pack
              * @default false
@@ -3935,7 +3993,7 @@ export interface components {
          * @description 积分变动原因；退回的积分沿用扣除时的原因，变动量为正
          * @enum {string}
          */
-        ScoreReason: "checkin" | "lucky_checkin" | "chat" | "game" | "admin" | "warning" | "register" | "renew" | "generate_code" | "traffic_pack" | "request";
+        ScoreReason: "checkin" | "lucky_checkin" | "chat" | "game" | "admin" | "warning" | "register" | "renew" | "generate_code" | "traffic_pack" | "request" | "rename";
         /**
          * ScoreRecordDto
          * @description 一条积分明细
@@ -4098,6 +4156,22 @@ export interface components {
              * @default 0
              */
             request_points_ratio: number;
+            /**
+             * Rename Points Mode
+             * @default ratio
+             * @enum {string}
+             */
+            rename_points_mode: "fixed" | "ratio";
+            /**
+             * Rename Points Fixed
+             * @default 0
+             */
+            rename_points_fixed: number;
+            /**
+             * Rename Points Ratio
+             * @default 0.2
+             */
+            rename_points_ratio: number;
             /**
              * Allow Nfo
              * @default true
@@ -4284,6 +4358,21 @@ export interface components {
              */
             request_points_ratio: number;
             /**
+             * Rename Points Mode
+             * @default ratio
+             */
+            rename_points_mode: string;
+            /**
+             * Rename Points Fixed
+             * @default 0
+             */
+            rename_points_fixed: number;
+            /**
+             * Rename Points Ratio
+             * @default 0.2
+             */
+            rename_points_ratio: number;
+            /**
              * Allow Nfo
              * @default true
              */
@@ -4457,6 +4546,12 @@ export interface components {
             request_points_fixed?: number | null;
             /** Request Points Ratio */
             request_points_ratio?: number | null;
+            /** Rename Points Mode */
+            rename_points_mode?: ("fixed" | "ratio") | null;
+            /** Rename Points Fixed */
+            rename_points_fixed?: number | null;
+            /** Rename Points Ratio */
+            rename_points_ratio?: number | null;
             /** Allow Nfo */
             allow_nfo?: boolean | null;
             /** Enable Mkv Process */
@@ -4689,6 +4784,11 @@ export interface components {
              */
             enable_points_request: boolean;
             /**
+             * Enable Points Rename
+             * @default true
+             */
+            enable_points_rename: boolean;
+            /**
              * Enable Points Generate Code
              * @default true
              */
@@ -4817,6 +4917,11 @@ export interface components {
              * @default false
              */
             points_discount_apply_request: boolean;
+            /**
+             * Points Discount Apply Rename
+             * @default false
+             */
+            points_discount_apply_rename: boolean;
             /**
              * Points Discount Apply Traffic Pack
              * @default false
@@ -5023,6 +5128,11 @@ export interface components {
             dm_delivered?: boolean | null;
             /** One Time Result */
             one_time_result?: string | null;
+            /**
+             * Needs Media Name
+             * @default false
+             */
+            needs_media_name: boolean;
         };
         /**
          * TrafficConfigUpdateDto
@@ -5547,11 +5657,6 @@ export interface components {
              */
             is_group_member: boolean;
             /**
-             * Has Username
-             * @default false
-             */
-            has_username: boolean;
-            /**
              * Cycle Watch Time Seconds
              * @default 0
              */
@@ -5591,6 +5696,11 @@ export interface components {
              * @default true
              */
             enable_points_request: boolean;
+            /**
+             * Enable Points Rename
+             * @default true
+             */
+            enable_points_rename: boolean;
             /**
              * Enable Points Generate Code
              * @default true
@@ -7642,6 +7752,7 @@ export interface operations {
         parameters: {
             query: {
                 code: string;
+                media_name?: string;
             };
             header: {
                 "X-Idempotency-Key"?: string | null;
@@ -7675,6 +7786,7 @@ export interface operations {
     signup_account_api_miniapp_signup__server_id__post: {
         parameters: {
             query?: {
+                media_name?: string;
                 verification_input?: string;
             };
             header: {
@@ -7720,6 +7832,43 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rename_account_api_miniapp_accounts__server_id__rename_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                server_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MediaNameUpdateDto"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

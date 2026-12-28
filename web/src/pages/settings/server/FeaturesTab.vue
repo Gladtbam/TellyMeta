@@ -10,6 +10,7 @@ import { useSystem } from '@/stores/settings'
 import type { ServerForm } from './form'
 import LibrarySheet from './LibrarySheet.vue'
 import NsfwSheet from './NsfwSheet.vue'
+import PriceFields from './PriceFields.vue'
 
 defineProps<{ serverId: number | null }>()
 const form = defineModel<ServerForm>({ required: true })
@@ -32,6 +33,17 @@ function makeRequestsFree() {
   form.value.request_points_ratio = 0
 }
 
+const renameIsFree = computed(() =>
+  form.value.rename_points_mode === 'fixed'
+    ? !form.value.rename_points_fixed
+    : !form.value.rename_points_ratio,
+)
+function makeRenamesFree() {
+  form.value.rename_points_mode = 'fixed'
+  form.value.rename_points_fixed = 0
+  form.value.rename_points_ratio = 0
+}
+
 const packsAvailable = computed(
   () =>
     system.value.enable_points &&
@@ -47,25 +59,13 @@ const librariesOpen = ref(false)
   <AppSection title="求片">
     <SwitchCell v-model="form.allow_request" title="允许求片" />
     <template v-if="form.allow_request">
-      <template v-if="paidRequests">
-        <SelectField v-model="form.request_points_mode" label="计价方式" :options="pricingModes" />
-        <NumberField
-          v-if="form.request_points_mode === 'fixed'"
-          v-model="form.request_points_fixed"
-          label="每次求片"
-          note="0 表示免费"
-          unit="积分"
-          :min="0"
-        />
-        <NumberField
-          v-else
-          v-model="form.request_points_ratio"
-          label="价格比例"
-          note="0.1 表示续期价格的 10%，0 表示免费"
-          :min="0"
-          step="any"
-        />
-      </template>
+      <PriceFields
+        v-if="paidRequests"
+        v-model:mode="form.request_points_mode"
+        v-model:fixed="form.request_points_fixed"
+        v-model:ratio="form.request_points_ratio"
+        label="每次求片"
+      />
       <AppCell v-else-if="requestIsFree" title="每次求片" value="免费" />
       <template v-else>
         <p class="notice notice--warn">
@@ -81,6 +81,28 @@ const librariesOpen = ref(false)
         subtitle="选择每个媒体库使用的 Sonarr 或 Radarr"
         @click="librariesOpen = true"
       />
+    </template>
+  </AppSection>
+
+  <AppSection
+    v-if="system.enable_points"
+    title="修改用户名"
+    footer="账号被安全锁定后可以免费修改一次，之后按这里的价格收费。没有改成会退回积分。"
+  >
+    <PriceFields
+      v-if="system.enable_points_rename"
+      v-model:mode="form.rename_points_mode"
+      v-model:fixed="form.rename_points_fixed"
+      v-model:ratio="form.rename_points_ratio"
+      label="每次改名"
+    />
+    <AppCell v-else-if="renameIsFree" title="每次改名" value="免费" />
+    <template v-else>
+      <p class="notice notice--warn">
+        <TriangleAlert :size="20" aria-hidden="true" />
+        使用积分改名已在全局关闭，这台服务器设置了价格，用户只能使用安全锁定后的免费机会。
+      </p>
+      <AppCell action tone="accent" title="改为免费改名" @click="makeRenamesFree" />
     </template>
   </AppSection>
 

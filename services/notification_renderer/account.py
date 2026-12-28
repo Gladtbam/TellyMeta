@@ -642,7 +642,9 @@ def _render_security_locked(payload: SecurityLockedPayload) -> RenderedNotificat
         为防范媒体服务器数据泄露，管理员已临时停用全部媒体账号，您的有效期与数据不受影响。
 
         <b>恢复方法：</b>在 Mini App 中进入该账号，点击「重置密码」，使用新密码登录即可。
-        请勿改回旧密码；若其他网站使用了相同密码，也请一并修改。""",
+        请勿改回旧密码；若其他网站使用了相同密码，也请一并修改。
+
+        用户名也可能已经泄露，每个账号可以在同一页面免费修改一次。""",
         collapse_blank_lines=True,
     )
     return _make_rendered(

@@ -12,9 +12,17 @@ const LABELS: Record<ScoreReason, string> = {
   generate_code: '生成激活码',
   traffic_pack: '兑换流量包',
   request: '求片',
+  rename: '修改用户名',
 }
 
-const SPENDING = new Set<ScoreReason>(['register', 'renew', 'generate_code', 'traffic_pack', 'request'])
+const SPENDING = new Set<ScoreReason>([
+  'register',
+  'renew',
+  'generate_code',
+  'traffic_pack',
+  'request',
+  'rename',
+])
 
 /** 消费类原因的变动为正，表示操作未完成而退回积分。 */
 export const scoreReasonLabel = (reason: ScoreReason, delta: number) =>

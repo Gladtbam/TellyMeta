@@ -1,7 +1,5 @@
 """媒体账号业务服务。"""
 
-from typing import Literal
-
 from httpx2 import HTTPError
 from loguru import logger
 from sqlalchemy.exc import SQLAlchemyError
@@ -10,12 +8,13 @@ from clients.media_service import MediaService
 from core.media_utils import get_account_lock
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local
-from models.orm import MediaUser, ScoreReason
+from models.orm import MEDIA_SERVER_LABELS, MediaUser, ScoreReason
 from models.protocols import User
 from repositories.config_repo import ConfigRepository
 from services.accounts.lifecycle import AccountLifecycle
 from services.accounts.login_info import render_login_info
 from services.accounts.login_lock import forget_login_locked
+from services.accounts.media_name import MEDIA_NAME_REQUIRED, AccountRename
 from services.accounts.registration import AccountRegistration
 from services.external_accounts import (
     delete_external_account,
@@ -29,21 +28,23 @@ from services.notification_renderer import (
 from services.result import Result
 
 
-class AccountService(AccountRegistration, AccountLifecycle):
-    """汇总注册、权限、流量、续期与到期处理，并提供兑换码和账号自助操作。"""
+class AccountService(AccountRegistration, AccountRename, AccountLifecycle):
+    """汇总注册、改名、权限、流量、续期与到期处理，并提供兑换码和账号自助操作。"""
 
     async def redeem_code(
         self,
         user_id: int,
-        username: str | Literal[False] | None,
         code_str: str,
         *,
+        media_name: str = "",
         emit_receipt: bool = True,
     ) -> Result:
         """使用注册码或续期码注册或续期
         Args:
             user_id (int): 用户的 Telegram ID
             code_str (str): 注册码或续期码
+            media_name: 用注册码开通账号时使用的用户名；没有填写时保留注册码并返回
+                ``extra_data`` 为 ``MEDIA_NAME_REQUIRED`` 的结果。
             emit_receipt: 是否通过统一通知管线发射脱敏核销回执。
         """
         claimed = await self.code_repo.try_claim(code_str)
@@ -64,8 +65,16 @@ class AccountService(AccountRegistration, AccountLifecycle):
 
             if code_type == "signup":
                 result = await self.register(
-                    user_id, username, code_server_id, True, emit_receipt=False
+                    user_id, media_name, code_server_id, True, emit_receipt=False
                 )
+                if result.extra_data == MEDIA_NAME_REQUIRED:
+                    label = MEDIA_SERVER_LABELS.get(
+                        server.server_type, server.server_type
+                    )
+                    result.message = (
+                        f"这是「{server.name}」（{label}）的注册码，"
+                        "请为新账号填写用户名。"
+                    )
             elif code_type == "renew":
                 result = await self.renew(
                     user_id, code_server_id, False, emit_receipt=False
@@ -98,9 +107,7 @@ class AccountService(AccountRegistration, AccountLifecycle):
                     action_type="redeem_code",
                     server_name=server.name,
                     media_name=(
-                        fresh_mu.media_name
-                        if fresh_mu is not None
-                        else str(username or "")
+                        fresh_mu.media_name if fresh_mu is not None else media_name
                     ),
                     expires_at=fresh_mu.expires_at if fresh_mu is not None else None,
                     code_kind="signup" if code_type == "signup" else "renew",

@@ -135,6 +135,11 @@ class MediaService[
         raise NotImplementedError
 
     @abstractmethod
+    async def rename_user(self, user_id: str, name: str) -> None:
+        """修改登录用户名，密码与其他资料不变"""
+        raise NotImplementedError
+
+    @abstractmethod
     async def ban_or_unban(self, user_id: str, is_ban: bool = True) -> None:
         """封禁或解封用户"""
         raise NotImplementedError

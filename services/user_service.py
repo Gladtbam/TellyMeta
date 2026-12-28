@@ -21,6 +21,7 @@ from core.economy_policy import (
     LuckyRewardCategory,
     LuckyRewardKind,
     LuckyRewardSpec,
+    RenameQuote,
     TrafficBalance,
     build_eligible_lucky_rewards,
     calculate_lucky_points_reward,
@@ -33,6 +34,7 @@ from core.economy_policy import (
     is_auto_renew_open,
     is_traffic_effective,
     is_watch_time_effective,
+    quote_rename,
 )
 from core.media_utils import get_account_lock
 from core.telegram_message import TelegramMessage
@@ -480,6 +482,7 @@ class UserService:
             base_renew_score, "generate_code"
         )
         request_base_score = discount.effective_score(base_renew_score, "request")
+        rename_base_score = discount.effective_score(base_renew_score, "rename")
         traffic_pack_base_score = discount.effective_score(
             base_renew_score, "traffic_pack"
         )
@@ -547,6 +550,18 @@ class UserService:
                 )
                 base_request_points_cost = calculate_request_points_cost(
                     server, base_renew_score
+                )
+                rename, base_rename = (
+                    quote_rename(
+                        server,
+                        score,
+                        has_free_rename=mu.free_rename,
+                        points_enabled=global_points_enabled,
+                        points_rename_enabled=effective_points["enable_points_rename"],
+                    )
+                    if server
+                    else RenameQuote(is_open=False)
+                    for score in (rename_base_score, base_renew_score)
                 )
                 request_open, _, _ = evaluate_request_access(
                     server,
@@ -640,6 +655,10 @@ class UserService:
                         ),
                         "request_points_cost": request_points_cost,
                         "base_request_points_cost": base_request_points_cost,
+                        "rename_open": rename.is_open,
+                        "rename_points_cost": rename.cost,
+                        "base_rename_points_cost": base_rename.cost,
+                        "free_rename": rename.uses_free_rename,
                         "tos": server.tos if server else None,
                         "enable_watch_time": enable_watch_time,
                         "cycle_watch_time_seconds": cycle_watch,
@@ -797,6 +816,7 @@ class UserService:
                 "apply_renew": discount.apply_renew,
                 "apply_generate_code": discount.apply_generate_code,
                 "apply_request": discount.apply_request,
+                "apply_rename": discount.apply_rename,
                 "apply_traffic_pack": discount.apply_traffic_pack,
             },
         }

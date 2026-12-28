@@ -179,10 +179,66 @@ def calculate_request_points_cost(
     """
     if server is None:
         return 0
-    if server.request_points_mode == "fixed":
-        return max(0, int(server.request_points_fixed or 0))
-    ratio = max(0.0, float(server.request_points_ratio or 0.0))
-    return max(0, int(max(0, int(renew_score)) * ratio))
+    return _resolve_points_price(
+        server.request_points_mode,
+        server.request_points_fixed,
+        server.request_points_ratio,
+        renew_score,
+    )
+
+
+def _resolve_points_price(
+    mode: str, fixed: int | None, ratio: float | None, renew_score: int
+) -> int:
+    """按固定积分或续期价格的比例计价，向下取整，``0`` 表示免费。"""
+    if mode == "fixed":
+        return max(0, int(fixed or 0))
+    return max(0, int(max(0, int(renew_score)) * max(0.0, float(ratio or 0.0))))
+
+
+@dataclass(frozen=True, slots=True)
+class RenameQuote:
+    """修改用户名的价格。
+
+    Attributes:
+        is_open: 现在能否改名；设置了价格但关闭了积分改名，且没有免费机会时为假。
+        cost: 本次需要的积分。
+        uses_free_rename: 本次会用掉安全锁定时发放的免费机会。
+    """
+
+    is_open: bool
+    cost: int = 0
+    uses_free_rename: bool = False
+
+
+def quote_rename(
+    server: ServerInstance,
+    renew_score: int,
+    *,
+    has_free_rename: bool,
+    points_enabled: bool,
+    points_rename_enabled: bool,
+) -> RenameQuote:
+    """计算修改用户名的价格；本来就免费时不消耗免费机会。
+
+    Args:
+        server: 账号所在的媒体服务器。
+        renew_score: 已计入限时折扣的续期价格，仅按比例计价时使用。
+        has_free_rename: 账号是否还有免费机会。
+        points_enabled: 积分体系是否开启；关闭时没有积分可扣，因此不收费。
+        points_rename_enabled: 是否允许使用积分改名。
+    """
+    cost = _resolve_points_price(
+        server.rename_points_mode,
+        server.rename_points_fixed,
+        server.rename_points_ratio,
+        renew_score,
+    )
+    if not points_enabled or cost == 0:
+        return RenameQuote(True)
+    if has_free_rename:
+        return RenameQuote(True, uses_free_rename=True)
+    return RenameQuote(points_rename_enabled, cost)
 
 
 def evaluate_request_access(
@@ -655,6 +711,7 @@ PointsDiscountScope = Literal[
     "renew",
     "generate_code",
     "request",
+    "rename",
     "traffic_pack",
 ]
 
@@ -663,6 +720,7 @@ POINTS_DISCOUNT_SCOPE_LABELS: dict[PointsDiscountScope, str] = {
     "renew": "积分续期（含自动续期）",
     "generate_code": "积分生成激活码",
     "request": "按比例求片定价",
+    "rename": "按比例改名定价",
     "traffic_pack": "按比例流量包定价",
 }
 
@@ -714,6 +772,7 @@ class PointsDiscountSnapshot:
     apply_renew: bool = True
     apply_generate_code: bool = False
     apply_request: bool = False
+    apply_rename: bool = False
     apply_traffic_pack: bool = False
     pin_announcement: bool = False
     pin_notify: bool = True
@@ -727,6 +786,7 @@ class PointsDiscountSnapshot:
             "renew": self.apply_renew,
             "generate_code": self.apply_generate_code,
             "request": self.apply_request,
+            "rename": self.apply_rename,
             "traffic_pack": self.apply_traffic_pack,
         }
         return bool(scope_map.get(scope, False))
@@ -745,6 +805,7 @@ class PointsDiscountSnapshot:
             ("renew", self.apply_renew),
             ("generate_code", self.apply_generate_code),
             ("request", self.apply_request),
+            ("rename", self.apply_rename),
             ("traffic_pack", self.apply_traffic_pack),
         )
         return [POINTS_DISCOUNT_SCOPE_LABELS[scope] for scope, on in flags if on]
@@ -785,6 +846,7 @@ def evaluate_points_discount(
         points_cfg.get("points_discount_apply_generate_code", False)
     )
     apply_request = bool(points_cfg.get("points_discount_apply_request", False))
+    apply_rename = bool(points_cfg.get("points_discount_apply_rename", False))
     apply_traffic_pack = bool(
         points_cfg.get("points_discount_apply_traffic_pack", False)
     )
@@ -797,6 +859,7 @@ def evaluate_points_discount(
             apply_renew,
             apply_generate_code,
             apply_request,
+            apply_rename,
             apply_traffic_pack,
         )
     )
@@ -830,6 +893,7 @@ def evaluate_points_discount(
         apply_renew=apply_renew,
         apply_generate_code=apply_generate_code,
         apply_request=apply_request,
+        apply_rename=apply_rename,
         apply_traffic_pack=apply_traffic_pack,
         pin_announcement=pin_announcement,
         pin_notify=pin_notify,

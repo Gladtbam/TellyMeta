@@ -14,10 +14,11 @@ import {
 } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { call } from '@/api/client'
+import { ApiError, call } from '@/api/client'
 import type { AvailableServer } from '@/api/types'
 import AppCell from '@/components/AppCell.vue'
 import AppSection from '@/components/AppSection.vue'
+import MediaNameSheet from '@/components/MediaNameSheet.vue'
 import PriceTag from '@/components/PriceTag.vue'
 import ServerLogo from '@/components/ServerLogo.vue'
 import SignupSheet from '@/components/SignupSheet.vue'
@@ -26,7 +27,8 @@ import StateView from '@/components/StateView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { accountExpiry, accountStatus, accountTone, visibleStats } from '@/lib/account'
 import { useAction } from '@/lib/action'
-import { showResult, showToast } from '@/lib/feedback'
+import { showCredentialResult } from '@/lib/credentials'
+import { showToast } from '@/lib/feedback'
 import { formatShortDateTime } from '@/lib/format'
 import { createResource } from '@/lib/resource'
 import { telegramUser } from '@/lib/telegram'
@@ -80,18 +82,29 @@ function openSignup(server: AvailableServer) {
 }
 
 const code = ref('')
+const nameOpen = ref(false)
+const nameMessage = ref('')
 const { busy, run } = useAction()
-function redeem() {
+/** 注册码需要用户名：第一次提交只用来识别类型，填写用户名后再次提交才会使用。 */
+function redeem(mediaName?: string) {
   const value = code.value.trim()
   if (!value) return showToast('请先输入兑换码')
   void run('redeem', async () => {
     const result = await call('post', '/api/miniapp/redeem_code', {
-      query: { code: value },
+      query: { code: value, media_name: mediaName },
       idempotent: true,
+      allowFailure: true,
     })
+    if (result.needs_media_name) {
+      nameMessage.value = result.message ?? ''
+      nameOpen.value = true
+      return
+    }
+    if (!result.success) throw new ApiError(result.message || '兑换失败', 200)
+    nameOpen.value = false
     code.value = ''
     void load()
-    showResult(result.message, '兑换成功')
+    showCredentialResult(result, '兑换成功')
   })
 }
 </script>
@@ -233,7 +246,7 @@ function redeem() {
       </AppSection>
 
       <AppSection title="兑换码" footer="注册码用于开通账号，续期码用于延长有效期。">
-        <form class="redeem" @submit.prevent="redeem">
+        <form class="redeem" @submit.prevent="redeem()">
           <label class="sr-only" for="redeem-code">注册码或续期码</label>
           <input
             id="redeem-code"
@@ -250,6 +263,15 @@ function redeem() {
       </AppSection>
 
       <SignupSheet v-model="signupOpen" :server="selectedServer" :user="user" />
+      <MediaNameSheet
+        v-model="nameOpen"
+        title="开通账号"
+        :message="nameMessage"
+        submit-label="开通账号"
+        busy-label="正在开通…"
+        :busy="busy !== null"
+        @submit="redeem"
+      />
     </template>
   </main>
 </template>

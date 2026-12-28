@@ -31,6 +31,7 @@ from models.schemas import (
     LeaderboardPeriod,
     MediaAccountDto,
     MediaItemDto,
+    MediaNameUpdateDto,
     MiniAppNotificationsResponse,
     MyRequestsResponse,
     NotificationInboxItemDto,
@@ -71,6 +72,7 @@ from routes.dependencies import (
 )
 from routes.settings_api import query_recent_ops_logs_page
 from services.account_service import AccountService
+from services.accounts.media_name import MEDIA_NAME_REQUIRED
 from services.accounts.moderation import AccountModeration
 from services.game_service import GameService
 from services.leaderboard_service import LeaderboardService
@@ -267,7 +269,11 @@ async def _execute_idempotent_sensitive_action(
     async def _run() -> dict[str, Any]:
         result = await operation()
         if not result.success:
-            return {"success": False, "message": result.message}
+            return {
+                "success": False,
+                "message": result.message,
+                "needs_media_name": result.extra_data == MEDIA_NAME_REQUIRED,
+            }
         return await _deliver_sensitive_result(
             client=client,
             user_id=user_id,
@@ -298,7 +304,6 @@ def _build_user_info_dto(
     *,
     is_admin: bool,
     is_group_member: bool,
-    has_username: bool,
     username: str | None = None,
     full_name: str | None = None,
     unread_notification_count: int = 0,
@@ -312,7 +317,6 @@ def _build_user_info_dto(
         renew_score: 全局统一月续期基础积分。
         is_admin: 是否为管理员。
         is_group_member: 是否仍在官方群组内。
-        has_username: 是否配置了 Telegram 用户名。
         username: 可选用户名（管理员查询视角使用）。
         full_name: 可选显示名称（管理员查询视角使用）。
         leaderboards: 当前用户可以查看的榜单。
@@ -353,7 +357,6 @@ def _build_user_info_dto(
         points_discount=discount_dto,
         is_admin=is_admin,
         is_group_member=is_group_member,
-        has_username=has_username,
         cycle_watch_time_seconds=int(data.get("cycle_watch_time_seconds", 0)),
         total_watch_time_seconds=int(data.get("total_watch_time_seconds", 0)),
         enable_points=bool(data.get("enable_points", True)),
@@ -362,6 +365,7 @@ def _build_user_info_dto(
         enable_points_register=bool(data.get("enable_points_register", True)),
         enable_points_renew=bool(data.get("enable_points_renew", True)),
         enable_points_request=bool(data.get("enable_points_request", True)),
+        enable_points_rename=bool(data.get("enable_points_rename", True)),
         enable_points_generate_code=bool(data.get("enable_points_generate_code", True)),
         enable_points_traffic_pack=bool(data.get("enable_points_traffic_pack", True)),
         enable_points_spam=bool(data.get("enable_points_spam", True)),
@@ -396,6 +400,10 @@ def _build_user_info_dto(
                         "base_request_points_cost", item.get("request_points_cost", 0)
                     )
                 ),
+                rename_open=item["rename_open"],
+                rename_points_cost=item["rename_points_cost"],
+                base_rename_points_cost=item["base_rename_points_cost"],
+                free_rename=item["free_rename"],
                 tos=item.get("tos"),
                 enable_watch_time=bool(item.get("enable_watch_time", True)),
                 cycle_watch_time_seconds=int(item.get("cycle_watch_time_seconds", 0)),
@@ -486,15 +494,10 @@ async def get_my_info(
 
         # 检查用户是否在群组中
         is_group_member = False
-        has_username = False
 
         with contextlib.suppress(Exception):
             participant = await client.get_participant(user_id)
             is_group_member = participant is not None
-
-        with contextlib.suppress(Exception):
-            uname = await client.get_user_name(user_id, need_username=True)
-            has_username = uname not in (None, False)
 
         now = utc_now()
         unread_count, has_mandatory = await NotificationInboxRepository(
@@ -506,7 +509,6 @@ async def get_my_info(
             int(renew_score),
             is_admin=is_admin,
             is_group_member=is_group_member,
-            has_username=has_username,
             unread_notification_count=unread_count,
             has_unread_mandatory_notification=has_mandatory,
             leaderboards=(
@@ -764,7 +766,6 @@ async def get_target_user_info_for_admin(
             int(renew_score),
             is_admin=is_admin,
             is_group_member=is_group_member,
-            has_username=uname is not None,
             username=uname,
             full_name=first_name,
         )
@@ -1000,16 +1001,13 @@ async def admin_change_account_status(
 async def redeem_code(
     request: Request,
     code: str = Query(...),
+    media_name: str = Query(default=""),
     x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
     user_id: int = Depends(require_group_member),
     session: AsyncSession = Depends(get_db),
     client: TelethonClientWarper = Depends(get_telethon_client),
 ) -> dict[str, Any]:
-    """使用兑换码（注册码/续期码）"""
-    username = await client.get_user_name(user_id, need_username=True)
-    if not username or username is False:
-        return {"success": False, "message": "请先设置 Telegram 用户名后再使用兑换码。"}
-
+    """使用兑换码（注册码/续期码）；注册码没有附带用户名时不会被使用，``needs_media_name`` 为真"""
     clean_code = code.strip()
     account_service = AccountService(request.app, session)
     return await _execute_idempotent_sensitive_action(
@@ -1021,7 +1019,7 @@ async def redeem_code(
         client=client,
         # 兑换结果由 _deliver_sensitive_result 负责私聊/前端一次性弹窗，跳过重复回执与站内落箱
         operation=lambda: account_service.redeem_code(
-            user_id, username, clean_code, emit_receipt=False
+            user_id, clean_code, media_name=media_name, emit_receipt=False
         ),
         dm_success_notice="兑换成功！详细信息已发送到您的 Telegram 私聊。",
         dm_failed_prefix="兑换成功",
@@ -1033,6 +1031,7 @@ async def redeem_code(
 async def signup_account(
     request: Request,
     server_id: int,
+    media_name: str = Query(default=""),
     verification_input: str = Query(default=""),
     x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
     user_id: int = Depends(require_group_member),
@@ -1040,10 +1039,6 @@ async def signup_account(
     client: TelethonClientWarper = Depends(get_telethon_client),
 ) -> dict[str, Any]:
     """注册账户"""
-    username = await client.get_user_name(user_id, need_username=True)
-    if not username or username is False:
-        return {"success": False, "message": "请先设置 Telegram 用户名后再注册。"}
-
     account_service = AccountService(request.app, session)
 
     server_repo = ServerRepository(session)
@@ -1060,7 +1055,7 @@ async def signup_account(
         client=client,
         operation=lambda: account_service.register(
             user_id,
-            username,
+            media_name,
             server_id,
             emit_receipt=False,
             verification_input=verification_input,
@@ -1085,6 +1080,21 @@ async def toggle_account_nsfw(
     if not result.success:
         return {"success": False, "message": result.message}
     return {"success": True, "message": result.message}
+
+
+@router.post("/accounts/{server_id}/rename", response_model=ToggleResponse)
+async def rename_account(
+    request: Request,
+    server_id: int,
+    body: MediaNameUpdateDto,
+    user_id: int = Depends(require_owned_media_account),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, bool | str]:
+    """修改媒体账号的登录用户名"""
+    result = await AccountService(request.app, session).rename_account(
+        user_id, server_id, body.media_name
+    )
+    return {"success": result.success, "message": result.message}
 
 
 @router.post("/accounts/{server_id}/reset_password", response_model=ToggleResponse)

@@ -17,6 +17,7 @@ const DISCOUNT_SCOPES = [
   { value: 'points_discount_apply_renew', label: '续期（含自动）' },
   { value: 'points_discount_apply_generate_code', label: '生成激活码' },
   { value: 'points_discount_apply_request', label: '按比例计价的求片' },
+  { value: 'points_discount_apply_rename', label: '按比例计价的改名' },
   { value: 'points_discount_apply_traffic_pack', label: '按比例计价的流量包' },
 ] as const
 type DiscountScope = (typeof DISCOUNT_SCOPES)[number]['value']
@@ -52,6 +53,7 @@ const state = useSystemForm(
         points_discount_apply_renew: scopes.includes('points_discount_apply_renew'),
         points_discount_apply_generate_code: scopes.includes('points_discount_apply_generate_code'),
         points_discount_apply_request: scopes.includes('points_discount_apply_request'),
+        points_discount_apply_rename: scopes.includes('points_discount_apply_rename'),
         points_discount_apply_traffic_pack: scopes.includes('points_discount_apply_traffic_pack'),
       },
     }),
@@ -120,6 +122,11 @@ const discountStatus = computed(() => {
           title="求片"
           subtitle="关闭后只有免费求片可用，已预留的积分仍会退还"
         />
+        <SystemSwitch
+          setting="enable_points_rename"
+          title="修改用户名"
+          subtitle="关闭后只有免费改名可用"
+        />
         <SystemSwitch setting="enable_points_generate_code" title="生成激活码" />
         <SystemSwitch
           setting="enable_points_traffic_pack"
@@ -130,7 +137,7 @@ const discountStatus = computed(() => {
 
       <AppSection
         title="续期与注册价格"
-        footer="求片和流量包的价格在各媒体服务器的「功能」里单独设置。"
+        footer="求片、改名和流量包的价格在各媒体服务器的「功能」里单独设置。"
       >
         <SelectField
           v-model="state.form.points_renew_mode"

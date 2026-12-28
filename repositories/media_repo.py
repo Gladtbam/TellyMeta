@@ -191,10 +191,20 @@ class MediaRepository:
         await self.session.refresh(media_user)
         return media_user
 
+    async def set_media_name(
+        self, account: MediaUser, media_name: str, *, use_free_rename: bool = False
+    ) -> None:
+        """保存媒体账号的新用户名，并按需用掉免费改名机会"""
+        account.media_name = media_name
+        if use_free_rename:
+            account.free_rename = False
+        await self.session.commit()
+
     async def lock_all_accounts(self, now: datetime) -> list[tuple[int, int, str]]:
         """将全部媒体账号置为安全锁定，并标记为等待外部媒体服务器执行
 
-        已锁定的账号保留原锁定时间，但会重新执行一次外部禁用。
+        新锁定的账号获得一次免费改名；已锁定的账号保留原锁定时间，也不会再次获得，
+        但会重新执行一次外部禁用。
 
         Returns:
             本次新锁定账号的 ``(user_id, server_id, media_name)`` 列表。
@@ -202,7 +212,7 @@ class MediaRepository:
         newly_locked = await self.session.execute(
             update(MediaUser)
             .where(MediaUser.security_locked_at.is_(None))
-            .values(security_locked_at=now)
+            .values(security_locked_at=now, free_rename=True)
             .returning(MediaUser.id, MediaUser.server_id, MediaUser.media_name)
             .execution_options(synchronize_session=False)
         )

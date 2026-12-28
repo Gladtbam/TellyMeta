@@ -43,6 +43,9 @@ export interface ServerForm {
   request_points_mode: PointsMode
   request_points_fixed: number | null
   request_points_ratio: number | null
+  rename_points_mode: PointsMode
+  rename_points_fixed: number | null
+  rename_points_ratio: number | null
   enable_watch_time: boolean
   enable_watch_time_renewal: boolean
   renewal_threshold_hours: number | null
@@ -112,6 +115,9 @@ export function newServerForm(): ServerForm {
     request_points_mode: 'fixed',
     request_points_fixed: 0,
     request_points_ratio: 0,
+    rename_points_mode: 'ratio',
+    rename_points_fixed: 0,
+    rename_points_ratio: 0.2,
     enable_watch_time: true,
     enable_watch_time_renewal: false,
     renewal_threshold_hours: 0,
@@ -159,6 +165,9 @@ export function toServerForm(server: ServerConfig): ServerForm {
     request_points_mode: server.request_points_mode as PointsMode,
     request_points_fixed: server.request_points_fixed,
     request_points_ratio: server.request_points_ratio,
+    rename_points_mode: server.rename_points_mode as PointsMode,
+    rename_points_fixed: server.rename_points_fixed,
+    rename_points_ratio: server.rename_points_ratio,
     enable_watch_time: server.enable_watch_time,
     enable_watch_time_renewal: server.enable_watch_time_renewal,
     renewal_threshold_hours: scale(server.watch_time_renewal_threshold_seconds, SECONDS_PER_HOUR),
@@ -235,6 +244,9 @@ export function toCreatePayload(form: ServerForm): Partial<ServerCreate> {
         request_points_mode: form.request_points_mode,
         request_points_fixed: form.request_points_fixed ?? 0,
         request_points_ratio: form.request_points_ratio ?? 0,
+        rename_points_mode: form.rename_points_mode,
+        rename_points_fixed: form.rename_points_fixed ?? 0,
+        rename_points_ratio: form.rename_points_ratio ?? 0,
         enable_watch_time: form.enable_watch_time,
         enable_watch_time_renewal: form.enable_watch_time_renewal,
         watch_time_renewal_threshold_seconds: Math.round((form.renewal_threshold_hours ?? 0) * SECONDS_PER_HOUR),

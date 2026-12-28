@@ -1,4 +1,4 @@
-from typing import override
+from typing import Any, override
 
 import httpx2
 from loguru import logger
@@ -140,6 +140,10 @@ class EmbyClient(
             logger.warning("获取 Emby 项目 {} 信息失败: {}", item_id, response)
             return None
         return response.Items[0]
+
+    @override
+    async def _update_user(self, user_id: str, user: dict[str, Any]) -> None:
+        await self.post(f"/Users/{user_id}", json=user)
 
     @override
     async def list_users(self) -> list[UserDto]:

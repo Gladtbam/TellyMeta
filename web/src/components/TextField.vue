@@ -58,6 +58,8 @@ watchPostEffect(() => {
         :required="required"
         autocomplete="off"
         autocapitalize="off"
+        :autocorrect="code ? 'off' : undefined"
+        :spellcheck="!code"
         @input="clearError"
         @invalid="onInvalid"
       />

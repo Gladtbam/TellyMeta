@@ -151,6 +151,9 @@ class ServerDto(BaseModel):
     request_points_mode: str = "fixed"
     request_points_fixed: int = Field(default=0, ge=0)
     request_points_ratio: float = Field(default=0.0, ge=0.0)
+    rename_points_mode: str = "ratio"
+    rename_points_fixed: int = Field(default=0, ge=0)
+    rename_points_ratio: float = Field(default=0.2, ge=0.0)
     allow_nfo: bool = True
     enable_mkv_process: bool = True
     enable_llm_translate: bool = True
@@ -208,6 +211,9 @@ class ServerCreate(BaseModel):
     request_points_mode: Literal["fixed", "ratio"] = "fixed"
     request_points_fixed: int = Field(default=0, ge=0)
     request_points_ratio: float = Field(default=0.0, ge=0.0)
+    rename_points_mode: Literal["fixed", "ratio"] = "ratio"
+    rename_points_fixed: int = Field(default=0, ge=0)
+    rename_points_ratio: float = Field(default=0.2, ge=0.0)
     allow_nfo: bool = True
     enable_mkv_process: bool = True
     enable_llm_translate: bool = True
@@ -271,6 +277,9 @@ class ServerUpdate(BaseModel):
     request_points_mode: Literal["fixed", "ratio"] | None = None
     request_points_fixed: int | None = Field(default=None, ge=0)
     request_points_ratio: float | None = Field(default=None, ge=0.0)
+    rename_points_mode: Literal["fixed", "ratio"] | None = None
+    rename_points_fixed: int | None = Field(default=None, ge=0)
+    rename_points_ratio: float | None = Field(default=None, ge=0.0)
     allow_nfo: bool | None = None
     enable_mkv_process: bool | None = None
     enable_llm_translate: bool | None = None
@@ -330,6 +339,7 @@ class SystemConfigResponse(BaseModel):
     enable_points_register: bool = True
     enable_points_renew: bool = True
     enable_points_request: bool = True
+    enable_points_rename: bool = True
     enable_points_generate_code: bool = True
     enable_points_traffic_pack: bool = True
     enable_points_spam: bool = True
@@ -356,6 +366,7 @@ class SystemConfigResponse(BaseModel):
     points_discount_apply_renew: bool = True
     points_discount_apply_generate_code: bool = False
     points_discount_apply_request: bool = False
+    points_discount_apply_rename: bool = False
     points_discount_apply_traffic_pack: bool = False
     points_discount_pin_announcement: bool = False
     points_discount_pin_notify: bool = True
@@ -437,6 +448,7 @@ class PointsConfigUpdateDto(BaseModel):
     points_discount_apply_renew: bool = True
     points_discount_apply_generate_code: bool = False
     points_discount_apply_request: bool = False
+    points_discount_apply_rename: bool = False
     points_discount_apply_traffic_pack: bool = False
     points_discount_pin_announcement: bool = False
     points_discount_pin_notify: bool = True
@@ -512,6 +524,7 @@ class ToggleResponse(BaseModel):
     message: str | None = None
     dm_delivered: bool | None = None
     one_time_result: str | None = None
+    needs_media_name: bool = False  # 兑换的是注册码，需要先填写用户名
 
 
 # --- Admin & Topic Models (管理员与话题) ---
@@ -816,6 +829,12 @@ class SecurityLockStatusDto(BaseModel):
     pending: int
 
 
+class MediaNameUpdateDto(BaseModel):
+    """修改媒体账号用户名的请求体"""
+
+    media_name: str
+
+
 class AutoRenewToggleDto(BaseModel):
     """媒体账号自动续期开关切换请求体"""
 
@@ -855,6 +874,10 @@ class MediaAccountDto(BaseModel):
     request_points_mode: str = "fixed"
     request_points_cost: int = 0
     base_request_points_cost: int = 0
+    rename_open: bool = True
+    rename_points_cost: int = 0
+    base_rename_points_cost: int = 0
+    free_rename: bool = False  # 本次改名使用安全锁定后的免费机会
     tos: str | None = None
     allow_nfo: bool = True
     enable_watch_time: bool = True
@@ -924,6 +947,7 @@ class PointsDiscountInfoDto(BaseModel):
     apply_renew: bool = True
     apply_generate_code: bool = False
     apply_request: bool = False
+    apply_rename: bool = False
     apply_traffic_pack: bool = False
 
 
@@ -970,7 +994,6 @@ class UserInfoDto(BaseModel):
     )
     is_admin: bool = False
     is_group_member: bool = False
-    has_username: bool = False
     cycle_watch_time_seconds: int = 0
     total_watch_time_seconds: int = 0
     enable_points: bool = True
@@ -979,6 +1002,7 @@ class UserInfoDto(BaseModel):
     enable_points_register: bool = True
     enable_points_renew: bool = True
     enable_points_request: bool = True
+    enable_points_rename: bool = True
     enable_points_generate_code: bool = True
     enable_points_traffic_pack: bool = True
     enable_points_spam: bool = True

@@ -7,6 +7,7 @@ import contextlib
 import re
 import uuid
 from typing import Any
+from weakref import WeakValueDictionary
 
 # 匹配 Emby/Jellyfin Authorization 请求头中的 Token 字段（group(1) 为双引号包裹值，group(2) 为未加引号值）
 AUTH_TOKEN_RE = re.compile(
@@ -16,6 +17,11 @@ AUTH_TOKEN_RE = re.compile(
 
 # 媒体账号级进程内互斥锁表：若与服务器心跳锁嵌套，调用方必须先获取账号锁再获取心跳锁
 _ACCOUNT_LOCKS: dict[tuple[int, int], asyncio.Lock] = {}
+
+# 用户名级互斥锁表：用户名由用户任意填写，无人使用的锁会自动移除；须在账号锁之后获取
+_MEDIA_NAME_LOCKS: WeakValueDictionary[tuple[int, str], asyncio.Lock] = (
+    WeakValueDictionary()
+)
 
 
 def clean_str(value: Any, *, empty_markers: tuple[str, ...] = ()) -> str | None:
@@ -52,6 +58,21 @@ def get_account_lock(user_id: int, server_id: int) -> asyncio.Lock:
         lock = asyncio.Lock()
         _ACCOUNT_LOCKS[key] = lock
     return lock
+
+
+def get_media_name_lock(server_id: int, media_name: str) -> asyncio.Lock:
+    """获取同一服务器上某个用户名的串行化异步锁，忽略大小写。
+
+    注册与改名从检查用户名到保存结果期间都要持有，否则两人同时使用同一个用户名时，
+    后一次失败的清理可能误删前一人的账号。
+
+    Args:
+        server_id: 媒体服务器实例 ID。
+        media_name: 准备使用的用户名。
+    """
+    return _MEDIA_NAME_LOCKS.setdefault(
+        (server_id, media_name.casefold()), asyncio.Lock()
+    )
 
 
 def expand_media_id_candidates(raw_media_id: str) -> list[str]:

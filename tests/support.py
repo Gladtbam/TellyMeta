@@ -179,6 +179,8 @@ class FakeMediaServer:
             "HasConfiguredPassword": True,
             "password": "original",
             "token": "session-token",
+            # 含一项数据模型中没有的字段，用来发现丢失的设置
+            "Configuration": {"SubtitleMode": "Always", "FutureOption": "kept"},
             "Policy": {
                 "IsAdministrator": admin,
                 "IsDisabled": disabled,
@@ -270,7 +272,7 @@ class FakeMediaServer:
 
         match = re.match(r"/Users/([^/]+)", path)
         media_id = match[1] if match else ""
-        if path == "/Users/Password":
+        if path in ("/Users", "/Users/Password"):
             media_id = request.url.params["userId"]
         key = self._key(media_id)
         if key not in self.users:
@@ -319,8 +321,7 @@ class FakeMediaServer:
             return self._route_devices(request)
         if method == "POST" and path == "/Users/New":
             name = json.loads(request.content)["Name"]
-            names = {str(user["Name"]).casefold() for user in self.users.values()}
-            if name.casefold() in names:
+            if self._is_name_taken(name):
                 return httpx2.Response(400, text="A user with the name already exists.")
             created = self.add_user(name)
             return _json(self._dto(self.user(created)))
@@ -350,6 +351,23 @@ class FakeMediaServer:
             )
         return None
 
+    def _is_name_taken(self, name: str, *, by_other_than: str = "") -> bool:
+        return any(
+            str(user["Name"]).casefold() == name.casefold()
+            for key, user in self.users.items()
+            if key != by_other_than
+        )
+
+    def _update_user(self, key: str, body: dict[str, Any]) -> httpx2.Response:
+        """与真实服务器一样先改名，再用提交的内容覆盖用户设置。"""
+        if self._is_name_taken(body["Name"], by_other_than=key):
+            return httpx2.Response(400, text="A user with the name already exists.")
+        self.users[key]["Name"] = body["Name"]
+        if not body.get("Configuration"):
+            return httpx2.Response(500)
+        self.users[key]["Configuration"] = body["Configuration"]
+        return httpx2.Response(204)
+
     def _route_user(self, key: str, request: httpx2.Request) -> httpx2.Response:
         user, method, path = self.users[key], request.method, request.url.path
         if method == "GET":
@@ -358,6 +376,9 @@ class FakeMediaServer:
             del self.users[key]
             return httpx2.Response(204)
         body = json.loads(request.content or b"null")
+        # Emby 与 Jellyfin 修改用户资料的接口地址不同
+        if path == ("/Users" if self.kind == "jellyfin" else f"/Users/{user['Id']}"):
+            return self._update_user(key, body)
         if path.endswith("Password"):
             user.update(password=body["NewPw"], token=None)
             return httpx2.Response(204)

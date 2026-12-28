@@ -53,6 +53,7 @@ class ScoreReason(StrEnum):
     GENERATE_CODE = "generate_code"
     TRAFFIC_PACK = "traffic_pack"
     REQUEST = "request"
+    RENAME = "rename"
 
 
 class RegistrationMode(StrEnum):
@@ -188,6 +189,16 @@ class ServerInstance(Base):
     )
     request_points_ratio: Mapped[float] = mapped_column(
         Float, default=0.0, server_default=text("0.0"), nullable=False
+    )
+    # 修改用户名的定价，默认为续期价格的 20%
+    rename_points_mode: Mapped[str] = mapped_column(
+        String(16), default="ratio", server_default=text("'ratio'"), nullable=False
+    )
+    rename_points_fixed: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    rename_points_ratio: Mapped[float] = mapped_column(
+        Float, default=0.2, server_default=text("0.2"), nullable=False
     )
     allow_nfo: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=text("true")
@@ -354,6 +365,10 @@ class MediaUser(Base):
         UTCDateTime, nullable=True
     )
     security_lock_pending: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    # 安全锁定时发放的一次免费改名，解锁后仍可使用，用掉后清除
+    free_rename: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False
     )
     # 管理员单独停用，仅能由管理员恢复；不影响有效期，也不会触发删号

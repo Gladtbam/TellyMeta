@@ -235,7 +235,7 @@ class TelegramRepository:
         """获取续费/注册所需积分（支持固定积分、动态中位数及限时折扣）。
 
         Args:
-            scope: 可选折扣作用域（``register`` / ``renew`` / ``generate_code`` / ``request`` / ``traffic_pack``）；
+            scope: 可选折扣作用域（``register`` / ``renew`` / ``generate_code`` / ``request`` / ``rename`` / ``traffic_pack``）；
                 为 ``None`` 时返回未打折的基础续费积分。
 
         Returns:

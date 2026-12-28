@@ -13,10 +13,10 @@ from httpx2 import (
 from loguru import logger
 
 from clients.media_service import MediaService
-from core.media_utils import get_account_lock
+from core.media_utils import get_account_lock, get_media_name_lock
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local, utc_now
-from models.orm import RegistrationMode, ScoreReason
+from models.orm import RegistrationMode, ScoreReason, ServerInstance
 from models.user_policy import (
     build_default_user_policy_patch,
     merge_user_policy,
@@ -25,6 +25,11 @@ from models.user_policy import (
 from repositories.config_repo import ConfigRepository
 from services.accounts.external_verification import ExternalVerification
 from services.accounts.login_info import render_login_info
+from services.accounts.media_name import (
+    MEDIA_NAME_REQUIRED,
+    is_same_media_name,
+    normalize_media_name,
+)
 from services.accounts.permissions import AccountPermissions
 from services.job_schedule import schedule_account_lifecycle_jobs
 from services.notification_renderer import (
@@ -48,7 +53,7 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
     async def register(
         self,
         user_id: int,
-        username: str | Literal[False] | None,
+        media_name: str,
         server_id: int,
         skip_checks: bool = False,
         *,
@@ -59,55 +64,74 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
 
         Args:
             user_id (int): 用户的 Telegram ID。
-            username (str | Literal[False] | None): 用户的 Telegram 用户名（为空或 ``False`` 时拒绝注册）。
+            media_name (str): 用户为新账号填写的登录用户名。
             server_id (int): 目标媒体服务器 ID。
             skip_checks (bool): 是否跳过注册模式及余额前置校验（激活码注册时为 ``True``）。
             emit_receipt (bool): 是否通过统一通知管线发射脱敏自助注册回执（同步敏感弹窗通道调用时可置 ``False``）。
             verification_input (str): 外部验证模式下用户填写的验证码或链接。
 
         Returns:
-            注册结果 ``Result``（成功时包含外部账号初始密码提示）。
+            注册结果 ``Result``（成功时包含外部账号初始密码提示）；没有填写用户名时
+            ``extra_data`` 为 ``MEDIA_NAME_REQUIRED``。
         """
         # 同一成员可能同时点击注册与兑换注册码，两次创建会互相把对方的账号当成残留清理
         async with get_account_lock(user_id, server_id):
             await self.media_repo.end_clean_read_tx()
-            return await self._register(
-                user_id,
-                username,
-                server_id,
-                skip_checks,
-                emit_receipt=emit_receipt,
-                verification_input=verification_input,
-            )
+            server = await self.server_repo.get_by_id(server_id)
+            if not server or not server.is_enabled:
+                return Result(False, "该服务器不存在或已停用。")
+
+            if await self.media_repo.get_by_id(user_id, server_id):
+                return Result(
+                    False,
+                    TelegramMessage.render_markdown(
+                        t"您已经在 **{server.name}** 注册过了，无需重复注册。"
+                    ),
+                )
+
+            media_service: MediaService | None = self.media_clients.get(server_id)
+            if not media_service:
+                return Result(False, "服务器连接实例未找到，请联系管理员。")
+
+            if not media_name.strip():
+                return Result(False, "请填写用户名。", extra_data=MEDIA_NAME_REQUIRED)
+            try:
+                name = normalize_media_name(media_name)
+            except ValueError as exc:
+                return Result(False, str(exc))
+
+            async with get_media_name_lock(server_id, name):
+                return await self._register(
+                    user_id,
+                    name,
+                    server,
+                    media_service,
+                    skip_checks,
+                    emit_receipt=emit_receipt,
+                    verification_input=verification_input,
+                )
 
     async def _register(
         self,
         user_id: int,
-        username: str | Literal[False] | None,
-        server_id: int,
+        media_name: str,
+        server: ServerInstance,
+        media_service: MediaService,
         skip_checks: bool,
         *,
         emit_receipt: bool,
         verification_input: str,
     ) -> Result:
-        if not username:
-            return Result(False, "请先设置 Telegram 用户名，然后再尝试注册。")
-
-        server = await self.server_repo.get_by_id(server_id)
-        if not server or not server.is_enabled:
-            return Result(False, "该服务器不存在或已停用。")
-
-        if await self.media_repo.get_by_id(user_id, server_id):
-            return Result(
-                False,
-                TelegramMessage.render_markdown(
-                    t"您已经在 **{server.name}** 注册过了，无需重复注册。"
-                ),
-            )
-
-        media_service: MediaService | None = self.media_clients.get(server_id)
-        if not media_service:
-            return Result(False, "服务器连接实例未找到，请联系管理员。")
+        server_id = server.id
+        if not skip_checks and server.registration_mode == RegistrationMode.CLOSE:
+            return Result(False, "该服务器当前未开放注册。")
+        # 先确认用户名可用，再扣除积分、名额或占用验证码
+        try:
+            is_taken = await self._find_media_id(media_service, media_name) is not None
+        except HTTPError, ValueError:
+            return Result(False, "暂时无法连接媒体服务器，请稍后重试。")
+        if is_taken:
+            return Result(False, f"用户名 {media_name} 已被使用，请换一个。")
 
         mode = server.registration_mode
         server_name = server.name
@@ -162,23 +186,8 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
             return Result(False, "该服务器当前未开放注册。")
 
         created_media_id: str | None = None
-        is_name_free = False
         try:
-            if await self._find_media_id(media_service, username) is not None:
-                await self._rollback_registration_cost(
-                    user_id,
-                    server_id,
-                    server_name,
-                    reserved_score,
-                    reserved_count,
-                    reserved_verification,
-                )
-                return Result(
-                    False,
-                    f"媒体服务器上已有名为 {username} 的账号，无法注册，请联系管理员。",
-                )
-            is_name_free = True
-            media_user_dto, pw = await media_service.create(username)
+            media_user_dto, pw = await media_service.create(media_name)
             if not media_user_dto or not media_user_dto.Id or pw is None:
                 await self._rollback_registration_cost(
                     user_id,
@@ -219,31 +228,31 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
                 user_id=user_id,
                 server_id=server_id,
                 media_id=media_user_id,
-                media_name=username,
+                media_name=media_name,
                 expiry_months=self._get_server_expiry_months(server),
                 now=reg_now,
             )
         except Exception as e:  # pylint: disable=broad-exception-caught
-            logger.error("{}: {} 注册失败: {}", username, user_id, e)
+            logger.error("{}: {} 注册失败: {}", media_name, user_id, e)
             await self.media_repo.session.rollback()
 
             cleanup_ok = True
-            if created_media_id is None and is_name_free:
+            if created_media_id is None:
                 try:
                     created_media_id = await self._find_unconfirmed_account(
-                        media_service, username, e
+                        media_service, server_id, media_name, e
                     )
                 except (HTTPError, ValueError) as lookup_err:
                     cleanup_ok = False
                     logger.critical(
                         "无法确认外部账户是否已创建，请管理员核对: server_id={}, username={}, err={}",
                         server_id,
-                        username,
+                        media_name,
                         lookup_err,
                     )
             if created_media_id is not None:
                 cleanup_ok = await self._cleanup_orphan_media_user(
-                    media_service, server_id, user_id, username, created_media_id
+                    media_service, server_id, user_id, media_name, created_media_id
                 )
 
             await self._rollback_registration_cost(
@@ -277,7 +286,7 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
                 SelfActionReceiptPayload(
                     action_type="register",
                     server_name=server.name,
-                    media_name=str(username),
+                    media_name=media_name,
                     expires_at=media_user.expires_at,
                     cost_score=reserved_score,
                     economy=EffectiveEconomyContext.from_cache(server),
@@ -292,7 +301,7 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
             TelegramMessage.render_markdown(t"""\
             🎉 **注册成功！**
 
-            {render_login_info(server, username, pw):raw}
+            {render_login_info(server, media_name, pw):raw}
 
             有效期至: {format_local(media_user.expires_at, "%Y-%m-%d")}
             请尽快登录并修改密码，祝您观影愉快！
@@ -381,21 +390,27 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
 
     @staticmethod
     async def _find_media_id(media_service: MediaService, username: str) -> str | None:
-        """按用户名查找外部账号，忽略大小写。"""
+        """按用户名查找外部账号。"""
         for user in await media_service.list_users():
-            if str(user.Name).casefold() == username.casefold():
+            if is_same_media_name(user.Name, username):
                 return str(user.Id)
         return None
 
     async def _find_unconfirmed_account(
-        self, media_service: MediaService, username: str, error: Exception
+        self,
+        media_service: MediaService,
+        server_id: int,
+        username: str,
+        error: Exception,
     ) -> str | None:
         """创建请求没有得到确认时，查找媒体服务器实际上是否已建好账号。
 
-        创建前已确认该用户名未被占用，因此查到的账号就是本次创建的。
+        创建前已确认该用户名未被占用，因此查到的账号就是本次创建的；唯一的例外是其他用户的
+        改名请求延迟生效，这类账号在本地已有记录。
 
         Args:
             media_service: 目标媒体服务器客户端。
+            server_id: 目标媒体服务器 ID。
             username: 本次注册使用的用户名。
             error: 创建过程抛出的异常。
         """
@@ -414,7 +429,8 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
             if attempt:
                 await asyncio.sleep(_CREATED_LOOKUP_INTERVAL_SECONDS)
             if media_id := await self._find_media_id(media_service, username):
-                return media_id
+                owner = await self.media_repo.find_user_id(server_id, media_id)
+                return media_id if owner is None else None
         return None
 
     async def _cleanup_orphan_media_user(

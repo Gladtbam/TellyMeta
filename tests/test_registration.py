@@ -340,7 +340,7 @@ async def test_existing_media_account_is_left_alone(env: AppEnv):
 
     result = await env.account_call("register", 9, "nine", server_id)
 
-    assert "已有名为 nine 的账号" in result.message
+    assert result.message == "用户名 nine 已被使用，请换一个。"
     assert media.can_login(media_id)
     async with async_session() as session:
         server = await session.get(ServerInstance, server_id)

@@ -26,6 +26,7 @@ class ConfigRepository:
         "enable_points_register": ("points:enable_register", "积分自注册"),
         "enable_points_renew": ("points:enable_renew", "积分续期"),
         "enable_points_request": ("points:enable_request", "积分求片"),
+        "enable_points_rename": ("points:enable_rename", "积分改名"),
         "enable_points_generate_code": (
             "points:enable_generate_code",
             "积分生成激活码",
@@ -76,6 +77,7 @@ class ConfigRepository:
     KEY_ENABLE_POINTS_REGISTER = "points:enable_register"
     KEY_ENABLE_POINTS_RENEW = "points:enable_renew"
     KEY_ENABLE_POINTS_REQUEST = "points:enable_request"
+    KEY_ENABLE_POINTS_RENAME = "points:enable_rename"
     KEY_ENABLE_POINTS_GENERATE_CODE = "points:enable_generate_code"
     KEY_ENABLE_POINTS_TRAFFIC_PACK = "points:enable_traffic_pack"
     KEY_ENABLE_POINTS_SPAM = "points:enable_spam"
@@ -99,6 +101,7 @@ class ConfigRepository:
     KEY_POINTS_DISCOUNT_APPLY_RENEW = "points:discount_apply_renew"
     KEY_POINTS_DISCOUNT_APPLY_GENERATE_CODE = "points:discount_apply_generate_code"
     KEY_POINTS_DISCOUNT_APPLY_REQUEST = "points:discount_apply_request"
+    KEY_POINTS_DISCOUNT_APPLY_RENAME = "points:discount_apply_rename"
     KEY_POINTS_DISCOUNT_APPLY_TRAFFIC_PACK = "points:discount_apply_traffic_pack"
     KEY_POINTS_DISCOUNT_PIN_ANNOUNCEMENT = "points:discount_pin_announcement"
     KEY_POINTS_DISCOUNT_PIN_NOTIFY = "points:discount_pin_notify"
@@ -258,6 +261,7 @@ class ConfigRepository:
             cls.KEY_ENABLE_POINTS_REGISTER: "true",
             cls.KEY_ENABLE_POINTS_RENEW: "true",
             cls.KEY_ENABLE_POINTS_REQUEST: "true",
+            cls.KEY_ENABLE_POINTS_RENAME: "true",
             cls.KEY_ENABLE_POINTS_GENERATE_CODE: "true",
             cls.KEY_ENABLE_POINTS_TRAFFIC_PACK: "true",
             cls.KEY_ENABLE_POINTS_SPAM: "true",
@@ -280,6 +284,7 @@ class ConfigRepository:
             cls.KEY_POINTS_DISCOUNT_APPLY_RENEW: "true",
             cls.KEY_POINTS_DISCOUNT_APPLY_GENERATE_CODE: "false",
             cls.KEY_POINTS_DISCOUNT_APPLY_REQUEST: "false",
+            cls.KEY_POINTS_DISCOUNT_APPLY_RENAME: "false",
             cls.KEY_POINTS_DISCOUNT_APPLY_TRAFFIC_PACK: "false",
             cls.KEY_POINTS_DISCOUNT_PIN_ANNOUNCEMENT: "false",
             cls.KEY_POINTS_DISCOUNT_PIN_NOTIFY: "true",
@@ -584,6 +589,9 @@ class ConfigRepository:
             "points_discount_apply_request": (
                 source.get(cls.KEY_POINTS_DISCOUNT_APPLY_REQUEST, "false") == "true"
             ),
+            "points_discount_apply_rename": (
+                source.get(cls.KEY_POINTS_DISCOUNT_APPLY_RENAME, "false") == "true"
+            ),
             "points_discount_apply_traffic_pack": (
                 source.get(cls.KEY_POINTS_DISCOUNT_APPLY_TRAFFIC_PACK, "false")
                 == "true"
@@ -703,7 +711,7 @@ class ConfigRepository:
         return cls._POINTS_SUB_SWITCH_LABELS.get(sub_key)
 
     async def get_effective_points_switches(self) -> dict[str, bool]:
-        """获取 9 项积分细粒度子开关经过总开关一票否决后的实际生效状态字典。
+        """获取各项积分细粒度子开关经过总开关一票否决后的实际生效状态字典。
 
         Returns:
             以字段名（如 ``enable_points_checkin``）为键、生效布尔值为值的字典
@@ -744,6 +752,7 @@ class ConfigRepository:
             self.KEY_POINTS_DISCOUNT_APPLY_RENEW,
             self.KEY_POINTS_DISCOUNT_APPLY_GENERATE_CODE,
             self.KEY_POINTS_DISCOUNT_APPLY_REQUEST,
+            self.KEY_POINTS_DISCOUNT_APPLY_RENAME,
             self.KEY_POINTS_DISCOUNT_APPLY_TRAFFIC_PACK,
             self.KEY_POINTS_DISCOUNT_PIN_ANNOUNCEMENT,
             self.KEY_POINTS_DISCOUNT_PIN_NOTIFY,

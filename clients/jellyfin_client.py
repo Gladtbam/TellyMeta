@@ -1,4 +1,4 @@
-from typing import override
+from typing import Any, override
 
 from loguru import logger
 from pydantic import TypeAdapter
@@ -145,6 +145,10 @@ class JellyfinClient(
             logger.warning("获取 Jellyfin 项目 {} 信息失败: {}", item_id, response)
             return None
         return response.Items[0]
+
+    @override
+    async def _update_user(self, user_id: str, user: dict[str, Any]) -> None:
+        await self.post("/Users", params={"userId": user_id}, json=user)
 
     @override
     async def list_users(self) -> list[UserDto]:

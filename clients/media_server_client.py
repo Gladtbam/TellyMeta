@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import secrets
 import string
+from abc import abstractmethod
 from collections.abc import AsyncGenerator
 from typing import Any, ClassVar, override
 
@@ -136,6 +137,26 @@ class MediaServerClient[
         return await self.get(  # type: ignore[return-value]
             f"/Users/{user_id}", response_model=self._user_model
         )
+
+    @override
+    async def rename_user(self, user_id: str, name: str) -> None:
+        """修改登录用户名。
+
+        接口会用提交的内容覆盖整份用户资料，因此读取后只改用户名，其余原样提交，
+        避免清空用户的播放与字幕偏好。
+
+        Raises:
+            ValueError: 用户不存在时抛出。
+        """
+        user = await self.get(f"/Users/{user_id}", parser=lambda data: data)
+        if not user:
+            raise ValueError(f"未找到用户 {user_id}，无法改名")
+        await self._update_user(user_id, {**user, "Name": name})
+
+    @abstractmethod
+    async def _update_user(self, user_id: str, user: dict[str, Any]) -> None:
+        """提交整份用户资料。"""
+        raise NotImplementedError
 
     @override
     async def ban_or_unban(self, user_id: str, is_ban: bool = True) -> None:

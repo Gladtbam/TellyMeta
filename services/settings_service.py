@@ -629,6 +629,7 @@ class SettingsServices:
                     payload.points_discount_apply_renew,
                     payload.points_discount_apply_generate_code,
                     payload.points_discount_apply_request,
+                    payload.points_discount_apply_rename,
                     payload.points_discount_apply_traffic_pack,
                 )
             ):
@@ -683,6 +684,9 @@ class SettingsServices:
             ),
             ConfigRepository.KEY_POINTS_DISCOUNT_APPLY_REQUEST: (
                 "true" if payload.points_discount_apply_request else "false"
+            ),
+            ConfigRepository.KEY_POINTS_DISCOUNT_APPLY_RENAME: (
+                "true" if payload.points_discount_apply_rename else "false"
             ),
             ConfigRepository.KEY_POINTS_DISCOUNT_APPLY_TRAFFIC_PACK: (
                 "true" if payload.points_discount_apply_traffic_pack else "false"

@@ -5,20 +5,23 @@ import { call } from '@/api/client'
 import type { AvailableServer, UserInfo } from '@/api/types'
 import { useAction } from '@/lib/action'
 import { showCredentialResult } from '@/lib/credentials'
-import { showToast } from '@/lib/feedback'
+import { findInvalidControl } from '@/lib/form'
 import { activeDiscount, me } from '@/stores/me'
 import AppCell from './AppCell.vue'
 import AppSection from './AppSection.vue'
 import BottomSheet from './BottomSheet.vue'
+import MediaNameField from './MediaNameField.vue'
 import PriceTag from './PriceTag.vue'
 import ServerTypeCell from './ServerTypeCell.vue'
+import TextField from './TextField.vue'
 
 const props = defineProps<{ server: AvailableServer | null; user: UserInfo }>()
 const open = defineModel<boolean>({ required: true })
 
+const name = ref('')
 const verification = ref('')
 watch(open, (isOpen) => {
-  if (isOpen) verification.value = ''
+  if (isOpen) name.value = verification.value = ''
 })
 
 const discount = computed(() => (activeDiscount.value?.apply_register ? activeDiscount.value : null))
@@ -28,20 +31,20 @@ const blocker = computed(() => {
   if (!props.server) return ''
   if (!props.server.can_register) return props.server.reason || '当前未开放注册'
   if (!props.user.is_group_member) return '请先加入群组后再注册'
-  if (!props.user.has_username) return '请先在 Telegram 中设置用户名'
   return ''
 })
 
+const root = ref<HTMLFormElement | null>(null)
 const { busy, run } = useAction()
 function signup() {
   const server = props.server
-  if (!server) return
-  const input = verification.value.trim()
-  if (server.has_external_verification && !input) return showToast('请先填写验证信息')
+  if (!server || blocker.value) return
+  const control = root.value && findInvalidControl(root.value)
+  if (control) return control.focus()
   void run('signup', async () => {
     const result = await call('post', '/api/miniapp/signup/{server_id}', {
       path: { server_id: server.server_id },
-      query: { verification_input: input || undefined },
+      query: { media_name: name.value, verification_input: verification.value.trim() || undefined },
       idempotent: true,
     })
     open.value = false
@@ -53,7 +56,7 @@ function signup() {
 
 <template>
   <BottomSheet v-model="open" :title="server ? `注册 ${server.server_name}` : ''">
-    <template v-if="server">
+    <form v-if="server" ref="root" class="stack" novalidate @submit.prevent="signup">
       <AppSection>
         <ServerTypeCell :type="server.server_type" />
         <AppCell title="服务地址" :subtitle="server.server_url" />
@@ -76,20 +79,20 @@ function signup() {
       <AppSection v-if="blocker">
         <p class="notice notice--warn"><TriangleAlert :size="20" aria-hidden="true" />{{ blocker }}</p>
       </AppSection>
-      <AppSection v-else-if="server.has_external_verification" title="身份验证">
-        <div class="field">
-          <label class="field__label" for="signup-verification">验证码或邀请链接后缀</label>
-          <input
-            id="signup-verification"
+      <template v-else>
+        <AppSection title="新账号" :footer="`用来登录 ${server.server_type}，和 Telegram 用户名无关，以后可以修改。`">
+          <MediaNameField v-model="name" />
+        </AppSection>
+        <AppSection v-if="server.has_external_verification" title="身份验证">
+          <TextField
             v-model="verification"
-            class="input"
-            autocomplete="off"
-            autocapitalize="off"
+            label="验证码或邀请链接后缀"
+            note="只填写验证码本身，每个验证码只能使用一次。"
+            required
           />
-          <p class="field__note">只填写验证码本身，每个验证码只能使用一次。</p>
-        </div>
-      </AppSection>
-    </template>
+        </AppSection>
+      </template>
+    </form>
 
     <template v-if="!blocker" #footer>
       <button type="button" class="button" :disabled="busy !== null" @click="signup">

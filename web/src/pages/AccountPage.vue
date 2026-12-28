@@ -13,13 +13,15 @@ import {
   Subtitles,
   Ticket,
   Trash2,
+  UserPen,
 } from '@lucide/vue'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { call } from '@/api/client'
 import AppCell from '@/components/AppCell.vue'
 import AppSection from '@/components/AppSection.vue'
 import CopyCell from '@/components/CopyCell.vue'
+import MediaNameSheet from '@/components/MediaNameSheet.vue'
 import MeterCell from '@/components/MeterCell.vue'
 import PriceTag from '@/components/PriceTag.vue'
 import ServerTypeCell from '@/components/ServerTypeCell.vue'
@@ -164,6 +166,39 @@ const toggleNsfw = () =>
     showResult(result.message, '已切换')
   })
 
+const renameOpen = ref(false)
+const canAffordRename = computed(
+  () => (user.value?.score ?? 0) >= (account.value?.rename_points_cost ?? 0),
+)
+const renameMessage = computed(() => {
+  const current = account.value
+  if (!current) return ''
+  const notes = [`只修改 ${current.server_type} 的登录用户名，密码不变。改好后，下次登录要用新用户名。`]
+  if (current.free_rename) {
+    notes.push('此账号被安全锁定过，本次免费，以后修改需要积分。')
+  } else if (current.rename_points_cost > 0) {
+    const base = activeDiscount.value ? current.base_rename_points_cost : undefined
+    notes.push(`${costText(current.rename_points_cost, base)}，您现在有 ${user.value?.score ?? 0} 积分。`)
+  }
+  return notes.join('')
+})
+const renameLabel = computed(() => {
+  const cost = account.value?.rename_points_cost ?? 0
+  if (account.value?.free_rename) return '免费修改'
+  if (!canAffordRename.value) return `积分不足，需要 ${cost} 积分`
+  return cost > 0 ? `修改（消耗 ${cost} 积分）` : '保存'
+})
+const rename = (name: string) =>
+  run('rename', async () => {
+    const result = await call('post', '/api/miniapp/accounts/{server_id}/rename', {
+      path: path.value,
+      body: { media_name: name },
+    })
+    renameOpen.value = false
+    void load()
+    showResult(result.message, '用户名已修改')
+  })
+
 const resetPassword = () =>
   run('password', async () => {
     const confirmed = await confirmDialog({
@@ -253,8 +288,10 @@ const removeAccount = () =>
         <p class="notice notice--danger">
           <ShieldAlert :size="20" aria-hidden="true" />
           为防范数据泄露，此账号已被安全锁定。重置密码并用新密码登录后即可恢复。
+          <template v-if="account.free_rename">用户名也可能已经泄露，可以免费修改一次。</template>
         </p>
         <AppCell action tone="accent" title="重置密码" :busy="busy === 'password'" @click="resetPassword" />
+        <AppCell v-if="account.free_rename" action tone="accent" title="免费修改用户名" @click="renameOpen = true" />
       </AppSection>
 
       <AppSection v-if="serverBlock === 'login_locked'">
@@ -415,6 +452,23 @@ const removeAccount = () =>
 
       <AppSection title="账号管理">
         <AppCell :to="`/account/${serverId}/devices`" :icon="MonitorSmartphone" title="登录设备" />
+        <AppCell
+          v-if="account.rename_open"
+          action
+          :icon="UserPen"
+          title="修改用户名"
+          @click="renameOpen = true"
+        >
+          <template v-if="account.free_rename || account.rename_points_cost > 0" #value>
+            <template v-if="account.free_rename">本次免费</template>
+            <PriceTag
+              v-else
+              :cost="account.rename_points_cost"
+              :base="activeDiscount ? account.base_rename_points_cost : undefined"
+              :label="discountLabel"
+            />
+          </template>
+        </AppCell>
         <AppCell action :icon="KeyRound" title="重置密码" :busy="busy === 'password'" @click="resetPassword" />
         <AppCell
           v-if="!account.is_admin_bound"
@@ -437,6 +491,18 @@ const removeAccount = () =>
       <AppSection v-if="account.tos" title="用户协议">
         <p class="tos prewrap">{{ account.tos }}</p>
       </AppSection>
+
+      <MediaNameSheet
+        v-model="renameOpen"
+        title="修改用户名"
+        :message="renameMessage"
+        :submit-label="renameLabel"
+        :disabled="!canAffordRename"
+        busy-label="正在保存…"
+        :busy="busy === 'rename'"
+        :current="account.media_name"
+        @submit="rename"
+      />
     </template>
     <StateView v-else-if="user && !loading" empty="未找到此媒体账号，可能已被注销。" />
     <StateView v-else :loading="loading" :error="error" @retry="load" />
