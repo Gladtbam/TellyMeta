@@ -90,9 +90,34 @@ export function groupLabel(name: string): string {
   return parts.map((part) => GROUP_WORDS[part] ?? part).join(' · ')
 }
 
-/** 所选推荐配置可以使用的分组。 */
-export const groupsOf = (options: TrashOptions, guideId: string) =>
-  options.groups.filter((group) => group.profile_ids.includes(guideId))
+const SCORE_SET_WORDS: Record<string, string> = {
+  default: '默认',
+  anime: '动画',
+  french: '法语',
+  german: '德语',
+  sonarr: '',
+  radarr: '',
+  multi: 'MULTi',
+  web: 'WEB',
+  ma: 'MA',
+  hybrid: 'Hybrid',
+}
+/** 将 `french-anime-multi` 转换为 `法语 动画 MULTi`。 */
+export const scoreSetLabel = (id: string) =>
+  id
+    .split('-')
+    .map((word) => SCORE_SET_WORDS[word] ?? (/\d/.test(word) ? word : word.toUpperCase()))
+    .filter(Boolean)
+    .join(' ')
+
+/** 没有使用推荐配置，自己从指南的全部格式中挑选。 */
+export const isPicked = (choice: TrashProfileChoice) => choice.guide_id === ''
+
+/** 所选推荐配置可以使用的分组；不使用推荐配置时是全部分组，同类的排在一起。 */
+export const groupsOf = (options: TrashOptions, guide: TrashGuideProfile | null) =>
+  guide
+    ? options.groups.filter((group) => group.profile_ids.includes(guide.id))
+    : [...options.groups].sort((a, b) => a.name.localeCompare(b.name))
 
 export const isGroupOn = (choice: TrashProfileChoice, group: TrashFormatGroup) =>
   choice.groups?.[group.id] ?? group.default
@@ -104,30 +129,43 @@ export function setChoice(record: Record<string, boolean>, id: string, value: bo
 }
 
 /** 推荐配置必定包含、不能取消的格式。 */
-export const isFixed = (guide: TrashGuideProfile, format: TrashFormatGroup['formats'][number]) =>
-  format.required || guide.format_ids.includes(format.id)
+export const isFixed = (guide: TrashGuideProfile | null, format: TrashFormatGroup['formats'][number]) =>
+  guide !== null && (format.required || guide.format_ids.includes(format.id))
 
 /** 当前选择包含的全部格式，与服务端的计算方式一致。 */
-export function selectedFormatIds(options: TrashOptions, guide: TrashGuideProfile, choice: TrashProfileChoice): string[] {
-  const selected = new Set(guide.format_ids)
-  for (const group of groupsOf(options, guide.id)) {
+export function selectedFormatIds(
+  options: TrashOptions,
+  guide: TrashGuideProfile | null,
+  choice: TrashProfileChoice,
+): string[] {
+  const selected = new Set(guide?.format_ids)
+  for (const group of guide ? groupsOf(options, guide) : []) {
     if (!isGroupOn(choice, group)) continue
     for (const format of group.formats) {
       if (isFixed(guide, format) || (choice.formats?.[format.id] ?? format.default)) selected.add(format.id)
     }
   }
   for (const id of choice.extra_formats ?? []) selected.add(id)
-  return [...selected]
+  // 指南已移除的格式不再同步
+  return options.formats.map((format) => format.id).filter((id) => selected.has(id))
 }
+
+/** 与 `id` 互斥、并且已经选中的格式。 */
+export const conflictsWith = (options: TrashOptions, id: string, selected: Set<string>) =>
+  options.conflicts.filter((entry) => entry.includes(id)).flatMap((entry) => entry.filter((other) => other !== id && selected.has(other)))
 
 export const guideScore = (format: TrashGuideFormat, scoreSet: string | null) =>
   format.scores[scoreSet ?? 'default'] ?? format.scores.default ?? 0
 
-/** 刚选择推荐配置时的状态：全部跟随指南的默认值。 */
+/** 所用的评分集：由推荐配置决定，自己挑选格式时由管理员选择。 */
+export const scoreSetOf = (guide: TrashGuideProfile | null, choice: TrashProfileChoice) =>
+  guide ? guide.score_set : (choice.score_set ?? null)
+
+/** 刚选择推荐配置时的状态：全部跟随指南的默认值；`guideId` 为空时不使用推荐配置，什么都不选。 */
 export const newChoice = (profileId: number, guideId: string): TrashProfileChoice => ({
   profile_id: profileId,
   guide_id: guideId,
-  sync_qualities: true,
+  sync_qualities: guideId !== '',
   reset_unmatched: false,
 })
 
@@ -147,12 +185,13 @@ export const isScoreChanged = ({ current, after }: FormatScore) => (current ?? 0
 /** 对照服务器的当前分数，得出各格式写入后的分数。 */
 export function compareScores(
   options: TrashOptions,
-  guide: TrashGuideProfile,
+  guide: TrashGuideProfile | null,
   choice: TrashProfileChoice,
   server: TrashServerState,
   profile: TrashServerProfile,
 ) {
   const selected = new Set(selectedFormatIds(options, guide, choice))
+  const scoreSet = scoreSetOf(guide, choice)
   const names = new Map((server.formats ?? []).flatMap((item) => (item.format_id ? [[item.format_id, item.name]] : [])))
   const synced = new Set(profile.synced_formats)
 
@@ -168,7 +207,7 @@ export function compareScores(
         format.id,
         {
           current: name === undefined ? null : (profile.scores[name] ?? 0),
-          after: choice.scores?.[format.id] ?? guideScore(format, guide.score_set),
+          after: choice.scores?.[format.id] ?? guideScore(format, scoreSet),
         },
       ]
     }),
@@ -192,15 +231,17 @@ export function countActions(preview: TrashPreview | null): Record<TrashChange['
   return counts
 }
 
-/** 与指南不同的修改数量，不含可选格式的开关。 */
+/** 与指南不同的修改数量，不含可选格式的开关和自己挑选的格式。 */
 export function countCustom(choice: TrashProfileChoice): number {
   const { cutoff, upgrade_allowed, min_format_score, cutoff_format_score, min_upgrade_format_score } = choice
   const rules = [cutoff, upgrade_allowed, min_format_score, cutoff_format_score, min_upgrade_format_score]
   const fields = choice.sync_qualities === false ? [] : [...rules, choice.language, choice.qualities]
+  const added = choice.extra_formats ?? []
+  const scored = Object.keys(choice.scores ?? {}).filter((id) => !isPicked(choice) || added.includes(id))
   return (
     fields.filter((value) => value !== null && value !== undefined).length +
-    Object.keys(choice.scores ?? {}).length +
-    (choice.extra_formats?.length ?? 0) +
+    scored.length +
+    (isPicked(choice) ? 0 : added.length) +
     Number(choice.reset_unmatched ?? false)
   )
 }

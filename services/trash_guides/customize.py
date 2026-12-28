@@ -27,11 +27,15 @@ _SIZE_FIELDS = ("min", "preferred", "max")
 
 
 def selected_formats(guide: AppGuide, sync: TrashProfileSync) -> list[GuideFormat]:
-    """返回某个质量配置应当包含的格式：必选格式、已开启分组中的格式与另外添加的格式。"""
-    profile = guide.profiles[sync.guide_id]
-    selected = dict.fromkeys(profile.formatItems.values())
+    """返回某个质量配置应当包含的格式：必选格式、已开启分组中的格式与另外添加的格式。
+
+    不使用推荐配置时，只包含自己挑选的格式。
+    """
+    selected: dict[str, None] = {}
+    if sync.guide_id:
+        selected |= dict.fromkeys(guide.profiles[sync.guide_id].formatItems.values())
     for group in guide.groups.values():
-        if not group.applies_to(profile.trash_id):
+        if not group.applies_to(sync.guide_id):
             continue
         if not sync.groups.get(group.trash_id, group.default):
             continue
@@ -49,12 +53,20 @@ def find_conflicts(guide: AppGuide, formats: Iterable[GuideFormat]) -> list[list
     return [entry for entry in found if len(entry) > 1]
 
 
+def score_set(guide: AppGuide, sync: TrashProfileSync) -> str | None:
+    """返回所用的评分集：由推荐配置决定，自己挑选格式时由管理员选择。"""
+    if sync.guide_id:
+        return guide.profiles[sync.guide_id].trash_score_set
+    return sync.score_set
+
+
 def merge_scores(
-    formats: Iterable[GuideFormat], profile: GuideProfile, sync: TrashProfileSync
+    guide: AppGuide, formats: Iterable[GuideFormat], sync: TrashProfileSync
 ) -> dict[str, int]:
     """返回 ``{格式名称: 分数}``。"""
+    scores = score_set(guide, sync)
     return {
-        item.name: sync.scores.get(item.trash_id, item.score(profile.trash_score_set))
+        item.name: sync.scores.get(item.trash_id, item.score(scores))
         for item in formats
     }
 
@@ -130,9 +142,40 @@ def normalize_settings(
     if len(set(profile_ids)) != len(profile_ids):
         raise ValueError("同一个质量配置只能选择一个推荐配置")
     for item in settings.profiles:
-        _normalize_profile(server_type, guide, item)
+        if item.guide_id:
+            _normalize_profile(server_type, guide, item)
+        else:
+            _normalize_picked(guide, item)
     _normalize_sizes(guide, settings)
     _normalize_naming(guide, settings)
+
+
+def _normalize_picked(guide: AppGuide, sync: TrashProfileSync) -> None:
+    """整理不使用推荐配置的选择：只保留所选格式与分数，其余部分不同步。"""
+    known = {name for item in guide.formats.values() for name in item.trash_scores}
+    if sync.score_set == "default":
+        sync.score_set = None
+    if sync.score_set and sync.score_set not in known:
+        raise ValueError("所选的分数标准已不在指南中，请重新选择")
+    sync.sync_qualities = False
+    sync.groups, sync.formats, sync.qualities = {}, {}, None
+    for source in _PROFILE_FIELDS:
+        setattr(sync, source, None)
+    sync.extra_formats = [
+        key for key in dict.fromkeys(sync.extra_formats) if key in guide.formats
+    ]
+    _normalize_scores(guide, sync)
+
+
+def _normalize_scores(guide: AppGuide, sync: TrashProfileSync) -> None:
+    if conflicts := find_conflicts(guide, selected_formats(guide, sync)):
+        raise ValueError(f"以下格式只能选择一个：{'、'.join(conflicts[0])}")
+    scores = score_set(guide, sync)
+    sync.scores = {
+        key: value
+        for key, value in sync.scores.items()
+        if key in guide.formats and value != guide.formats[key].score(scores)
+    }
 
 
 def _normalize_profile(
@@ -141,6 +184,7 @@ def _normalize_profile(
     profile = guide.profiles.get(sync.guide_id)
     if profile is None:
         raise ValueError("所选的推荐配置已不在指南中，请重新选择")
+    sync.score_set = None
     sync.groups = {
         key: value
         for key, value in sync.groups.items()
@@ -163,15 +207,7 @@ def _normalize_profile(
         for key in dict.fromkeys(sync.extra_formats)
         if key in guide.formats and key not in included
     ]
-    if conflicts := find_conflicts(guide, selected_formats(guide, sync)):
-        raise ValueError(f"以下格式只能选择一个：{'、'.join(conflicts[0])}")
-
-    sync.scores = {
-        key: value
-        for key, value in sync.scores.items()
-        if key in guide.formats
-        and value != guide.formats[key].score(profile.trash_score_set)
-    }
+    _normalize_scores(guide, sync)
     if server_type != "radarr":
         sync.language = None
     for source, target in _PROFILE_FIELDS.items():

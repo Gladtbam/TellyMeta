@@ -5,16 +5,32 @@ import type { TrashFormatGroup, TrashGuideFormat, TrashGuideProfile, TrashOption
 import AppCell from '@/components/AppCell.vue'
 import AppSection from '@/components/AppSection.vue'
 import SearchBox from '@/components/SearchBox.vue'
+import SelectField from '@/components/SelectField.vue'
 import SwitchCell from '@/components/SwitchCell.vue'
-import { type compareScores, groupLabel, groupsOf, guideScore, isFixed, isGroupOn, isScoreChanged, setChoice } from '@/lib/trash'
+import {
+  type compareScores,
+  conflictsWith,
+  groupLabel,
+  groupsOf,
+  guideScore,
+  isFixed,
+  isGroupOn,
+  isScoreChanged,
+  scoreSetLabel,
+  scoreSetOf,
+  selectedFormatIds,
+  setChoice,
+} from '@/lib/trash'
 import TrashFormatRow from './TrashFormatRow.vue'
 
 const MAX_RESULTS = 30
 const BASE = 'base'
 const ADDED = 'added'
+const OTHER = 'other'
 
 const props = defineProps<{
-  guide: TrashGuideProfile
+  /** 不使用推荐配置、自己挑选格式时为空；此时分组只用来归类。 */
+  guide: TrashGuideProfile | null
   options: TrashOptions
   /** 无法连接服务器时为空。 */
   scores: ReturnType<typeof compareScores> | null
@@ -23,12 +39,18 @@ const props = defineProps<{
 const choice = defineModel<TrashProfileChoice>({ required: true })
 
 const formats = computed(() => new Map(props.options.formats.map((item) => [item.id, item])))
-const groups = computed(() => groupsOf(props.options, props.guide.id))
+const groups = computed(() => groupsOf(props.options, props.guide))
 /** 默认启用的分组排在前面；切换开关时不重新排列。 */
-const orderedGroups = computed(() => [
-  ...groups.value.filter((group) => group.default),
-  ...groups.value.filter((group) => !group.default),
-])
+const orderedGroups = computed(() =>
+  props.guide
+    ? [...groups.value.filter((group) => group.default), ...groups.value.filter((group) => !group.default)]
+    : groups.value,
+)
+const selected = computed(() => new Set(selectedFormatIds(props.options, props.guide, choice.value)))
+const conflictOf = (id: string) =>
+  conflictsWith(props.options, id, selected.value)
+    .map((other) => formats.value.get(other)?.name)
+    .join('、')
 /** 格式 → 所在的分组，同一个格式可能出现在多个分组中。 */
 const memberships = computed(() => {
   const found = new Map<string, TrashFormatGroup[]>()
@@ -38,9 +60,23 @@ const memberships = computed(() => {
   return found
 })
 
+// --- 分数标准 ---
+
+const scoreSet = computed(() => scoreSetOf(props.guide, choice.value))
+const scoreSetOptions = computed(() => {
+  const ids = new Set(props.options.formats.flatMap((item) => Object.keys(item.scores)))
+  ids.delete('default')
+  const list: { value: string | null; label: string }[] = [
+    { value: null, label: scoreSetLabel('default') },
+    ...[...ids].sort().map((id) => ({ value: id, label: scoreSetLabel(id) })),
+  ]
+  const current = choice.value.score_set
+  return !current || ids.has(current) ? list : [...list, { value: current, label: '已从指南移除，请重新选择' }]
+})
+
 // --- 每一行 ---
 
-const isBase = (id: string) => props.guide.format_ids.includes(id)
+const isBase = (id: string) => props.guide?.format_ids.includes(id) ?? false
 const isAdded = (id: string) => choice.value.extra_formats?.includes(id) ?? false
 type Member = TrashFormatGroup['formats'][number]
 const isMemberOn = (group: TrashFormatGroup, member: Member) =>
@@ -73,7 +109,7 @@ interface Row {
 function row(id: string, group?: TrashFormatGroup, member?: Member): Row[] {
   const format = formats.value.get(id)
   if (!format) return []
-  if (group && member) {
+  if (props.guide && group && member) {
     return [
       {
         format,
@@ -90,25 +126,40 @@ function row(id: string, group?: TrashFormatGroup, member?: Member): Row[] {
 
 // --- 分组 ---
 
+interface Block {
+  id: string
+  title: string
+  description: string
+  group?: TrashFormatGroup
+  rows: Row[]
+}
 const blocks = computed(() => {
-  const list = [
-    { id: BASE, title: '固定包含', description: '', group: undefined, rows: props.guide.format_ids.flatMap((id) => row(id)) },
-    ...orderedGroups.value.map((group) => ({
+  const plain = (id: string, title: string, ids: string[]): Block => ({
+    id,
+    title,
+    description: '',
+    rows: ids.flatMap((item) => row(item)),
+  })
+  const grouped = orderedGroups.value.map(
+    (group): Block => ({
       id: group.id,
       title: groupLabel(group.name),
       description: group.description,
       group,
       rows: group.formats.flatMap((member) => row(member.id, group, member)),
-    })),
-  ]
-  const added = (choice.value.extra_formats ?? []).filter((id) => !isBase(id) && !memberships.value.has(id))
-  if (added.length) {
-    list.push({ id: ADDED, title: '另外添加', description: '', group: undefined, rows: added.flatMap((id) => row(id)) })
+    }),
+  )
+  if (!props.guide) {
+    const rest = props.options.formats.map((item) => item.id).filter((id) => !memberships.value.has(id))
+    const list = [plain(ADDED, '已勾选', [...selected.value]), ...grouped]
+    return rest.length ? [...list, plain(OTHER, '其他格式', rest)] : list
   }
-  return list
+  const list = [plain(BASE, '固定包含', props.guide.format_ids), ...grouped]
+  const added = (choice.value.extra_formats ?? []).filter((id) => !isBase(id) && !memberships.value.has(id))
+  return added.length ? [...list, plain(ADDED, '另外添加', added)] : list
 })
-function summary(block: (typeof blocks.value)[number]): string {
-  if (block.group && !isGroupOn(choice.value, block.group)) return `未启用 · ${block.rows.length} 个格式`
+function summary(block: Block): string {
+  if (props.guide && block.group && !isGroupOn(choice.value, block.group)) return `未启用 · ${block.rows.length} 个格式`
   const on = block.rows.filter((item) => item.on).length
   const changed = block.rows.filter((item) => {
     const score = props.scores?.guideFormats.get(item.format.id)
@@ -119,6 +170,25 @@ function summary(block: (typeof blocks.value)[number]): string {
   const custom = block.rows.filter((item) => item.on && item.format.id in (choice.value.scores ?? {})).length
   if (custom) parts.push(`${custom} 项自己改过`)
   return parts.join(' · ')
+}
+/** 自己挑选时，整组还可以勾选的格式；互斥的格式只选一个，优先指南默认启用的。 */
+function remaining(block: Block): string[] {
+  const preferred = new Set(block.group?.formats.filter((item) => item.required || item.default).map((item) => item.id))
+  const ids = block.rows.map((item) => item.format.id)
+  const chosen = new Set(selected.value)
+  const added: string[] = []
+  for (const id of [...ids.filter((item) => preferred.has(item)), ...ids.filter((item) => !preferred.has(item))]) {
+    if (chosen.has(id) || conflictsWith(props.options, id, chosen).length) continue
+    chosen.add(id)
+    added.push(id)
+  }
+  return added
+}
+function toggleAll(block: Block) {
+  const add = remaining(block)
+  const ids = new Set(block.rows.map((item) => item.format.id))
+  const current = choice.value.extra_formats ?? []
+  choice.value.extra_formats = add.length ? [...current, ...add] : current.filter((id) => !ids.has(id))
 }
 const expanded = reactive(new Set([BASE]))
 function toggle(id: string) {
@@ -138,7 +208,7 @@ const found = computed(() => {
       const own = memberships.value.get(item.id) ?? []
       const group = own.find((entry) => isGroupOn(choice.value, entry)) ?? own[0]
       const member = group?.formats.find((entry) => entry.id === item.id)
-      const place = isBase(item.id) ? '固定包含' : group ? groupLabel(group.name) : ''
+      const place = isBase(item.id) ? '固定包含' : group ? groupLabel(group.name) : props.guide ? '' : '其他格式'
       return row(item.id, isBase(item.id) ? undefined : group, member).map((entry) => ({ ...entry, place, group }))
     })
 })
@@ -146,6 +216,16 @@ const found = computed(() => {
 
 <template>
   <div class="stack">
+    <AppSection v-if="!guide">
+      <SelectField
+        :model-value="choice.score_set ?? null"
+        label="分数标准"
+        :options="scoreSetOptions"
+        note="指南为部分类型准备了不同的分数。这个标准里没有的格式使用默认分数，自己改过的分数不受影响。"
+        @update:model-value="choice.score_set = $event"
+      />
+    </AppSection>
+
     <div>
       <p class="lead">分数越高越优先下载，-10000 相当于不要。点分数可以直接修改。</p>
       <SearchBox v-model="keyword" :label="`搜索全部 ${options.formats.length} 个格式`" />
@@ -170,9 +250,10 @@ const found = computed(() => {
           :on="item.on"
           :custom="choice.scores?.[item.format.id] ?? null"
           :name="item.format.name"
-          :guide="guideScore(item.format, guide.score_set)"
+          :guide="guideScore(item.format, scoreSet)"
           :fixed="item.fixed"
           :disabled="item.disabled"
+          :conflict="conflictOf(item.format.id)"
           :score="scores?.guideFormats.get(item.format.id)"
           :server-label="serverLabel"
           @update:on="item.toggle"
@@ -182,7 +263,15 @@ const found = computed(() => {
       <p v-if="found.length > MAX_RESULTS" class="empty">只显示前 {{ MAX_RESULTS }} 个，请输入更完整的名称</p>
     </AppSection>
 
-    <AppSection v-else title="格式" footer="打勾的格式会同步到服务器，灰色的勾由指南固定，不需要时把分数改为 0。格式名称为指南原文。">
+    <AppSection
+      v-else
+      title="格式"
+      :footer="
+        guide
+          ? '打勾的格式会同步到服务器，灰色的勾由指南固定，不需要时把分数改为 0。格式名称为指南原文。'
+          : '只有打勾的格式会同步到服务器，分组只用来归类。格式名称为指南原文。'
+      "
+    >
       <div v-for="block in blocks" :key="block.id">
         <div class="group">
           <button
@@ -197,8 +286,17 @@ const found = computed(() => {
               <span class="cell__subtitle">{{ summary(block) }}</span>
             </span>
           </button>
+          <button
+            v-if="!guide && block.id !== ADDED"
+            type="button"
+            class="text-button group__batch"
+            :aria-label="`${remaining(block).length ? '全选' : '清空'}「${block.title}」`"
+            @click="toggleAll(block)"
+          >
+            {{ remaining(block).length ? '全选' : '清空' }}
+          </button>
           <input
-            v-if="block.group"
+            v-else-if="block.group"
             class="switch group__switch"
             type="checkbox"
             role="switch"
@@ -209,6 +307,7 @@ const found = computed(() => {
         </div>
         <template v-if="expanded.has(block.id)">
           <p v-if="block.description" class="description prewrap">{{ block.description }}</p>
+          <p v-if="block.id === ADDED && !block.rows.length" class="empty">还没有勾选格式</p>
           <TrashFormatRow
             v-for="item in block.rows"
             :key="item.format.id"
@@ -216,9 +315,10 @@ const found = computed(() => {
             :on="item.on"
             :custom="choice.scores?.[item.format.id] ?? null"
             :name="item.format.name"
-            :guide="guideScore(item.format, guide.score_set)"
+            :guide="guideScore(item.format, scoreSet)"
             :fixed="item.fixed"
             :disabled="item.disabled"
+            :conflict="conflictOf(item.format.id)"
             :score="scores?.guideFormats.get(item.format.id)"
             :server-label="serverLabel"
             @update:on="item.toggle"
@@ -230,7 +330,7 @@ const found = computed(() => {
 
     <AppSection
       v-if="!found"
-      title="不在上面的格式"
+      :title="guide ? '不在上面的格式' : '没有勾选的格式'"
       :footer="`包括您自己在 ${serverLabel} 中添加的格式。默认保持原来的分数，不会改动。`"
     >
       <AppCell
@@ -283,6 +383,13 @@ const found = computed(() => {
 }
 
 .group__switch {
+  margin-right: var(--cell-x);
+}
+
+.group__batch {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
   margin-right: var(--cell-x);
 }
 

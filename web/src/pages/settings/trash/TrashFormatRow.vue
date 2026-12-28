@@ -10,6 +10,8 @@ const props = defineProps<{
   fixed?: boolean
   /** 所在分组没有启用。 */
   disabled?: boolean
+  /** 同时选中的互斥格式名称。 */
+  conflict?: string
   /** 无法连接服务器时为空，不显示对照。 */
   score?: FormatScore
   serverLabel: string
@@ -37,6 +39,7 @@ const status = computed(() => {
         <span v-if="status" class="format__status" :class="{ 'is-changed': score && isScoreChanged(score) }">
           {{ status }}
         </span>
+        <span v-if="on && conflict" class="format__status is-conflict" role="alert">不能与「{{ conflict }}」同时选</span>
         <span v-if="on && custom !== null" class="format__status">指南为 {{ guide }}，清空可改回</span>
       </span>
     </label>
@@ -101,6 +104,10 @@ const status = computed(() => {
 
 .format__status.is-changed {
   color: var(--text);
+}
+
+.format__status.is-conflict {
+  color: var(--danger);
 }
 
 .format__guide {

@@ -180,7 +180,7 @@ def _plan_profiles(
         profile = profiles.get(sync.profile_id)
         if profile is None:
             plan.issues.append("一个要同步的质量配置已在服务器上删除，请重新选择")
-        elif sync.guide_id not in guide.profiles:
+        elif sync.guide_id and sync.guide_id not in guide.profiles:
             plan.issues.append(
                 f"「{profile['name']}」所选的推荐配置已从指南中移除，"
                 "已保持现状，请重新选择"
@@ -333,8 +333,7 @@ def _plan_profile(
     new_names: dict[str, str],
     state: ServerState,
 ) -> None:
-    target = guide.profiles[sync.guide_id]
-    scores = merge_scores(formats, target, sync)
+    scores = merge_scores(guide, formats, sync)
     custom = {item.name for item in formats if item.trash_id in sync.scores}
     # 格式即将改名时，按新名称对应现有分数
     current: dict[str, int] = {}
@@ -348,12 +347,13 @@ def _plan_profile(
     if sync.reset_unmatched:
         scores = dict.fromkeys(current, 0) | scores
 
+    # 与服务器的校验规则相同：全部格式都匹配时，也要能达到最低总分
+    final = (current | scores).values()
+    reachable = max(sum(s for s in final if s > 0), max(final, default=0))
     settings: list[Change] = []
     fields: Resource = {}
-    if sync.sync_qualities:
-        # 与服务器的校验规则相同：全部格式都匹配时，也要能达到最低总分
-        final = (current | scores).values()
-        reachable = max(sum(s for s in final if s > 0), max(final, default=0))
+    if sync.guide_id and sync.sync_qualities:
+        target = guide.profiles[sync.guide_id]
         fields = _plan_profile_fields(
             plan, target, sync, profile, state, reachable, settings
         )
@@ -371,6 +371,14 @@ def _plan_profile(
         changes.append(
             Change(name, action, str(before or 0), str(score), name in custom)
         )
+    minimum = fields.get("minFormatScore", profile.get("minFormatScore") or 0)
+    if (settings or changes) and minimum > reachable:
+        plan.issues.append(
+            f"「{profile['name']}」已保持现状：服务器要求的最低总分是 {minimum}，"
+            f"写入后全部格式加起来只有 {reachable} 分，"
+            "请多选一些格式，或先调低最低总分"
+        )
+        return
     title, profile_id = f"质量配置「{profile['name']}」", sync.profile_id
     plan.groups += [
         ChangeGroup("profile", title, settings, profile_id),

@@ -694,6 +694,11 @@ async def test_unsupported_qualities_are_skipped_with_a_note(sync: Sync) -> None
     [
         ({"profiles": [_choose(1), _choose(1, UHD)]}, "只能选择一个推荐配置"),
         ({"profiles": [_choose(1, "missing")]}, "已不在指南中"),
+        ({"profiles": [_choose(1, "", score_set="missing")]}, "分数标准已不在指南中"),
+        (
+            {"profiles": [_choose(1, "", extra_formats=["cf-hdr", "cf-dv"])]},
+            "只能选择一个：",
+        ),
         ({"quality_size": "missing"}, "已不在指南中"),
         ({"naming": {"file": "missing"}}, "已不在指南中"),
         ({"naming": {"season": "default"}}, "已不在指南中"),
@@ -1000,6 +1005,201 @@ async def test_sonarr_ignores_the_radarr_only_language(sync: Sync) -> None:
     assert saved["language"] is None
 
 
+# --- 不使用推荐配置，自己挑选格式 ---
+
+
+async def test_picked_formats_are_the_only_thing_written(sync: Sync) -> None:
+    server_id, arr = await sync.add_server()
+    profile_id, other = arr.add_profile("HD-1080p"), arr.add_profile("Any")
+    before = copy.deepcopy(arr.profiles)
+    # Scene 属于推荐配置会用到的分组，不能因此被当成多余的选择
+    choice = _choose(
+        profile_id,
+        "",
+        extra_formats=["cf-scene", "cf-tier", "cf-scene", "missing"],
+        scores={"cf-tier": 100, "cf-scene": -30},
+        sync_qualities=True,
+        qualities=["Bluray-720p"],
+        cutoff="Bluray-720p",
+        min_format_score=9000,
+        language="Original",
+        groups={"group-hdr": True},
+        formats={"cf-hdr": True},
+    )
+    await sync.save(server_id, profiles=[choice])
+    page = await sync.ok("GET", f"/servers/{server_id}/trash")
+    [saved] = page["settings"]["profiles"]
+    # 用不到的部分不保存；与指南相同的分数以后跟随指南
+    assert {key: value for key, value in saved.items() if value} == {
+        "profile_id": profile_id,
+        "extra_formats": ["cf-scene", "cf-tier"],
+        "scores": {"cf-scene": -30},
+    }
+    assert page["options"]["conflicts"] == [["cf-hdr", "cf-dv"]]
+
+    assert await sync.changes(server_id) == {
+        "Scene": ("add", "", ""),
+        "Tier 1": ("add", "", ""),
+        "评分：Scene": ("add", "0", "-30"),
+        "评分：Tier 1": ("add", "0", "100"),
+    }
+    await sync.apply_ok(server_id)
+    assert set(arr.format_names()) == {"Scene", "Tier 1"}
+    assert arr.scores(profile_id) == {"Scene": -30, "Tier 1": 100}
+    assert arr.scores(other) == {}
+    for key, profile in arr.profiles.items():
+        assert profile | {"formatItems": []} == before[key] | {"formatItems": []}
+    assert await sync.changes(server_id) == {}
+
+
+async def test_nothing_is_picked_by_default(sync: Sync) -> None:
+    server_id, arr = await sync.add_server()
+    arr.add_format("国语配音")
+    profile_id = arr.add_profile("HD-1080p")
+    arr.profiles[profile_id]["formatItems"][0]["score"] = 300
+    before = arr.snapshot()
+    await sync.save(server_id, profiles=[_choose(profile_id, "")])
+    preview = await sync.preview(server_id)
+    assert (preview["groups"], preview["issues"]) == ([], [])
+    await sync.apply_ok(server_id)
+    assert arr.snapshot() == before
+
+
+async def test_picked_formats_use_the_chosen_score_set(sync: Sync) -> None:
+    server_id, arr = await sync.add_server()
+    profile_id = arr.add_profile("HD-1080p")
+    picks = ["cf-tier", "cf-scene"]
+    choice = _choose(profile_id, "", extra_formats=picks, score_set="sqp")
+
+    async def saved() -> tuple[Any, Any]:
+        page = await sync.ok("GET", f"/servers/{server_id}/trash")
+        [profile] = page["settings"]["profiles"]
+        return profile["score_set"], profile["scores"]
+
+    await sync.save(server_id, profiles=[choice | {"scores": {"cf-tier": 250}}])
+    assert await saved() == ("sqp", {})
+    await sync.apply_ok(server_id)
+    # 评分集没有单独设定的格式使用默认分数
+    assert arr.scores(profile_id) == {"Tier 1": 250, "Scene": -50}
+
+    await sync.save(server_id, profiles=[choice | {"score_set": "default"}])
+    assert await sync.changes(server_id) == {"评分：Tier 1": ("update", "250", "100")}
+    assert await saved() == (None, {})
+
+    # 推荐配置始终使用自己的评分集
+    await sync.apply_ok(server_id)
+    await sync.save(server_id, profiles=[_choose(profile_id, UHD, score_set="missing")])
+    assert await saved() == (None, {})
+    changes = await sync.changes(server_id)
+    assert changes["评分：Tier 1"] == ("update", "100", "250")
+
+
+async def test_unpicked_formats_lose_the_score_but_nothing_else(sync: Sync) -> None:
+    server_id, arr = await _synced(sync)
+    arr.add_format("国语配音")
+    arr.profiles[1]["formatItems"][0]["score"] = 300
+    qualities = arr.allowed(1)
+
+    # 从推荐配置改为自己挑选：没有勾选的归零，画质保持已经写入的样子
+    await sync.save(server_id, profiles=[_choose(1, "", extra_formats=["cf-tier"])])
+    assert await sync.changes(server_id) == {"评分：LQ": ("remove", "-10000", "0")}
+    await sync.apply_ok(server_id)
+    assert arr.scores(1) == {"国语配音": 300, "Tier 1": 100}
+    assert arr.allowed(1) == qualities
+
+    await sync.save(server_id, profiles=[_choose(1, "")])
+    assert await sync.changes(server_id) == {"评分：Tier 1": ("remove", "100", "0")}
+
+    await sync.save(server_id, profiles=[_choose(1, "", reset_unmatched=True)])
+    await sync.apply_ok(server_id)
+    assert arr.scores(1) == {}
+    assert set(arr.format_names()) == {"国语配音", "Tier 1", "LQ"}
+
+
+async def test_guide_updates_only_follow_the_picked_formats(sync: Sync) -> None:
+    server_id, arr = await sync.add_server()
+    profile_id = arr.add_profile("HD-1080p")
+    choice = _choose(profile_id, "", extra_formats=["cf-scene", "cf-hdr"])
+    await sync.save(server_id, profiles=[choice])
+    await sync.apply_ok(server_id)
+
+    # 推荐配置、分组和没有勾选的格式怎样变化都与它无关
+    unwanted = copy.deepcopy(sync.github.documents[f"{RADARR}/cf-groups/unwanted.json"])
+    unwanted["custom_formats"].append(
+        {"trash_id": "cf-ai", "name": "AI", "required": True, "default": True}
+    )
+    await sync.update_guide(
+        {
+            f"{RADARR}/quality-profiles/hd.json": None,
+            f"{RADARR}/cf/ai.json": _format("cf-ai", "AI", default=-10000),
+            f"{RADARR}/cf/lq.json": _format("cf-lq", "LQ", default=-1),
+            f"{RADARR}/cf-groups/unwanted.json": unwanted,
+        }
+    )
+    await check_for_updates(sync.env.app)
+    assert sync.env.notifications == []
+    preview = await sync.preview(server_id)
+    assert (preview["groups"], preview["issues"]) == ([], [])
+
+    unwanted["custom_formats"] = unwanted["custom_formats"][:1]
+    await sync.update_guide(
+        {
+            f"{RADARR}/cf/hdr.json": _format("cf-hdr", "HDR", default=700),
+            f"{RADARR}/cf/scene.json": None,
+            f"{RADARR}/cf-groups/unwanted.json": unwanted,
+        }
+    )
+    await check_for_updates(sync.env.app)
+    [sent] = sync.env.notifications
+    assert "2 项改动" in NotificationRenderer.render(sent.payload).telegram_html
+    assert await sync.changes(server_id) == {
+        "评分：HDR": ("update", "500", "700"),
+        "评分：Scene": ("remove", "-50", "0"),
+    }
+    await sync.apply_ok(server_id)
+    assert arr.scores(profile_id) == {"HDR": 700}
+
+
+@pytest.mark.parametrize("guide_id", [HD, ""])
+async def test_scores_below_the_server_minimum_are_not_written(
+    sync: Sync, guide_id: str
+) -> None:
+    server_id, arr = await sync.add_server()
+    profile_id = arr.add_profile("HD-1080p", minFormatScore=150)
+    # 没有要写入的分数时不需要提醒
+    await sync.save(server_id, profiles=[_choose(profile_id, "")])
+    assert (await sync.preview(server_id))["issues"] == []
+
+    choice = _choose(
+        profile_id, guide_id, sync_qualities=False, extra_formats=["cf-tier"]
+    )
+    await sync.save(server_id, profiles=[choice])
+    preview = await sync.preview(server_id)
+    [issue] = preview["issues"]
+    assert "最低总分是 150" in issue
+    assert "只有 100 分" in issue
+    assert {group["section"] for group in preview["groups"]} == {"formats"}
+    await sync.apply_ok(server_id)
+    assert arr.scores(profile_id) == {}
+
+    # 之后补足分数，仍能照常写入
+    scores = {"cf-tier": 150}
+    await sync.save(server_id, profiles=[choice | {"scores": scores}])
+    assert (await sync.preview(server_id))["issues"] == []
+    await sync.apply_ok(server_id)
+    assert arr.scores(profile_id)["Tier 1"] == 150
+
+
+async def test_lowering_the_minimum_score_together_with_scores(sync: Sync) -> None:
+    server_id, arr = await sync.add_server()
+    profile_id = arr.add_profile("HD-1080p", minFormatScore=150)
+    await sync.save(server_id, profiles=[_choose(profile_id)])
+    assert (await sync.preview(server_id))["issues"] == []
+    await sync.apply_ok(server_id)
+    assert arr.profiles[profile_id]["minFormatScore"] == 0
+    assert arr.scores(profile_id) == {"Tier 1": 100, "LQ": -10000}
+
+
 # --- 指南增删内容 ---
 
 
@@ -1202,11 +1402,12 @@ async def test_backup_is_not_restored_to_a_different_server(sync: Sync) -> None:
 
 async def test_rejection_from_the_server_is_explained(sync: Sync) -> None:
     server_id, arr = await sync.add_server()
-    profile_id = arr.add_profile("HD-1080p", minFormatScore=5000)
-    await sync.save(server_id, profiles=[_choose(profile_id, sync_qualities=False)])
+    profile_id = arr.add_profile("HD-1080p")
+    await sync.save(server_id, profiles=[_choose(profile_id)])
+    arr.reject_profiles = "Cutoff must be an allowed quality or group"
     response = await sync.apply(server_id)
     assert response.status_code == 502
-    assert "can never be satisfied" in response.json()["message"]
+    assert "Cutoff must be an allowed" in response.json()["message"]
 
 
 # --- 每日检查 ---

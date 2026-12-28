@@ -13,12 +13,15 @@ class TrashProfileSync(BaseModel):
     """一个质量配置的同步方式；只记录与指南不同的部分，其余跟随指南。"""
 
     profile_id: int
+    # 为空时不使用推荐配置，只同步 extra_formats 中自己挑选的格式与分数
     guide_id: str = Field(max_length=64)
+    # 自己挑选格式时使用的评分集；为空时使用默认分数
+    score_set: str | None = Field(default=None, max_length=64)
     # 关闭时只同步自定义格式与评分，画质范围和升级条件保持不变
     sync_qualities: bool = True
     groups: dict[str, bool] = Field(default_factory=dict, max_length=200)
     formats: dict[str, bool] = Field(default_factory=dict, max_length=500)
-    # 所选推荐配置没有提供、另外添加的指南格式
+    # 所选推荐配置没有提供、另外添加的指南格式；不使用推荐配置时是全部所选格式
     extra_formats: list[str] = Field(default_factory=list, max_length=500)
     # 格式的 trash_id → 自定义分数
     scores: dict[str, Score] = Field(default_factory=dict, max_length=500)
@@ -146,6 +149,8 @@ class TrashGuideOptionsDto(BaseModel):
     profiles: list[TrashGuideProfileDto]
     formats: list[TrashGuideFormatDto]
     groups: list[TrashFormatGroupDto]
+    # 每组中的格式只能选择一个
+    conflicts: list[list[str]]
     quality_sizes: list[TrashQualitySizeDto]
     naming: list[TrashNamingPartDto]
 

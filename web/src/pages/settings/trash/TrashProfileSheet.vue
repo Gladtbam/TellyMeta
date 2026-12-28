@@ -7,7 +7,7 @@ import AppSection from '@/components/AppSection.vue'
 import BottomSheet from '@/components/BottomSheet.vue'
 import SegmentedTabs from '@/components/SegmentedTabs.vue'
 import { findInvalidControl } from '@/lib/form'
-import { compareScores, guideQualities, newChoice } from '@/lib/trash'
+import { compareScores, guideQualities, isPicked, newChoice } from '@/lib/trash'
 import TrashFormatFields from './TrashFormatFields.vue'
 import TrashPresetPicker from './TrashPresetPicker.vue'
 import TrashQualityFields from './TrashQualityFields.vue'
@@ -23,10 +23,12 @@ const open = defineModel<boolean>({ required: true })
 const choices = defineModel<TrashProfileChoice[]>('choices', { required: true })
 
 const choice = computed(() => choices.value.find((item) => item.profile_id === props.profile.id))
-const guide = computed(() => props.options.profiles.find((item) => item.id === choice.value?.guide_id))
+const guide = computed(() => props.options.profiles.find((item) => item.id === choice.value?.guide_id) ?? null)
+/** 已经选好推荐配置，或决定自己挑选格式。 */
+const ready = computed(() => guide.value !== null || (choice.value !== undefined && isPicked(choice.value)))
 const current = computed(() => props.server?.profiles?.find((item) => item.id === props.profile.id) ?? null)
 const scores = computed(() =>
-  guide.value && choice.value && props.server && current.value
+  ready.value && choice.value && props.server && current.value
     ? compareScores(props.options, guide.value, choice.value, props.server, current.value)
     : null,
 )
@@ -39,7 +41,7 @@ const tab = ref<(typeof TABS)[number]['id']>('formats')
 
 /** 正在选择推荐配置；还没有选择时直接显示列表。 */
 const changing = ref(false)
-const picking = computed(() => changing.value || !guide.value)
+const picking = computed(() => changing.value || !ready.value)
 watch(open, () => {
   changing.value = false
   tab.value = 'formats'
@@ -50,14 +52,17 @@ async function showTop() {
   await nextTick()
   root.value?.scrollIntoView({ block: 'start' })
 }
-function pick(id: string | null) {
+const others = () => choices.value.filter((item) => item.profile_id !== props.profile.id)
+function pick(id: string) {
   changing.value = false
   void showTop()
   if (id === choice.value?.guide_id) return
-  const others = choices.value.filter((item) => item.profile_id !== props.profile.id)
   // 各推荐配置的画质、格式与分数不同，更换后从指南的默认值开始
-  choices.value = id === null ? others : [...others, newChoice(props.profile.id, id)]
-  if (id === null) open.value = false
+  choices.value = [...others(), newChoice(props.profile.id, id)]
+}
+function remove() {
+  choices.value = others()
+  open.value = false
 }
 function startPicking() {
   changing.value = true
@@ -81,24 +86,34 @@ function switchTab(next: typeof tab.value) {
   <BottomSheet v-model="open" :title="profile.name">
     <div ref="root" class="stack">
       <template v-if="picking">
-        <AppSection v-if="choice && !guide">
+        <AppSection v-if="choice && !ready">
           <p class="notice notice--warn" role="alert">
             <TriangleAlert :size="20" aria-hidden="true" />
             <span>原来选择的推荐配置已从指南中移除，请重新选择。</span>
           </p>
         </AppSection>
-        <p v-else class="lead">选一个推荐配置，它的画质要求、格式与分数会写入「{{ profile.name }}」。</p>
+        <p v-else class="lead">选一个推荐配置，把它的画质要求、格式与分数写入「{{ profile.name }}」，也可以自己挑格式。</p>
         <TrashPresetPicker
           :options="options"
           :selected="choice?.guide_id ?? null"
           :server-label="serverLabel"
           @pick="pick"
+          @remove="remove"
         />
       </template>
 
-      <template v-else-if="guide && choice">
+      <template v-else-if="choice">
         <AppSection>
           <AppCell
+            v-if="!guide"
+            action
+            title="自己挑格式"
+            subtitle="画质和升级条件保持不变，只同步勾选的格式与分数"
+            value="更换"
+            @click="startPicking"
+          />
+          <AppCell
+            v-else
             action
             :title="guide.name"
             :subtitle="`接受 ${(choice.qualities ?? guideQualities(guide)).join('、')}`"
@@ -106,10 +121,10 @@ function switchTab(next: typeof tab.value) {
             @click="startPicking"
           />
         </AppSection>
-        <SegmentedTabs :model-value="tab" :tabs="[...TABS]" label="设置内容" @update:model-value="switchTab" />
+        <SegmentedTabs v-if="guide" :model-value="tab" :tabs="[...TABS]" label="设置内容" @update:model-value="switchTab" />
         <TrashFormatFields
-          v-if="tab === 'formats'"
-          :key="`formats-${guide.id}`"
+          v-if="!guide || tab === 'formats'"
+          :key="`formats-${choice.guide_id}`"
           v-model="choice"
           :guide="guide"
           :options="options"
@@ -127,7 +142,7 @@ function switchTab(next: typeof tab.value) {
       </template>
     </div>
 
-    <template v-if="guide && (!picking || changing)" #footer>
+    <template v-if="ready" #footer>
       <button v-if="picking" type="button" class="button button--plain" @click="changing = false">返回</button>
       <button v-else type="button" class="button" @click="finish">
         {{ scores?.changes ? `完成（${scores.changes} 项分数将改动）` : '完成' }}

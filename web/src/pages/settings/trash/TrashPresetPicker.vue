@@ -6,8 +6,13 @@ import AppCell from '@/components/AppCell.vue'
 import AppSection from '@/components/AppSection.vue'
 import { categoryLabel, guideQualities, newChoice, selectedFormatIds } from '@/lib/trash'
 
-const props = defineProps<{ options: TrashOptions; selected: string | null; serverLabel: string }>()
-defineEmits<{ pick: [id: string | null] }>()
+const props = defineProps<{
+  options: TrashOptions
+  /** 没有选择过时为 null，自己挑选格式时为空字符串。 */
+  selected: string | null
+  serverLabel: string
+}>()
+defineEmits<{ pick: [id: string]; remove: [] }>()
 
 const categories = computed(() => {
   const found = new Map<string, TrashOptions['profiles']>()
@@ -32,14 +37,25 @@ const countFormats = (guide: TrashOptions['profiles'][number]) =>
 
 <template>
   <div class="stack">
-    <AppSection v-if="selected">
+    <AppSection v-if="selected !== null">
       <AppCell
         action
         tone="danger"
         title="不再同步这个质量配置"
         :subtitle="`已经写入的内容会留在 ${serverLabel} 中`"
-        @click="$emit('pick', null)"
+        @click="$emit('remove')"
       />
+    </AppSection>
+    <AppSection>
+      <button type="button" class="cell preset" :aria-pressed="selected === ''" @click="$emit('pick', '')">
+        <span class="cell__body">
+          <span class="cell__title preset__name">不用推荐配置，自己挑格式</span>
+          <span class="cell__subtitle">
+            从指南的 {{ options.formats.length }} 个格式里勾选并设置分数，画质和升级条件保持不变
+          </span>
+        </span>
+        <Check v-if="selected === ''" class="preset__check" :size="20" aria-label="当前选择" />
+      </button>
     </AppSection>
     <AppSection v-for="category in categories" :key="category.name">
       <AppCell

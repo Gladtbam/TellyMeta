@@ -5190,6 +5190,8 @@ export interface components {
             formats: components["schemas"]["TrashGuideFormatDto"][];
             /** Groups */
             groups: components["schemas"]["TrashFormatGroupDto"][];
+            /** Conflicts */
+            conflicts: string[][];
             /** Quality Sizes */
             quality_sizes: components["schemas"]["TrashQualitySizeDto"][];
             /** Naming */
@@ -5294,6 +5296,8 @@ export interface components {
             profile_id: number;
             /** Guide Id */
             guide_id: string;
+            /** Score Set */
+            score_set?: string | null;
             /**
              * Sync Qualities
              * @default true

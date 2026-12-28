@@ -15,7 +15,7 @@ import { useForm } from '@/lib/form'
 import { formatDateTime } from '@/lib/format'
 import { createResource } from '@/lib/resource'
 import { SERVER_TYPE_LABELS } from '@/lib/server'
-import { countActions, countCustom, schemeLabel, selectedFormatIds, sizeLabel } from '@/lib/trash'
+import { countActions, countCustom, isPicked, schemeLabel, selectedFormatIds, sizeLabel } from '@/lib/trash'
 import TrashPreviewSheet from './TrashPreviewSheet.vue'
 import TrashProfileSheet from './TrashProfileSheet.vue'
 import TrashSizeSheet from './TrashSizeSheet.vue'
@@ -49,10 +49,12 @@ const choiceOf = (profileId: number) => state.form.profiles.find((item) => item.
 function describeProfile(profileId: number): string {
   const choice = choiceOf(profileId)
   if (!choice) return '不同步'
-  const guide = props.options.profiles.find((item) => item.id === choice.guide_id)
-  if (!guide) return REMOVED
-  const parts = [`同步自 ${guide.name}`, `${selectedFormatIds(props.options, guide, choice).length} 个格式`]
-  if (choice.sync_qualities === false) parts.push('只同步分数')
+  const guide = props.options.profiles.find((item) => item.id === choice.guide_id) ?? null
+  const picked = isPicked(choice)
+  if (!guide && !picked) return REMOVED
+  const count = selectedFormatIds(props.options, guide, choice).length
+  const parts = [guide ? `同步自 ${guide.name}` : '自己挑格式', count ? `${count} 个格式` : '还没有勾选格式']
+  if (guide && choice.sync_qualities === false) parts.push('只同步分数')
   const custom = countCustom(choice)
   if (custom) parts.push(`自己改过 ${custom} 项`)
   return parts.join(' · ')

@@ -39,6 +39,8 @@ class FakeArrServer:
         self.down = False
         # 成功处理这么多次写入后开始返回 500
         self.fail_after: int | None = None
+        # 以这个原因拒绝修改质量配置
+        self.reject_profiles: str | None = None
         self.reads: list[str] = []
         self.writes: list[str] = []
         self.formats: dict[int, Resource] = {}
@@ -216,7 +218,7 @@ class FakeArrServer:
                         if item["format"] == int(key):
                             item["name"] = body["name"]
             case "PUT", "qualityprofile":
-                if error := self._check_profile(body):
+                if error := self.reject_profiles or self._check_profile(body):
                     return _rejected(error)
                 self.profiles[int(key)] = body
             case "PUT", "qualitydefinition":

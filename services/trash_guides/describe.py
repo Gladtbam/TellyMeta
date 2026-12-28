@@ -92,6 +92,7 @@ def describe_options(server_type: str, guide: Guide) -> TrashGuideOptionsDto:
             )
             for group in app.groups.values()
         ],
+        conflicts=app.conflicts,
         quality_sizes=[
             TrashQualitySizeDto(
                 id=size.trash_id,
