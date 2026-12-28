@@ -609,6 +609,15 @@ class SessionsGetParametersQuery(BaseModel):
     Id: str | None = None
 
 
+class UsersQueryGetParametersQuery(BaseModel):
+    IsHidden: bool | None = None
+    IsDisabled: bool | None = None
+    StartIndex: int | None = None
+    Limit: int | None = None
+    NameStartsWithOrGreater: str | None = None
+    SortOrder: str | None = None
+
+
 class AccessSchedule(BaseModel):
     DayOfWeek: DynamicDayOfWeek | None = None
     StartHour: Annotated[float | None, Field(description="The start hour.")] = None

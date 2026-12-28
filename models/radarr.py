@@ -342,6 +342,7 @@ class MovieResource(BaseModel):
     remotePoster: str | None = None
     year: int | None = None
     youTubeTrailerId: str | None = None
+    wikidataId: str | None = None
     studio: str | None = None
     path: str | None = None
     qualityProfileId: int | None = None
