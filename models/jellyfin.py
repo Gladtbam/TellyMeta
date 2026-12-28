@@ -1037,6 +1037,11 @@ class SessionsGetParametersQuery(BaseModel):
     activeWithinSeconds: int | None = None
 
 
+class UsersGetParametersQuery(BaseModel):
+    isHidden: bool | None = None
+    isDisabled: bool | None = None
+
+
 class UsersNewPostRequest(CreateUserByName):
     pass
 
@@ -1857,6 +1862,10 @@ class VirtualFolderInfo(BaseModel):
 
 class LibraryVirtualFoldersGetResponse(RootModel[list[VirtualFolderInfo]]):
     root: list[VirtualFolderInfo]
+
+
+class UsersGetResponse(RootModel[list[UserDto]]):
+    root: list[UserDto]
 
 
 class BaseItemDto(BaseModel):
