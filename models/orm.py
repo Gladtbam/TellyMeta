@@ -440,6 +440,15 @@ class PendingVerification(Base):
     is_join_request: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False
     )
+    # 本 Bot 担任群组的审核 Bot 时，用于弹出验证页面并回复审批结果的查询编号
+    join_query_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # 打开验证页面的时间，据此计算阅读须知的时长；答错须知的题目后重新计时
+    reading_started_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime, nullable=True
+    )
+    is_notice_read: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
 
 
 class VerificationFailure(Base):

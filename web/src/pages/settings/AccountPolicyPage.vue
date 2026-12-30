@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { call } from '@/api/client'
+import AppCell from '@/components/AppCell.vue'
 import AppForm from '@/components/AppForm.vue'
 import AppSection from '@/components/AppSection.vue'
 import NumberField from '@/components/NumberField.vue'
 import SystemSwitch from '@/components/SystemSwitch.vue'
+import { describeJoinNotice } from '@/lib/joinNotice'
 import { useSystem, useSystemForm } from '@/stores/settings'
 
 const system = useSystem()
@@ -30,6 +32,12 @@ const state = useSystemForm(
         setting="enable_verification"
         title="入群验证"
         subtitle="新成员需要在私聊中完成人机验证，超时未完成会被移出群组或拒绝申请"
+      />
+      <AppCell
+        v-if="system.enable_verification"
+        to="/settings/join-notice"
+        title="入群须知"
+        :subtitle="`新成员读完才能通过验证 · ${describeJoinNotice(system)}`"
       />
       <NumberField
         v-if="system.enable_verification"

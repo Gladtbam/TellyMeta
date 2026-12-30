@@ -26,6 +26,7 @@ from models.schemas import (
     BindingDto,
     ChatDropGamesConfigUpdateDto,
     GroupFilterConfigUpdateDto,
+    JoinNoticeConfigUpdateDto,
     LeaderboardConfigUpdateDto,
     LibraryDto,
     LlmConfigUpdateDto,
@@ -47,6 +48,7 @@ from services.account_service import AccountService
 from services.accounts.traffic import format_traffic_release_summary
 from services.group_filter import parse_commands, parse_keywords, parse_messages
 from services.job_schedule import apply_ops_schedules
+from services.join_notice import normalize_join_notice
 from services.notification_service import resolve_tg_display_names
 from services.points_discount_announcement_service import (
     DiscountCloseReason,
@@ -859,6 +861,21 @@ class SettingsServices:
             repo.KEY_COMMAND_FILTER_MODE, payload.command_filter_mode
         )
         return Result(success=True, message="名单已保存并生效")
+
+    async def update_join_notice_config(
+        self, payload: JoinNoticeConfigUpdateDto
+    ) -> Result:
+        """保存入群须知，对之后打开验证页面的人生效。"""
+        policy = await self.config_repo.get_policy_config()
+        try:
+            items = normalize_join_notice(
+                payload, policy["verification_timeout_minutes"]
+            )
+        except ValueError as exc:
+            return Result(success=False, message=str(exc))
+        for key, value in items.items():
+            await self.config_repo.set_settings(key, value)
+        return Result(success=True, message="入群须知已保存并生效")
 
     async def update_leaderboard_config(
         self, payload: LeaderboardConfigUpdateDto

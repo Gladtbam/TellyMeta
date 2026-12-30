@@ -14,6 +14,8 @@ interface WebApp {
   ready(): void
   expand(): void
   close(): void
+  openLink(url: string): void
+  openTelegramLink(url: string): void
   onEvent(event: string, handler: () => void): void
   setHeaderColor(color: string): void
   setBackgroundColor(color: string): void
@@ -79,6 +81,13 @@ export function setClosingConfirmation(enabled: boolean): void {
 
 export function closeApp(): void {
   tg?.close()
+}
+
+/** 打开外部网页；Telegram 自己的链接直接在客户端内跳转。 */
+export function openLink(url: string): void {
+  if (!tg || !supports('6.1')) window.open(url, '_blank', 'noopener')
+  else if (/^https:\/\/t\.me\//i.test(url)) tg.openTelegramLink(url)
+  else tg.openLink(url)
 }
 
 /**

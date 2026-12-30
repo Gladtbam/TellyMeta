@@ -19,6 +19,7 @@ const digits = (value: unknown) => (/^\d+$/.test(String(value ?? '')) ? String(v
 /** 将深链参数转换为页面路径；普通启动返回 null。 */
 function resolveStartParam(): string | null {
   const param = readStartParam()
+  if (param === 'join') return '/join'
   const board = /^leaderboard_([a-z_]+)$/.exec(param)?.[1]
   if (board) return `/leaderboards/${board}`
   const [, kind, id] = /^(user_info|sudoku)_(\d+)$/.exec(param) ?? []
@@ -100,6 +101,8 @@ export const router = createRouter({
       props: (route) => ({ roundId: route.params.roundId ? Number(route.params.roundId) : null }),
       meta: { title: '数独挑战' },
     },
+    // 申请入群的人看到的页面，由 Bot 弹出或从私聊按钮进入
+    { path: '/join', component: () => import('@/pages/JoinPage.vue'), meta: { title: '入群验证' } },
     {
       path: '/user/:userId(\\d+)',
       component: () => import('@/pages/UserPage.vue'),
@@ -142,6 +145,11 @@ export const router = createRouter({
             title: 'TRaSH Guides 同步',
             parent: (route) => `/settings/servers/${route.params.serverId}?tab=manage`,
           },
+        },
+        {
+          path: 'join-notice',
+          component: () => import('@/pages/settings/JoinNoticePage.vue'),
+          meta: { title: '入群须知', parent: () => '/settings/accounts' },
         },
         ...(
           [

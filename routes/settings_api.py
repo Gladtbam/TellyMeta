@@ -12,8 +12,11 @@ from fastapi import (
     Query,
     Request,
 )
+from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
+from telethon import errors
 
+from clients.bot_api import BotApiError, allow_join_queries
 from clients.radarr_client import RadarrClient
 from clients.sonarr_client import SonarrClient
 from clients.tmdb_client import TmdbClient
@@ -21,6 +24,7 @@ from clients.tvdb_client import TvdbClient
 from core.config import get_settings
 from core.crontab import CrontabError, normalize_crontab
 from core.database import get_db
+from core.telegram_manager import TelethonClientWarper
 from core.time_utils import get_configured_timezone, utc_now
 from models.events import (
     ADMIN_DM_ALLOWED_CATEGORIES,
@@ -54,6 +58,8 @@ from models.schemas import (
     DefaultUserPolicyDto,
     DefaultUserPolicySyncResponse,
     GroupFilterConfigUpdateDto,
+    JoinGuardDto,
+    JoinNoticeConfigUpdateDto,
     LeaderboardConfigUpdateDto,
     LibraryDto,
     LlmConfigUpdateDto,
@@ -104,6 +110,7 @@ from routes.dependencies import (
     get_notification_service,
     get_radarr_clients,
     get_sonarr_clients,
+    get_telethon_client,
     get_tmdb_client,
     get_tvdb_client,
 )
@@ -260,6 +267,7 @@ async def get_system_config(request: Request, session: AsyncSession = Depends(ge
         "points_discount_label": discount_snapshot.label,
         **points_cfg,
         **repo.get_group_filter_config(),
+        **repo.get_join_notice_config(),
         **policy_cfg,
         **ops_cfg,
         **watch_time_cfg,
@@ -393,6 +401,65 @@ async def update_group_filter_config_endpoint(
     if not result.success:
         raise HTTPException(status_code=400, detail=result.message)
     return {"success": True, "key": "group_filter", "message": result.message}
+
+
+@router.post(
+    "/system/join_notice",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=ToggleResponse,
+)
+async def update_join_notice_config_endpoint(
+    request: Request,
+    payload: JoinNoticeConfigUpdateDto,
+    session: AsyncSession = Depends(get_db),
+):
+    """更新新成员必须阅读的入群须知"""
+    result = await SettingsServices(request.app, session).update_join_notice_config(
+        payload
+    )
+    if not result.success:
+        raise HTTPException(status_code=400, detail=result.message)
+    return {"success": True, "key": "join_notice", "message": result.message}
+
+
+async def _read_join_guard(client: TelethonClientWarper) -> JoinGuardDto:
+    try:
+        guard = await client.get_join_guard()
+    except (errors.RPCError, ConnectionError, TypeError, ValueError) as exc:
+        logger.warning("查询审核 Bot 状态失败: {}", exc)
+        raise HTTPException(
+            status_code=503, detail="暂时无法从 Telegram 读取状态，请稍后重试"
+        ) from exc
+    return JoinGuardDto(is_allowed=guard.is_allowed, is_assigned=guard.is_assigned)
+
+
+@router.get(
+    "/join_guard",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=JoinGuardDto,
+)
+async def get_join_guard_endpoint(
+    client: TelethonClientWarper = Depends(get_telethon_client),
+) -> JoinGuardDto:
+    """查询申请入群时能否直接弹出小程序"""
+    return await _read_join_guard(client)
+
+
+@router.post(
+    "/join_guard",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=JoinGuardDto,
+)
+async def allow_join_guard_endpoint(
+    client: TelethonClientWarper = Depends(get_telethon_client),
+) -> JoinGuardDto:
+    """允许 Bot 担任审核 Bot；之后仍需由群主在群内指定"""
+    app_settings = get_settings()
+    try:
+        await allow_join_queries(app_settings.telegram_bot_token, app_settings.proxy)
+    except BotApiError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return await _read_join_guard(client)
 
 
 @router.post(

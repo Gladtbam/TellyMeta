@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import Update, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
@@ -13,13 +13,21 @@ _FAILURE_MEMORY = timedelta(days=30)
 
 
 class VerificationMessages(NamedTuple):
-    """一次入群验证留下的消息；验证码在私聊中，其余在群组中。"""
+    """一次入群验证留下的消息与进度；验证码在私聊中，其余在群组中。"""
 
     prompt_id: int | None = None
     captcha_id: int | None = None
     join_id: int | None = None
     # 尚未入群的申请者，群内没有任何消息
     is_join_request: bool = False
+    join_query_id: int | None = None
+    reading_started_at: datetime | None = None
+    is_notice_read: bool = False
+
+    @property
+    def is_delivered(self) -> bool:
+        """申请者是否收到过验证码或打开过验证页面；都没有时，未完成验证不能算失败。"""
+        return self.captcha_id is not None or self.reading_started_at is not None
 
 
 class VerificationRepository:
@@ -44,6 +52,9 @@ class VerificationRepository:
         challenge.captcha_message_id = messages.captcha_id
         challenge.join_message_id = messages.join_id
         challenge.is_join_request = messages.is_join_request
+        challenge.join_query_id = messages.join_query_id
+        challenge.reading_started_at = messages.reading_started_at
+        challenge.is_notice_read = messages.is_notice_read
         await self.session.commit()
         await self.session.refresh(challenge)
         return challenge
@@ -62,6 +73,9 @@ class VerificationRepository:
                 PendingVerification.captcha_message_id,
                 PendingVerification.join_message_id,
                 PendingVerification.is_join_request,
+                PendingVerification.join_query_id,
+                PendingVerification.reading_started_at,
+                PendingVerification.is_notice_read,
             )
         )
         row = result.one_or_none()
@@ -127,6 +141,35 @@ class VerificationRepository:
             await self.session.refresh(verification)
             return True
         return False
+
+    async def start_reading(self, user_id: int, *, restart: bool = False) -> None:
+        """记录打开验证页面的时间；重复打开不重新计时，除非要求从头阅读。"""
+        statement = update(PendingVerification).where(PendingVerification.id == user_id)
+        if not restart:
+            statement = statement.where(
+                PendingVerification.reading_started_at.is_(None)
+            )
+        await self._update_pending(statement.values(reading_started_at=utc_now()))
+
+    async def finish_reading(self, user_id: int) -> None:
+        """标记已读完入群须知。"""
+        await self._update_pending(
+            update(PendingVerification)
+            .where(PendingVerification.id == user_id)
+            .values(is_notice_read=True)
+        )
+
+    async def set_join_query(self, user_id: int, query_id: int) -> None:
+        """申请者再次申请时，改用最新的查询编号回复审批结果。"""
+        await self._update_pending(
+            update(PendingVerification)
+            .where(PendingVerification.id == user_id)
+            .values(join_query_id=query_id)
+        )
+
+    async def _update_pending(self, statement: Update) -> None:
+        await self.session.execute(statement)
+        await self.session.commit()
 
     async def set_prompt(self, user_id: int, message_id: int) -> int | None:
         """记录群内验证提示，返回因此不再需要的消息 ID。"""

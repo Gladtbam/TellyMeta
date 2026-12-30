@@ -116,14 +116,24 @@ def _is_verification_enabled() -> bool:
 async def join_request_handler(
     app: FastAPI, update: UpdateBotChatInviteRequester, session: AsyncSession
 ) -> None:
-    """入群申请处理器：私聊验证码，通过后自动批准；关闭入群验证时留给管理员审批。"""
+    """入群申请处理器：弹出验证页面或私聊验证码，通过后自动批准。
+
+    关闭入群验证，或申请加入的不是主群时，留给管理员审批。
+    """
     if (
         utils.get_peer_id(update.peer) != settings.telegram_chat_id
         or not _is_verification_enabled()
     ):
+        if update.query_id is not None:
+            # 担任审核 Bot 时必须答复，否则申请者会一直等待
+            await app.state.telethon_client.leave_join_request_to_admins(
+                update.query_id
+            )
         return
     logger.info("用户 {} 申请加入群组", update.user_id)
-    await VerificationService(app, session).start_join_request(update.user_id)
+    await VerificationService(app, session).start_join_request(
+        update.user_id, update.query_id
+    )
 
 
 @TelethonClientWarper.handler(events.ChatAction(chats=settings.telegram_chat_id))

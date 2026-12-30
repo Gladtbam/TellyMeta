@@ -382,6 +382,13 @@ class SystemConfigResponse(BaseModel):
     verification_timeout_minutes: int = 5
     verification_max_failures: int = 3
     welcome_message_keep_minutes: int = 5
+    join_notice_enabled: bool = False
+    join_notice_text: str = ""
+    join_notice_url: str = ""
+    join_notice_seconds: int = 15
+    join_notice_question: str = ""
+    join_notice_answer: str = ""
+    join_notice_wrong_answers: str = ""
     account_delete_grace_days: int = 7
     account_renew_advance_days: int = 7
     request_expire_days: int = 7
@@ -471,6 +478,78 @@ class PolicyConfigUpdateDto(BaseModel):
     account_delete_grace_days: int = 7
     account_renew_advance_days: int = 7
     request_expire_days: int = 7
+
+
+class JoinNoticeConfigUpdateDto(BaseModel):
+    """入群须知更新请求；错误答案每行一条"""
+
+    join_notice_enabled: bool
+    join_notice_text: str
+    join_notice_url: str
+    join_notice_seconds: int
+    join_notice_question: str
+    join_notice_answer: str
+    join_notice_wrong_answers: str
+
+
+class JoinGuardDto(BaseModel):
+    """申请入群时能否直接弹出小程序；两项都满足才会弹出"""
+
+    is_allowed: bool
+    is_assigned: bool
+
+
+class JoinNoticeDto(BaseModel):
+    """新成员需要阅读的入群须知"""
+
+    text: str
+    url: str
+    # 还需要阅读的秒数，由服务器计时
+    wait_seconds: int
+    question: str
+    options: list[str]
+
+
+class JoinCaptchaDto(BaseModel):
+    """入群验证码"""
+
+    # 图片的 data URL
+    image: str
+    options: list[str]
+
+
+class JoinPageDto(BaseModel):
+    """入群验证页面当前应显示的步骤"""
+
+    # none 表示没有待完成的验证
+    step: Literal["none", "notice", "captcha"]
+    chat_title: str = ""
+    timeout_minutes: int = 0
+    is_join_request: bool = False
+    # 未能进入下一步的原因
+    message: str = ""
+    notice: JoinNoticeDto | None = None
+    captcha: JoinCaptchaDto | None = None
+
+
+class JoinNoticeConfirmDto(BaseModel):
+    """确认已读完入群须知"""
+
+    answer: str = ""
+    is_link_opened: bool = False
+
+
+class JoinCaptchaAnswerDto(BaseModel):
+    """入群验证码的作答"""
+
+    answer: str
+
+
+class JoinResultDto(BaseModel):
+    """入群验证的最终结果"""
+
+    success: bool
+    message: str
 
 
 class GroupFilterConfigUpdateDto(BaseModel):

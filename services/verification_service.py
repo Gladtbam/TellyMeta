@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import io
 from datetime import datetime, timedelta
 from random import randint, sample
 from typing import Any, NamedTuple
@@ -11,6 +12,7 @@ from loguru import logger
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from telethon import Button, errors
+from telethon.tl.types import InlineButtonTypeWebView, KeyboardInlineButton
 
 from core.app_context import get_current_app
 from core.config import get_settings
@@ -18,11 +20,13 @@ from core.database import async_session
 from core.telegram_manager import TelethonClientWarper
 from core.telegram_message import TelegramMessage
 from core.time_utils import utc_now
+from models.orm import PendingVerification
 from repositories.config_repo import ConfigRepository
 from repositories.media_repo import MediaRepository
 from repositories.server_repo import ServerRepository
 from repositories.verification_repo import VerificationMessages, VerificationRepository
 from services.captcha import generate_captcha
+from services.join_notice import JoinNotice, get_join_page_url
 from services.notification_renderer import VerificationRejectAuditPayload
 from services.result import Result
 from services.score_service import resolve_telegram_display_name
@@ -214,10 +218,11 @@ class VerificationService:
             return Result(success=False, message="")
         policy_cfg = await self.config_repo.get_policy_config()
         timeout_minutes = policy_cfg["verification_timeout_minutes"]
+        task = "阅读入群须知、完成人机验证" if JoinNotice.load() else "完成人机验证"
         welcome_message = TelegramMessage.render_markdown(t"""\
             欢迎新成员 [{user_name}](tg://user?id={user_id})！
 
-            请在 **{timeout_minutes} 分钟内私聊我** 点击开始并完成人机验证，否则您将会被移出群组。
+            请在 **{timeout_minutes} 分钟内私聊我** 点击开始并{task}，否则您将会被移出群组。
         """)
         # buttons = [Button.url("➡️ 前往验证", url)]
         keyboard = [
@@ -259,30 +264,43 @@ class VerificationService:
         await self.verification_repo.create(user_id, job.id, messages)
         return stale
 
-    async def start_join_request(self, user_id: int) -> None:
-        """用户申请入群时私聊发送验证码，通过后才批准，未通过者不会在群内留下消息。"""
+    async def start_join_request(
+        self, user_id: int, query_id: int | None = None
+    ) -> None:
+        """用户申请入群时开始验证，通过后才批准，未通过者不会在群内留下消息。
+
+        Args:
+            user_id: 申请者的 Telegram ID。
+            query_id: 本 Bot 担任审核 Bot 时收到的查询编号，据此直接弹出验证页面；
+                没有编号或无法弹出时，改为私聊发送。
+        """
         challenge = await self.verification_repo.get(user_id)
-        if (
-            challenge is not None
-            and challenge.is_join_request
-            and challenge.captcha_message_id is not None
-        ):
-            # 撤回后重新申请，或 Telegram 重复推送：继续使用已发出的验证码
-            return
+        if challenge is not None and challenge.is_join_request:
+            # 撤回后重新申请，或 Telegram 重复推送：沿用已开始的验证，不重新计时
+            if query_id is not None:
+                await self.verification_repo.set_join_query(user_id, query_id)
+                if await self._show_join_page(user_id, query_id):
+                    return
+            if challenge.captcha_message_id is not None:
+                return
         if not await self.client.get_user_name(user_id):
             logger.info("非法用户名用户 {} 申请加入群组，已拒绝。", user_id)
             with contextlib.suppress(errors.RPCError, ConnectionError, ValueError):
-                await self.client.answer_join_request(user_id, approved=False)
+                await self.client.answer_join_request(
+                    user_id, approved=False, query_id=query_id
+                )
             return
 
         policy_cfg = await self.config_repo.get_policy_config()
         stale = await self._open_challenge(
             user_id,
             policy_cfg["verification_timeout_minutes"],
-            VerificationMessages(is_join_request=True),
+            VerificationMessages(is_join_request=True, join_query_id=query_id),
         )
         if stale is not None:
             await self._remove_prompts(user_id, stale)
+        if query_id is not None and await self._show_join_page(user_id, query_id):
+            return
 
         details = await self.create_get_challenge_details(user_id)
         if details is None:
@@ -299,7 +317,16 @@ class VerificationService:
             return
         await self.remember_captcha(user_id, message.id)
 
-    async def _approve_join_request(self, user_id: int) -> bool:
+    async def _show_join_page(self, user_id: int, query_id: int) -> bool:
+        """向申请者弹出验证页面，返回是否成功。"""
+        try:
+            await self.client.show_join_page(query_id, get_join_page_url())
+        except (errors.RPCError, ConnectionError, ValueError) as exc:
+            logger.warning("向用户 {} 弹出验证页面失败，改为私聊: {}", user_id, exc)
+            return False
+        return True
+
+    async def _approve_join_request(self, user_id: int, query_id: int | None) -> bool:
         """批准入群申请；申请已不存在且用户不在群内时返回 ``False``。"""
         # 入群事件可能先于批准的响应到达，因此提前记下
         _remember_admission(user_id)
@@ -307,7 +334,9 @@ class VerificationService:
         try:
             # 申请不存在时，管理员可能已手动批准
             is_admitted = (
-                await self.client.answer_join_request(user_id, approved=True)
+                await self.client.answer_join_request(
+                    user_id, approved=True, query_id=query_id
+                )
                 or await self.client.get_participant(user_id) is not None
             )
         finally:
@@ -494,12 +523,11 @@ class VerificationService:
             已通过人机验证，可以在群组中发言了。
         """)
 
-    async def create_get_challenge_details(self, user_id: int):
-        """生成验证码并返回说明文字、图片和选项按钮"""
-        challenge = await self.verification_repo.get(user_id)
-        if not challenge:
-            return None
-
+    async def issue_captcha(
+        self, challenge: PendingVerification
+    ) -> tuple[list[str], io.BytesIO]:
+        """生成验证码，返回打乱顺序的选项与图片。"""
+        user_id = challenge.id
         if challenge.captcha_answer is None:
             correct_answer, image_data = generate_captcha()
             await self.verification_repo.update_answer(user_id, correct_answer)
@@ -514,26 +542,47 @@ class VerificationService:
                 continue
             options.add(int(correct_answer) + offset)
 
-        shuffled_options = sample(list(options), len(options))
+        return [str(option) for option in sample(list(options), len(options))], (
+            image_data
+        )
 
-        buttons = [
-            Button.inline(str(opt), b"verify_" + str(opt).encode())
-            for opt in shuffled_options
-        ]
-        keyboard = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
+    async def get_chat_title(self) -> str:
+        """返回主群名称，暂时读取不到时返回“群组”。"""
+        title = ""
+        with contextlib.suppress(errors.RPCError, ConnectionError, ValueError):
+            title = await self.client.get_chat_title()
+        return title or "群组"
+
+    async def create_get_challenge_details(self, user_id: int):
+        """返回私聊中的说明文字、验证码图片与按钮；需要阅读须知时改为打开小程序的按钮。"""
+        challenge = await self.verification_repo.get(user_id)
+        if not challenge:
+            return None
+
         policy_cfg = await self.config_repo.get_policy_config()
         timeout_minutes = policy_cfg["verification_timeout_minutes"]
+        image_data: io.BytesIO | None = None
+        keyboard: list[list[Any]]
+        if JoinNotice.load() is None:
+            options, image_data = await self.issue_captcha(challenge)
+            buttons = [
+                Button.inline(option, f"verify_{option}".encode()) for option in options
+            ]
+            keyboard = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
+            action = "选择下方正确答案"
+        else:
+            page = InlineButtonTypeWebView(url=get_join_page_url())
+            keyboard = [[KeyboardInlineButton(text="📖 阅读入群须知", type=page)]]
+            action = "点击下方按钮，阅读入群须知并完成验证"
         if not challenge.is_join_request:
-            caption = f"欢迎！请在入群后 **{timeout_minutes} 分钟内**选择下方正确答案："
+            caption = f"欢迎！请在入群后 **{timeout_minutes} 分钟内**{action}："
             return caption, image_data, keyboard
 
-        chat_title = ""
-        with contextlib.suppress(errors.RPCError, ConnectionError, ValueError):
-            chat_title = await self.client.get_chat_title()
+        chat_title = await self.get_chat_title()
         caption = TelegramMessage.render_markdown(t"""\
-            您正在申请加入 **{chat_title or "群组"}**。
+            您正在申请加入 **{chat_title}**。
 
-            请在 **{timeout_minutes} 分钟内**选择下方正确答案，答对后会自动批准。
+            请在 **{timeout_minutes} 分钟内**{action}，通过后会自动批准。
         """)
         return caption, image_data, keyboard
 
@@ -553,6 +602,12 @@ class VerificationService:
             return Result(
                 success=False,
                 message="未找到您的验证记录，可能已过期。请重新加入群组以获取新的验证机会。",
+            )
+
+        if JoinNotice.load() is not None and not challenge.is_notice_read:
+            # 须知在发出验证码之后才启用，或有人绕过页面直接作答
+            return Result(
+                success=False, message="请先阅读入群须知。发送 /start 获取入口。"
             )
 
         job_id = challenge.scheduler_job_id
@@ -587,7 +642,9 @@ class VerificationService:
         is_admitted = True
         try:
             if is_join_request:
-                is_admitted = await self._approve_join_request(user_id)
+                is_admitted = await self._approve_join_request(
+                    user_id, messages.join_query_id
+                )
             else:
                 await self.client.unban_user(user_id)
         except (errors.RPCError, ConnectionError, ValueError) as exc:
@@ -693,16 +750,18 @@ async def reject_unverified_user(
             await service._remove_prompts(user_id, messages)
             return Rejection(True)
 
-        # 验证码未能送达的申请者没有机会作答，不计为失败
+        # 验证码未能送达、页面也没有打开的申请者没有机会作答，不计为失败
         is_failure = (is_timeout or reason == _REASON_WRONG_ANSWER) and (
-            not is_join_request or messages.captcha_id is not None
+            not is_join_request or messages.is_delivered
         )
         attempts_left = await service._attempts_left(user_id) if is_failure else None
         is_banned = is_ban or attempts_left == 0
         notice_id: int | None = None
         try:
             if is_join_request:
-                if not await client.answer_join_request(user_id, approved=False):
+                if not await client.answer_join_request(
+                    user_id, approved=False, query_id=messages.join_query_id
+                ):
                     logger.info("用户 {} 的入群申请已撤回或已被处理。", user_id)
                     await service._remove_prompts(user_id, messages)
                     return Rejection(True)

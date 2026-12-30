@@ -135,6 +135,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/system/join_notice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Update Join Notice Config Endpoint
+         * @description 更新新成员必须阅读的入群须知
+         */
+        post: operations["update_join_notice_config_endpoint_api_settings_system_join_notice_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/join_guard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Join Guard Endpoint
+         * @description 查询申请入群时能否直接弹出小程序
+         */
+        get: operations["get_join_guard_endpoint_api_settings_join_guard_get"];
+        put?: never;
+        /**
+         * Allow Join Guard Endpoint
+         * @description 允许 Bot 担任审核 Bot；之后仍需由群主在群内指定
+         */
+        post: operations["allow_join_guard_endpoint_api_settings_join_guard_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/system/leaderboards": {
         parameters: {
             query?: never;
@@ -1458,6 +1502,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/miniapp/join/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open Join Page
+         * @description 打开入群验证页面，首次打开时开始计算阅读时长。
+         */
+        post: operations["open_join_page_api_miniapp_join_open_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/join/notice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Join Notice
+         * @description 确认已读完入群须知并回答题目。
+         */
+        post: operations["confirm_join_notice_api_miniapp_join_notice_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/join/captcha": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Join Captcha
+         * @description 提交验证码答案；答对后批准入群或解除禁言。
+         */
+        post: operations["answer_join_captcha_api_miniapp_join_captcha_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/miniapp/score_records": {
         parameters: {
             query?: never;
@@ -2732,6 +2836,129 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /**
+         * JoinCaptchaAnswerDto
+         * @description 入群验证码的作答
+         */
+        JoinCaptchaAnswerDto: {
+            /** Answer */
+            answer: string;
+        };
+        /**
+         * JoinCaptchaDto
+         * @description 入群验证码
+         */
+        JoinCaptchaDto: {
+            /** Image */
+            image: string;
+            /** Options */
+            options: string[];
+        };
+        /**
+         * JoinGuardDto
+         * @description 申请入群时能否直接弹出小程序；两项都满足才会弹出
+         */
+        JoinGuardDto: {
+            /** Is Allowed */
+            is_allowed: boolean;
+            /** Is Assigned */
+            is_assigned: boolean;
+        };
+        /**
+         * JoinNoticeConfigUpdateDto
+         * @description 入群须知更新请求；错误答案每行一条
+         */
+        JoinNoticeConfigUpdateDto: {
+            /** Join Notice Enabled */
+            join_notice_enabled: boolean;
+            /** Join Notice Text */
+            join_notice_text: string;
+            /** Join Notice Url */
+            join_notice_url: string;
+            /** Join Notice Seconds */
+            join_notice_seconds: number;
+            /** Join Notice Question */
+            join_notice_question: string;
+            /** Join Notice Answer */
+            join_notice_answer: string;
+            /** Join Notice Wrong Answers */
+            join_notice_wrong_answers: string;
+        };
+        /**
+         * JoinNoticeConfirmDto
+         * @description 确认已读完入群须知
+         */
+        JoinNoticeConfirmDto: {
+            /**
+             * Answer
+             * @default
+             */
+            answer: string;
+            /**
+             * Is Link Opened
+             * @default false
+             */
+            is_link_opened: boolean;
+        };
+        /**
+         * JoinNoticeDto
+         * @description 新成员需要阅读的入群须知
+         */
+        JoinNoticeDto: {
+            /** Text */
+            text: string;
+            /** Url */
+            url: string;
+            /** Wait Seconds */
+            wait_seconds: number;
+            /** Question */
+            question: string;
+            /** Options */
+            options: string[];
+        };
+        /**
+         * JoinPageDto
+         * @description 入群验证页面当前应显示的步骤
+         */
+        JoinPageDto: {
+            /**
+             * Step
+             * @enum {string}
+             */
+            step: "none" | "notice" | "captcha";
+            /**
+             * Chat Title
+             * @default
+             */
+            chat_title: string;
+            /**
+             * Timeout Minutes
+             * @default 0
+             */
+            timeout_minutes: number;
+            /**
+             * Is Join Request
+             * @default false
+             */
+            is_join_request: boolean;
+            /**
+             * Message
+             * @default
+             */
+            message: string;
+            notice?: components["schemas"]["JoinNoticeDto"] | null;
+            captcha?: components["schemas"]["JoinCaptchaDto"] | null;
+        };
+        /**
+         * JoinResultDto
+         * @description 入群验证的最终结果
+         */
+        JoinResultDto: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
         };
         /**
          * LeaderboardConfigUpdateDto
@@ -5009,6 +5236,41 @@ export interface components {
              */
             welcome_message_keep_minutes: number;
             /**
+             * Join Notice Enabled
+             * @default false
+             */
+            join_notice_enabled: boolean;
+            /**
+             * Join Notice Text
+             * @default
+             */
+            join_notice_text: string;
+            /**
+             * Join Notice Url
+             * @default
+             */
+            join_notice_url: string;
+            /**
+             * Join Notice Seconds
+             * @default 15
+             */
+            join_notice_seconds: number;
+            /**
+             * Join Notice Question
+             * @default
+             */
+            join_notice_question: string;
+            /**
+             * Join Notice Answer
+             * @default
+             */
+            join_notice_answer: string;
+            /**
+             * Join Notice Wrong Answers
+             * @default
+             */
+            join_notice_wrong_answers: string;
+            /**
              * Account Delete Grace Days
              * @default 7
              */
@@ -6157,6 +6419,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_join_notice_config_endpoint_api_settings_system_join_notice_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JoinNoticeConfigUpdateDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_join_guard_endpoint_api_settings_join_guard_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinGuardDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    allow_join_guard_endpoint_api_settings_join_guard_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinGuardDto"];
                 };
             };
             /** @description Validation Error */
@@ -8555,6 +8914,107 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SudokuSubmitResponseDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    open_join_page_api_miniapp_join_open_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinPageDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_join_notice_api_miniapp_join_notice_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JoinNoticeConfirmDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinPageDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    answer_join_captcha_api_miniapp_join_captcha_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JoinCaptchaAnswerDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinResultDto"];
                 };
             };
             /** @description Validation Error */

@@ -63,7 +63,9 @@ class GatedGroup(Group):
     async def get_chat_title(self) -> str:
         return "影音**群"
 
-    async def answer_join_request(self, user_id: int, *, approved: bool) -> bool:
+    async def answer_join_request(
+        self, user_id: int, *, approved: bool, query_id: int | None = None
+    ) -> bool:
         if self.request_error:
             raise self.request_error
         if user_id not in self.requests:
@@ -209,8 +211,8 @@ async def test_approved_applicant_is_never_asked_again_in_the_group(
     admit = group.answer_join_request
     prompts: list[int] = []
 
-    async def admit_and_notify(user_id: int, *, approved: bool) -> bool:
-        result = await admit(user_id, approved=approved)
+    async def admit_and_notify(user_id: int, **options: Any) -> bool:
+        result = await admit(user_id, **options)
         prompts.append(await fire(env, state_change(None, participant(), utc_now())))
         return result
 

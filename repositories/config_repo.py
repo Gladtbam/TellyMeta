@@ -128,6 +128,15 @@ class ConfigRepository:
     KEY_VERIFICATION_MAX_FAILURES = "policy:verification_max_failures"
     MAX_VERIFICATION_FAILURES = 100
     KEY_WELCOME_KEEP_MINUTES = "policy:welcome_message_keep_minutes"
+    # 新成员通过入群验证前必须阅读的须知；错误答案每行一条
+    KEY_JOIN_NOTICE_ENABLED = "join_notice:enabled"
+    KEY_JOIN_NOTICE_TEXT = "join_notice:text"
+    KEY_JOIN_NOTICE_URL = "join_notice:url"
+    KEY_JOIN_NOTICE_SECONDS = "join_notice:min_seconds"
+    KEY_JOIN_NOTICE_QUESTION = "join_notice:question"
+    KEY_JOIN_NOTICE_ANSWER = "join_notice:answer"
+    KEY_JOIN_NOTICE_WRONG_ANSWERS = "join_notice:wrong_answers"
+    MAX_JOIN_NOTICE_SECONDS = 300
     MAX_WELCOME_KEEP_MINUTES = 1440
     KEY_ACCOUNT_DELETE_GRACE_DAYS = "policy:account_delete_grace_days"
     KEY_ACCOUNT_RENEW_ADVANCE_DAYS = "policy:account_renew_advance_days"
@@ -306,6 +315,13 @@ class ConfigRepository:
             cls.KEY_BLOCKED_KEYWORDS: "",
             cls.KEY_VERIFICATION_TIMEOUT_MINUTES: "5",
             cls.KEY_WELCOME_KEEP_MINUTES: "5",
+            cls.KEY_JOIN_NOTICE_ENABLED: "false",
+            cls.KEY_JOIN_NOTICE_TEXT: "",
+            cls.KEY_JOIN_NOTICE_URL: "",
+            cls.KEY_JOIN_NOTICE_SECONDS: "15",
+            cls.KEY_JOIN_NOTICE_QUESTION: "",
+            cls.KEY_JOIN_NOTICE_ANSWER: "",
+            cls.KEY_JOIN_NOTICE_WRONG_ANSWERS: "",
             cls.KEY_ACCOUNT_DELETE_GRACE_DAYS: "7",
             cls.KEY_ACCOUNT_RENEW_ADVANCE_DAYS: "7",
             cls.KEY_REQUEST_EXPIRE_DAYS: "7",
@@ -866,6 +882,26 @@ class ConfigRepository:
             ),
             "blocked_messages": cls.cache.get(cls.KEY_BLOCKED_MESSAGES, ""),
             "blocked_keywords": cls.cache.get(cls.KEY_BLOCKED_KEYWORDS, ""),
+        }
+
+    @classmethod
+    def get_join_notice_config(cls) -> dict[str, Any]:
+        """从缓存读取入群须知。"""
+        return {
+            "join_notice_enabled": cls.cache.get(cls.KEY_JOIN_NOTICE_ENABLED) == "true",
+            "join_notice_text": cls.cache.get(cls.KEY_JOIN_NOTICE_TEXT, ""),
+            "join_notice_url": cls.cache.get(cls.KEY_JOIN_NOTICE_URL, ""),
+            "join_notice_seconds": cls._parse_int(
+                cls.cache.get(cls.KEY_JOIN_NOTICE_SECONDS),
+                15,
+                0,
+                cls.MAX_JOIN_NOTICE_SECONDS,
+            ),
+            "join_notice_question": cls.cache.get(cls.KEY_JOIN_NOTICE_QUESTION, ""),
+            "join_notice_answer": cls.cache.get(cls.KEY_JOIN_NOTICE_ANSWER, ""),
+            "join_notice_wrong_answers": cls.cache.get(
+                cls.KEY_JOIN_NOTICE_WRONG_ANSWERS, ""
+            ),
         }
 
     @staticmethod

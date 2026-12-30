@@ -28,6 +28,10 @@ from telethon.tl.types import (
     ChannelParticipantsAdmins,
     Chat,
     ChatBannedRights,
+    JoinChatBotResultApproved,
+    JoinChatBotResultDeclined,
+    JoinChatBotResultQueued,
+    JoinChatBotResultWebView,
     KeyboardInlineButton,
     Message,
     ReplyInlineMarkup,
@@ -86,6 +90,15 @@ class ChatAdmin(NamedTuple):
 
     user: User
     is_creator: bool
+
+
+class JoinGuard(NamedTuple):
+    """本 Bot 担任主群审核 Bot 的情况；两项都满足时，申请入群会直接弹出小程序。"""
+
+    # Bot 自身的设置中允许担任审核 Bot
+    is_allowed: bool
+    # 群主已在群内指定本 Bot
+    is_assigned: bool
 
 
 class TelethonClientWarper:
@@ -371,12 +384,59 @@ class TelethonClientWarper:
             title = self._cached_chat_title = getattr(chat, "title", None) or ""
         return title
 
-    async def answer_join_request(self, user_id: int, *, approved: bool) -> bool:
+    async def show_join_page(self, query_id: int, url: str) -> None:
+        """向申请入群的用户直接弹出小程序页面；Telegram 要求在收到申请后 10 秒内调用。"""
+        await self._answer_join_query(query_id, JoinChatBotResultWebView(url=url))
+
+    async def leave_join_request_to_admins(self, query_id: int) -> None:
+        """把入群申请留给其他管理员审批。"""
+        await self._answer_join_query(query_id, JoinChatBotResultQueued())
+
+    async def _answer_join_query(self, query_id: int, result: Any) -> bool:
+        await self._wait_until_online()
+        return bool(
+            await self.client(
+                functions.bots.SetJoinChatResultsRequest(query_id, result)
+            )
+        )
+
+    async def get_join_guard(self) -> JoinGuard:
+        """查询申请入群时能否直接弹出小程序。"""
+        await self._wait_until_online()
+        me: Any = await self.client.get_me()
+        full: Any = await self.client(
+            functions.channels.GetFullChannelRequest(
+                await self.client.get_input_entity(self.chat_id)  # type: ignore
+            )
+        )
+        return JoinGuard(
+            is_allowed=bool(me.bot_guard),
+            is_assigned=full.full_chat.guard_bot_id == me.id,
+        )
+
+    async def answer_join_request(
+        self, user_id: int, *, approved: bool, query_id: int | None = None
+    ) -> bool:
         """批准或拒绝加入主群的申请，需要「邀请用户」的管理员权限。
+
+        Args:
+            user_id: 申请者的 Telegram ID。
+            approved: 是否批准。
+            query_id: 由本 Bot 担任审核 Bot 时收到的查询编号。
 
         Returns:
             申请已撤回，或已由其他管理员处理时返回 ``False``。
         """
+        if query_id is not None:
+            result = (
+                JoinChatBotResultApproved() if approved else JoinChatBotResultDeclined()
+            )
+            try:
+                if await self._answer_join_query(query_id, result):
+                    return True
+            except errors.BadRequestError as exc:
+                # 查询已失效，例如管理员中途换了审核 Bot；申请可能仍在等待审批
+                logger.warning("回复用户 {} 的入群查询失败: {}", user_id, exc)
         await self._wait_until_online()
         try:
             await self.client(

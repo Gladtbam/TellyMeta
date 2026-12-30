@@ -15,6 +15,9 @@ export type LeaderboardPeriod = NonNullable<
   NonNullable<paths['/api/miniapp/leaderboards/{board}']['get']['parameters']['query']>['period']
 >
 
+export type JoinPage = Schemas['JoinPageDto']
+export type JoinNoticeContent = Schemas['JoinNoticeDto']
+
 export type SystemConfig = Schemas['SystemConfigResponse']
 export type ServerConfig = Schemas['ServerDto']
 export type ServerUpdate = Schemas['ServerUpdate']
