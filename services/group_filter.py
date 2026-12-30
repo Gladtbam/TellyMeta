@@ -1,4 +1,4 @@
-"""主群禁用指令与禁用内容：解析名单并判断消息是否违规。"""
+"""主群的指令与消息名单：判断消息是否违规，以及是否计发言积分。"""
 
 import re
 import unicodedata
@@ -75,7 +75,7 @@ def _parse_lines(raw: str, simplify: Callable[[str], str]) -> list[str]:
 
 
 def parse_messages(raw: str) -> list[str]:
-    """解析整条禁用的消息，每行一条。
+    """解析按整条消息判断的名单，每行一条。
 
     Raises:
         ValueError: 超出数量与长度限制。
@@ -92,6 +92,16 @@ def parse_keywords(raw: str) -> list[str]:
     return _parse_lines(raw, _normalize)
 
 
+def _find_whole(entries: tuple[tuple[str, str], ...], text: str) -> str | None:
+    """返回与整条消息相符的条目；连着重复几遍也算，但重复的数字是另一个数。"""
+    if not entries or not (words := _words(text)):
+        return None
+    for key, entry in entries:
+        if words == key or (not key.isdigit() and not words.replace(key, "")):
+            return entry
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class Violation:
     """一次违规。"""
@@ -102,10 +112,11 @@ class Violation:
 
 @dataclass(frozen=True, slots=True)
 class GroupFilterRules:
-    """解析后的名单；禁用内容均为 (用于比较的形式, 原文)。"""
+    """解析后的名单；消息名单均为 (用于比较的形式, 原文)。"""
 
     command_mode: str
     commands: frozenset[str]
+    unscored: tuple[tuple[str, str], ...]  # 整条消息只有这些字时不计分
     messages: tuple[tuple[str, str], ...]  # 整条消息只有这些字才算违规
     keywords: tuple[tuple[str, str], ...]  # 出现在消息中就算违规
 
@@ -131,7 +142,11 @@ class GroupFilterRules:
         if command and self._is_forbidden_command(command, own_commands, bot_name):
             return Violation("使用本群禁用的指令", f"禁用指令 {command[0][:32]}")
         # 指令只由指令名单管理，否则禁用“checkin”会连带禁止 /checkin
-        if not command and not has_media and (message := self._find_message(text)):
+        if (
+            not command
+            and not has_media
+            and (message := _find_whole(self.messages, text))
+        ):
             return Violation("发送本群禁止的内容", f"禁用消息「{message[:32]}」")
         if self.keywords:
             texts = [_normalize(part) for part in (text, *links)]
@@ -142,14 +157,9 @@ class GroupFilterRules:
                     )
         return None
 
-    def _find_message(self, text: str) -> str | None:
-        """返回与整条消息相符的条目；连着重复几遍也算，但重复的数字是另一个数。"""
-        if not self.messages or not (words := _words(text)):
-            return None
-        for key, message in self.messages:
-            if words == key or (not key.isdigit() and not words.replace(key, "")):
-                return message
-        return None
+    def is_unscored(self, text: str, *, has_media: bool = False) -> bool:
+        """判断一条普通消息是否不计发言积分；参数含义与 :meth:`check` 相同。"""
+        return not has_media and _find_whole(self.unscored, text) is not None
 
     def _is_forbidden_command(
         self, command: re.Match[str], own_commands: Iterable[str], bot_name: str
@@ -170,11 +180,12 @@ class GroupFilterRules:
 
 @lru_cache(maxsize=1)
 def _build_rules(
-    mode: str, commands: str, messages: str, keywords: str
+    mode: str, commands: str, unscored: str, messages: str, keywords: str
 ) -> GroupFilterRules:
     return GroupFilterRules(
         command_mode=mode,
         commands=frozenset(commands.split()),
+        unscored=tuple((_words(line), line) for line in unscored.splitlines()),
         messages=tuple((_words(line), line) for line in messages.splitlines()),
         keywords=tuple((_normalize(line), line) for line in keywords.splitlines()),
     )
@@ -187,6 +198,7 @@ def current_rules() -> GroupFilterRules:
     return _build_rules(
         mode,
         "" if mode == "off" else config[f"command_{mode}"],
+        config["unscored_messages"],
         config["blocked_messages"],
         config["blocked_keywords"],
     )

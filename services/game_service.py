@@ -281,7 +281,7 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
         username: str,
         text: str,
         topic_id: int | None,
-        is_ignored_keyword: bool,
+        is_unscored: bool,
         is_flood_spam: bool = False,
     ) -> str | None:
         """处理主群文本消息：有进行中局时路由同话题作答，无局时按话题隔离更新内存掉落计数。
@@ -293,7 +293,7 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
             username: 发言者展示名称。
             text: 已去除首尾空白的消息正文。
             topic_id: Forum Topic ID（普通群为 ``None``）。
-            is_ignored_keyword: 是否命中群聊水贴过滤词表。
+            is_unscored: 是否在“不计积分”名单中。
             is_flood_spam: 是否已被 ``ScoreService`` 防刷屏检测判定为连续刷屏消息。
 
         Returns:
@@ -324,9 +324,9 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
             return None
 
         bucket = self.drop_state.get_topic_bucket(topic_id)
-        # 水贴关键词、防刷屏触发消息、长度 < 2 的单字水贴或同一人在当前话题连续有效发言不计入进度
+        # “不计积分”名单、防刷屏触发消息、长度 < 2 的单字水贴或同一人在当前话题连续有效发言不计入进度
         if (
-            is_ignored_keyword
+            is_unscored
             or is_flood_spam
             or len(text.strip()) < 2
             or bucket.last_counted_user_id == user_id

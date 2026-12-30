@@ -9,6 +9,7 @@ from telethon import errors, events
 
 from bot.decorators import provide_db_session
 from bot.utils import (
+    has_attachment,
     safe_delete,
     safe_reply,
     safe_respond,
@@ -22,6 +23,7 @@ from services.games.common import (
     extract_message_topic_id,
     get_or_create_chat_drop_state,
 )
+from services.group_filter import current_rules
 from services.score_service import (
     MessageTrackingState,
     ScoreService,
@@ -30,9 +32,6 @@ from services.score_service import (
 from services.verification_service import VerificationService
 
 settings = get_settings()
-
-# 定义不需要计数的关键词
-IGNORED_KEYWORDS = ["冒泡", "冒个泡", "好", "签到", "观看度"]
 
 
 @TelethonClientWarper.handler(
@@ -217,12 +216,14 @@ async def group_message_handler(
     if text.startswith("/"):
         return
 
-    # 仅在总开关与群聊发言子开关均生效且非水贴关键词时累计积分；关闭发言积分时仍保留防刷屏警告检测
+    # 仅在总开关与群聊发言子开关均生效，且不在“不计积分”名单时累计积分；不计分时仍保留防刷屏警告检测
     chat_points_enabled = await ConfigRepository(session).is_points_feature_enabled(
         ConfigRepository.KEY_ENABLE_POINTS_CHAT
     )
-    is_ignored_keyword = text in IGNORED_KEYWORDS
-    count_score = chat_points_enabled and (not is_ignored_keyword)
+    is_unscored = current_rules().is_unscored(
+        event.message.raw_text, has_media=has_attachment(event.message)
+    )
+    count_score = chat_points_enabled and not is_unscored
 
     flood_state: MessageTrackingState = app.state.message_tracker
     antiflood_service = ScoreService(session, flood_state)
@@ -254,7 +255,7 @@ async def group_message_handler(
             username=username,
             text=text,
             topic_id=topic_id,
-            is_ignored_keyword=is_ignored_keyword,
+            is_unscored=is_unscored,
             is_flood_spam=bool(flood_result),
         )
         if game_feedback:

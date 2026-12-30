@@ -832,12 +832,13 @@ class SettingsServices:
     async def update_group_filter_config(
         self, payload: GroupFilterConfigUpdateDto
     ) -> Result:
-        """保存主群的指令黑白名单与消息黑名单，立即生效。"""
+        """保存主群的指令与消息名单，立即生效。"""
         repo = self.config_repo
         try:
             lists = {
                 repo.KEY_COMMAND_BLACKLIST: parse_commands(payload.command_blacklist),
                 repo.KEY_COMMAND_WHITELIST: parse_commands(payload.command_whitelist),
+                repo.KEY_UNSCORED_MESSAGES: parse_messages(payload.unscored_messages),
                 repo.KEY_BLOCKED_MESSAGES: parse_messages(payload.blocked_messages),
                 repo.KEY_BLOCKED_KEYWORDS: parse_keywords(payload.blocked_keywords),
             }

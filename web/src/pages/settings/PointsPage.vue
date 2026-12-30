@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { call } from '@/api/client'
+import AppCell from '@/components/AppCell.vue'
 import AppForm from '@/components/AppForm.vue'
 import AppSection from '@/components/AppSection.vue'
 import ChipGroup from '@/components/ChipGroup.vue'
@@ -10,6 +11,7 @@ import SwitchCell from '@/components/SwitchCell.vue'
 import SystemSwitch from '@/components/SystemSwitch.vue'
 import TextField from '@/components/TextField.vue'
 import { formatDiscountRate, localInputToTimestamp, timestampToLocalInput } from '@/lib/format'
+import { countLines } from '@/lib/groupFilter'
 import { useSystem, useSystemForm } from '@/stores/settings'
 
 const DISCOUNT_SCOPES = [
@@ -107,6 +109,12 @@ const discountStatus = computed(() => {
           note="每人每次结算最多获得的积分"
           unit="积分"
           :min="0"
+        />
+        <AppCell
+          v-if="system.enable_points_chat"
+          to="/settings/group-filter"
+          title="不计积分的消息"
+          :value="`${countLines(system.unscored_messages)} 条`"
         />
       </AppSection>
 

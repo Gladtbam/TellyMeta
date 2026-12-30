@@ -9,7 +9,7 @@ from loguru import logger
 from telethon import events, utils
 from telethon.tl.types import MessageEntityTextUrl
 
-from bot.utils import safe_delete, safe_respond
+from bot.utils import has_attachment, safe_delete, safe_respond
 from core.config import get_settings
 from core.database import async_session
 from core.telegram_manager import TelethonClientWarper
@@ -98,7 +98,7 @@ async def group_filter_handler(app: FastAPI, event: events.NewMessage.Event) -> 
             for entity in message.entities or []
             if isinstance(entity, MessageEntityTextUrl)
         ],
-        has_media=message.media is not None,
+        has_media=has_attachment(message),
         own_commands=OWN_COMMANDS,
         bot_name=settings.telegram_bot_name,
     )

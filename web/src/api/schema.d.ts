@@ -2689,6 +2689,8 @@ export interface components {
             command_blacklist: string;
             /** Command Whitelist */
             command_whitelist: string;
+            /** Unscored Messages */
+            unscored_messages: string;
             /** Blocked Messages */
             blocked_messages: string;
             /** Blocked Keywords */
@@ -4992,6 +4994,11 @@ export interface components {
              * @default
              */
             command_whitelist: string;
+            /**
+             * Unscored Messages
+             * @default
+             */
+            unscored_messages: string;
             /**
              * Blocked Messages
              * @default

@@ -1,4 +1,4 @@
-"""主群的指令黑白名单与消息黑名单：真实的 Telethon 客户端按注册顺序分发消息。"""
+"""主群的指令与消息名单：真实的 Telethon 客户端按注册顺序分发消息。"""
 
 from collections.abc import AsyncIterator
 from datetime import timedelta
@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from telethon import TelegramClient, errors, events
 from telethon.sessions import MemorySession
 from telethon.tl.types import (
@@ -21,6 +21,7 @@ from telethon.tl.types import (
     MessageEntityTextUrl,
     MessageFwdHeader,
     MessageMediaPhoto,
+    MessageMediaWebPage,
     MessageReplyHeader,
     PeerChannel,
     PeerChat,
@@ -28,14 +29,16 @@ from telethon.tl.types import (
     UpdateEditMessage,
     UpdateNewMessage,
     User,
+    WebPageEmpty,
 )
 
 from bot import moderation
 from core.database import async_session
 from core.telegram_manager import TelethonClientWarper
 from core.time_utils import utc_now
-from models.orm import ScoreRecord, TelegramUser
+from models.orm import BotConfiguration, ScoreRecord, TelegramUser
 from repositories.config_repo import ConfigRepository
+from services.games.common import get_or_create_chat_drop_state
 from services.group_filter import MAX_ENTRIES, current_rules
 from services.score_service import MessageTrackingState
 from tests.support import AppEnv, login
@@ -46,6 +49,7 @@ LINKED = 2002  # 频道
 LISTS = (
     "command_blacklist",
     "command_whitelist",
+    "unscored_messages",
     "blocked_messages",
     "blocked_keywords",
 )
@@ -121,6 +125,14 @@ class Group:
         self.deleted.clear()
         await self.client._dispatch_update(update)
         return message_id in self.deleted
+
+    async def scores(self, text: str, **fields: Any) -> bool:
+        """成员发言后，返回是否计入发言积分；同一人连续发言只计一次，因此先换人发言。"""
+        counts = self.env.app.state.message_tracker.message_counts
+        await self.say("大家好呀", sender=OTHER)
+        before = counts.get(MEMBER, 0)
+        await self.say(text, **fields)
+        return counts.get(MEMBER, 0) > before
 
     async def warnings(self, user_id: int = MEMBER) -> int:
         async with async_session() as session:
@@ -311,6 +323,82 @@ async def test_picture_is_not_a_meaningless_message(group: Group):
     assert await group.say("签到", media=MessageMediaPhoto())
 
 
+async def test_link_preview_is_not_an_attachment(group: Group):
+    """只发一条链接时，Telegram 会附上预览，仍然算整条消息。"""
+    preview = MessageMediaWebPage(WebPageEmpty(1))
+    await group.configure(blocked_messages="https://t.me/spam")
+    assert await group.say("https://t.me/spam", media=preview)
+    await group.configure(unscored_messages="https://t.me/spam")
+    assert not await group.scores("https://t.me/spam", media=preview)
+
+
+async def test_meaningless_messages_score_nothing_by_default(group: Group):
+    for text in ("冒泡", "冒个泡", "好", "签到", "观看度", "签到！", "好好好"):
+        assert not await group.scores(text), text
+        assert not group.deleted
+    for text in ("怎么签到", "好的", "签到 冒泡", "观看度怎么算"):
+        assert await group.scores(text), text
+    assert await group.scores("签到", media=MessageMediaPhoto())
+    assert await group.warnings() == 0
+
+
+async def test_unscored_messages_can_be_changed(group: Group):
+    await group.configure(unscored_messages="打卡")
+    assert not await group.scores("打卡")
+    assert await group.scores("签到")
+
+    # 清空后全部计分，重启也不会恢复默认名单
+    await group.configure()
+    ConfigRepository.cache.clear()
+    async with async_session() as session:
+        await ConfigRepository.load_all_to_cache(session)
+    assert await group.scores("打卡")
+    assert await group.scores("签到")
+
+
+async def test_upgrade_keeps_the_former_list(group: Group):
+    """旧版本的数据库没有这一项，启动时补上原来写在代码里的名单。"""
+    ConfigRepository.cache.clear()
+    async with async_session() as session:
+        await session.execute(
+            delete(BotConfiguration).where(
+                BotConfiguration.key == ConfigRepository.KEY_UNSCORED_MESSAGES
+            )
+        )
+        await session.commit()
+        await ConfigRepository.load_all_to_cache(session)
+        saved = await session.get(
+            BotConfiguration, ConfigRepository.KEY_UNSCORED_MESSAGES
+        )
+    assert saved is not None
+    assert saved.value.splitlines() == ["冒泡", "冒个泡", "好", "签到", "观看度"]
+
+
+async def test_unscored_messages_do_not_advance_the_games(group: Group):
+    ConfigRepository.cache[ConfigRepository.KEY_ENABLE_CHAT_DROP_GAMES] = "true"
+    bucket = get_or_create_chat_drop_state(group.env.app).get_topic_bucket(None)
+    await group.configure(unscored_messages="打卡")
+    await group.say("打卡")
+    assert bucket.last_counted_user_id is None
+    await group.say("打卡了吗")
+    assert bucket.last_counted_user_id == MEMBER
+
+
+async def test_blocked_beats_unscored(group: Group):
+    await group.configure(unscored_messages="签到\n好", blocked_messages="签到")
+    assert await group.say("签到")
+    assert await group.warnings() == 1
+    assert not await group.say("好")
+    assert await group.warnings() == 1
+
+
+async def test_unscored_messages_still_count_as_spam(group: Group):
+    ConfigRepository.cache[ConfigRepository.KEY_POINTS_SPAM_THRESHOLD] = "3"
+    for _ in range(4):
+        await group.say("签到")
+    assert await group.warnings() == 1
+
+
 async def test_links_hidden_behind_text_are_checked(group: Group):
     await group.configure(blocked_keywords="t.me/spam")
     link = MessageEntityTextUrl(offset=0, length=2, url="https://t.me/spam?start=1")
@@ -433,6 +521,7 @@ async def test_lists_are_cleaned_when_saved(group: Group, api: httpx2.AsyncClien
         "blacklist",
         command_blacklist="/Play, play\nskip@Bot，@Music_bot",
         command_whitelist="help",
+        unscored_messages=" 好 \n好！\n\n冒泡",
         blocked_messages="签到\n\n 签到！\n。\n",
         blocked_keywords="  加微信 \n\n加 微 信\n\u200b\nFree money, now\n",
     )
@@ -441,6 +530,7 @@ async def test_lists_are_cleaned_when_saved(group: Group, api: httpx2.AsyncClien
     assert config["command_filter_mode"] == "blacklist"
     assert config["command_blacklist"] == "play\nskip@bot\n@music_bot"
     assert config["command_whitelist"] == "help"
+    assert config["unscored_messages"] == "好\n冒泡"
     assert config["blocked_messages"] == "签到\n。"
     assert config["blocked_keywords"] == "加微信\nFree money, now"
 
@@ -452,6 +542,7 @@ async def test_lists_are_cleaned_when_saved(group: Group, api: httpx2.AsyncClien
         ({"command_whitelist": "@"}, "无法识别的指令"),
         ({"blocked_keywords": "长" * 101}, "最多 100 个字符"),
         ({"blocked_messages": "长" * 101}, "最多 100 个字符"),
+        ({"unscored_messages": "长" * 101}, "最多 100 个字符"),
         (
             {"blocked_keywords": "\n".join(map(str, range(MAX_ENTRIES + 1)))},
             "最多 500 条",
@@ -490,8 +581,10 @@ def test_long_messages_are_checked_quickly():
     entries = "\n".join(f"关键词{index}" for index in range(MAX_ENTRIES))
     ConfigRepository.cache[ConfigRepository.KEY_BLOCKED_KEYWORDS] = entries
     ConfigRepository.cache[ConfigRepository.KEY_BLOCKED_MESSAGES] = entries
+    ConfigRepository.cache[ConfigRepository.KEY_UNSCORED_MESSAGES] = entries
     rules = current_rules()
     started = utc_now()
     for text in ("字 " * 2048, " " * 4096, "a" * 4096, "/" + "a" * 4095):
         assert not rules.check(text, own_commands=(), bot_name="")
+        assert not rules.is_unscored(text)
     assert utc_now() - started < timedelta(seconds=0.5)

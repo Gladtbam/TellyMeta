@@ -1,8 +1,10 @@
 import asyncio
+from types import NoneType
 from typing import Any
 
 from loguru import logger
 from telethon import errors
+from telethon.tl.types import MessageMediaWebPage
 
 from core.task_utils import create_background_task
 
@@ -23,6 +25,11 @@ def _schedule_delayed_delete(message: Any, delay: int | None) -> None:
     if message is None or delay is None or delay <= 0:
         return
     create_background_task(_delayed_delete(message, delay))
+
+
+def has_attachment(message) -> bool:
+    """消息是否带有图片、文件等附件；链接预览不算。"""
+    return not isinstance(message.media, (NoneType, MessageMediaWebPage))
 
 
 async def safe_respond(

@@ -376,6 +376,7 @@ class SystemConfigResponse(BaseModel):
     command_filter_mode: CommandFilterMode = "off"
     command_blacklist: str = ""
     command_whitelist: str = ""
+    unscored_messages: str = ""
     blocked_messages: str = ""
     blocked_keywords: str = ""
     verification_timeout_minutes: int = 5
@@ -479,6 +480,7 @@ class GroupFilterConfigUpdateDto(BaseModel):
     command_filter_mode: CommandFilterMode
     command_blacklist: str
     command_whitelist: str
+    unscored_messages: str
     blocked_messages: str
     blocked_keywords: str
 

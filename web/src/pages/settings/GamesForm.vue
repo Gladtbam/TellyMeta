@@ -81,7 +81,7 @@ const rewardNote = computed(() => {
 
 <template>
   <AppForm :dirty="state.dirty" :saving="state.saving" @save="state.save()" @reset="state.reset()">
-    <AppSection title="掉落规则" footer="同一人连续发言、单字消息和刷屏消息不计入条数。">
+    <AppSection title="掉落规则" footer="同一人连续发言、单字消息、刷屏消息，以及「指令与消息名单」中不计积分的消息，不计入条数。">
       <NumberField
         v-model="state.form.min_messages"
         label="开始掉落"

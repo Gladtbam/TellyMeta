@@ -15,6 +15,7 @@ const state = useSystemForm(
     command_filter_mode: s.command_filter_mode,
     command_blacklist: s.command_blacklist,
     command_whitelist: s.command_whitelist,
+    unscored_messages: s.unscored_messages,
     blocked_messages: s.blocked_messages,
     blocked_keywords: s.blocked_keywords,
   }),
@@ -62,25 +63,38 @@ const penalty = computed(() => {
       />
     </AppSection>
 
-    <AppSection title="消息黑名单" footer="两项都是每行一条，留空表示不限制。不区分大小写和全半角。">
+    <AppSection
+      title="整条消息"
+      footer="整条消息只有这些字才生效，标点、表情和重复不影响判断。例如填「签到」，对「签到！」生效，对「怎么签到」不生效。每行一条。"
+    >
       <TextField
-        v-model="state.form.blocked_messages"
-        label="整条消息"
-        placeholder="例如：&#10;签到&#10;冒泡"
-        note="只发这些字才算违规，标点、表情和重复不影响判断。例如填「签到」，只发「签到！」违规，问「怎么签到」不违规。"
+        v-model="state.form.unscored_messages"
+        label="不计积分"
+        placeholder="例如：&#10;好&#10;冒泡"
+        note="消息保留，也不警告，只是不计发言积分，也不计入掉落小游戏的发言条数。"
         :rows="5"
       />
       <TextField
+        v-model="state.form.blocked_messages"
+        label="删除并警告"
+        placeholder="例如：&#10;签到&#10;打卡"
+        note="同时填在「不计积分」里的，按删除并警告处理。"
+        :rows="5"
+      />
+    </AppSection>
+
+    <AppSection title="包含内容" footer="也会检查图片说明和隐藏的链接。每行一条。">
+      <TextField
         v-model="state.form.blocked_keywords"
-        label="包含内容"
+        label="删除并警告"
         placeholder="例如：&#10;加微信&#10;t.me/joinchat"
-        note="出现在消息的任何位置都算违规，适合广告词和链接，不要填日常用语。也会检查图片说明和隐藏的链接。"
+        note="出现在消息的任何位置都算违规，适合广告词和链接，不要填日常用语。"
         :rows="5"
       />
     </AppSection>
 
     <AppSection
-      title="触发之后"
+      title="违规之后"
       footer="只对主群生效，Bot 管理员不受限制。Bot 需要群管理员的「删除消息」权限。"
     >
       <AppCell title="违规消息" value="立即删除" />

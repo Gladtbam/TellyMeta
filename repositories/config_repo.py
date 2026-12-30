@@ -112,7 +112,9 @@ class ConfigRepository:
     KEY_COMMAND_FILTER_MODE = "moderation:command_filter_mode"
     KEY_COMMAND_BLACKLIST = "moderation:command_blacklist"
     KEY_COMMAND_WHITELIST = "moderation:command_whitelist"
-    # 整条消息只有这些字才算违规 / 出现在消息中就算违规
+    # 整条消息只有这些字时不计发言积分 / 算违规；出现在消息中就算违规
+    KEY_UNSCORED_MESSAGES = "moderation:unscored_messages"
+    DEFAULT_UNSCORED_MESSAGES = "冒泡\n冒个泡\n好\n签到\n观看度"
     KEY_BLOCKED_MESSAGES = "moderation:blocked_messages"
     KEY_BLOCKED_KEYWORDS = "moderation:blocked_keywords"
 
@@ -301,6 +303,7 @@ class ConfigRepository:
             cls.KEY_COMMAND_FILTER_MODE: "off",
             cls.KEY_COMMAND_BLACKLIST: "",
             cls.KEY_COMMAND_WHITELIST: "",
+            cls.KEY_UNSCORED_MESSAGES: cls.DEFAULT_UNSCORED_MESSAGES,
             cls.KEY_BLOCKED_MESSAGES: "",
             cls.KEY_BLOCKED_KEYWORDS: "",
             cls.KEY_VERIFICATION_TIMEOUT_MINUTES: "5",
@@ -872,6 +875,9 @@ class ConfigRepository:
             "command_filter_mode": cls.cache.get(cls.KEY_COMMAND_FILTER_MODE, "off"),
             "command_blacklist": cls.cache.get(cls.KEY_COMMAND_BLACKLIST, ""),
             "command_whitelist": cls.cache.get(cls.KEY_COMMAND_WHITELIST, ""),
+            "unscored_messages": cls.cache.get(
+                cls.KEY_UNSCORED_MESSAGES, cls.DEFAULT_UNSCORED_MESSAGES
+            ),
             "blocked_messages": cls.cache.get(cls.KEY_BLOCKED_MESSAGES, ""),
             "blocked_keywords": cls.cache.get(cls.KEY_BLOCKED_KEYWORDS, ""),
         }
