@@ -39,7 +39,12 @@ class ScoreService:
         self.telegram_repo = TelegramRepository(session)
 
     async def process_message(
-        self, user_id: int, admin_ids: list | set, count_score: bool = True
+        self,
+        user_id: int,
+        admin_ids: list | set,
+        count_score: bool = True,
+        *,
+        client: Any,
     ) -> Result | None:
         """处理群聊用户消息，按需累计发言积分并检测连续刷屏行为。
 
@@ -47,6 +52,7 @@ class ScoreService:
             user_id: 发送消息的 Telegram 用户 ID。
             admin_ids: 管理员 ID 列表或集合。
             count_score: 调用方判定的是否允许计分标记（如过滤水贴或已关闭群聊积分）。
+            client: Telegram 客户端，仅在警告时用于查询昵称。
 
         Returns:
             仅在触发连续刷屏警告门槛时返回带警告文案的 ``Result``，否则返回 ``None``。
@@ -81,6 +87,7 @@ class ScoreService:
 
             return await self.warn_member(
                 user_id,
+                client=client,
                 penalty_switch=ConfigRepository.KEY_ENABLE_POINTS_SPAM,
                 reason="刷屏行为",
                 detail="刷屏",
@@ -89,12 +96,19 @@ class ScoreService:
         return None
 
     async def warn_member(
-        self, user_id: int, *, penalty_switch: str, reason: str, detail: str
+        self,
+        user_id: int,
+        *,
+        client: Any,
+        penalty_switch: str,
+        reason: str,
+        detail: str,
     ) -> Result:
         """自动警告群成员一次，返回要发到群里的提示。
 
         Args:
             user_id: 被警告的成员。
+            client: Telegram 客户端，用于查询昵称；查不到时显示 ID。
             penalty_switch: 控制是否连带扣分的开关；它与积分总开关都开启时才扣分。
             reason: 群内提示显示的原因。
             detail: 写入积分明细的说明。
@@ -106,11 +120,12 @@ class ScoreService:
             )
         else:
             user = await self.telegram_repo.update_warn_only(user_id)
+        name = await resolve_telegram_display_name(client, user_id)
         score_line = f"\n当前积分: **{int(user.score)}**" if has_penalty else ""
         return Result(
             success=True,
             message=TelegramMessage.render_markdown(t"""\
-                用户 [{user_id}](tg://user?id={user_id}) 由于{reason}已被警告一次。
+                用户 [{name}](tg://user?id={user_id}) 由于{reason}已被警告一次。
 
                 当前警告次数: **{user.warning_count}**{score_line:raw}
             """),

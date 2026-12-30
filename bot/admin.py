@@ -153,10 +153,13 @@ async def warn_handler(
         getattr(event, "sender_id", None), fallback="管理员"
     )
     user = await user_service.warn_user(target_user_id, operator_name=operator_name)
+    name = await user_service.resolve_user_display_name(user.id, fallback=str(user.id))
 
     await safe_reply(
         event,
-        f"✅ 用户 [{user.id}](tg://user?id={user.id}) 已被警告，当前警告次数: **{user.warning_count}**。",
+        TelegramMessage.render_markdown(
+            t"✅ 用户 [{name}](tg://user?id={user.id}) 已被警告，当前警告次数: **{user.warning_count}**。"
+        ),
     )
 
 
@@ -198,10 +201,13 @@ async def change_handler(
         await safe_reply(event, f"❌ {res.message}")
         return
     user = res.extra_data["user"]
+    name = await user_service.resolve_user_display_name(user.id, fallback=str(user.id))
 
     await safe_reply(
         event,
-        f"✅ 用户 [{user.id}](tg://user?id={user.id}) 的积分已修改，当前积分: **{user.score}**。",
+        TelegramMessage.render_markdown(
+            t"✅ 用户 [{name}](tg://user?id={user.id}) 的积分已修改，当前积分: **{user.score}**。"
+        ),
     )
 
 

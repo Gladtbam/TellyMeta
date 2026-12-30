@@ -130,6 +130,7 @@ async def _warn(
     async with async_session() as session:
         result = await ScoreService(session, app.state.message_tracker).warn_member(
             user_id,
+            client=app.state.telethon_client,
             penalty_switch=ConfigRepository.KEY_ENABLE_POINTS_WARN,
             reason=violation.reason,
             detail=violation.detail,

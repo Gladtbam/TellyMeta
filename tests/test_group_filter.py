@@ -568,6 +568,36 @@ async def test_only_admins_can_change_the_lists(group: Group):
     assert response.status_code == 403
 
 
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [("小明", "小明"), ("[小]`明`**x**", "［小］'明'*\u200b*x*\u200b*"), (False, "9"), ("  ", "9")],
+)  # fmt: skip
+async def test_warnings_show_the_name(
+    group: Group, monkeypatch: pytest.MonkeyPatch, name: Any, shown: str
+):
+    """群里的提示显示昵称而不是 ID；查不到昵称时才用 ID 代替。"""
+    telegram = group.env.app.state.telethon_client
+    monkeypatch.setattr(telegram, "get_user_name", AsyncMock(return_value=name))
+    target = SimpleNamespace(sender_id=MEMBER, sender=None, action=None)
+    monkeypatch.setattr(telegram.client, "get_messages", AsyncMock(return_value=target))
+    reply = MessageReplyHeader(reply_to_msg_id=1)
+    link = f"[{shown}](tg://user?id=9)"
+
+    await group.say("/warn", sender=ADMIN, reply_to=reply)
+    assert f"用户 {link} 已被警告，当前警告次数: **1**" in group.notices[-1][0]
+    await group.say("/change 5", sender=ADMIN, reply_to=reply)
+    assert f"用户 {link} 的积分已修改" in group.notices[-1][0]
+
+    await group.configure(blocked_messages="签到")
+    await group.say("签到")
+    assert f"用户 {link} 由于发送本群禁止的内容" in group.notices[-1][0]
+    ConfigRepository.cache[ConfigRepository.KEY_POINTS_SPAM_THRESHOLD] = "1"
+    await group.say("你好")
+    await group.say("你好")
+    assert f"用户 {link} 由于刷屏行为" in group.notices[-1][0]
+    assert await group.warnings() == 3
+
+
 async def test_spam_warning_still_works(group: Group):
     ConfigRepository.cache[ConfigRepository.KEY_POINTS_SPAM_THRESHOLD] = "3"
     for index in range(4):

@@ -228,7 +228,10 @@ async def group_message_handler(
     flood_state: MessageTrackingState = app.state.message_tracker
     antiflood_service = ScoreService(session, flood_state)
     flood_result = await antiflood_service.process_message(
-        user_id, app.state.admin_ids, count_score=count_score
+        user_id,
+        app.state.admin_ids,
+        count_score=count_score,
+        client=app.state.telethon_client,
     )
     if flood_result:
         await safe_reply(event, flood_result.message)
