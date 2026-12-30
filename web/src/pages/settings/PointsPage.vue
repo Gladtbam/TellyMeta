@@ -203,8 +203,8 @@ const discountStatus = computed(() => {
         <SystemSwitch setting="enable_points_spam" title="刷屏时扣分" subtitle="关闭后只警告，不扣积分" />
         <SystemSwitch
           setting="enable_points_warn"
-          title="被管理员警告时扣分"
-          subtitle="关闭后 /warn 只增加警告次数"
+          title="被警告时扣分"
+          subtitle="包括管理员警告和违反指令与消息名单；关闭后只增加警告次数"
         />
       </AppSection>
     </template>

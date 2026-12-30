@@ -25,6 +25,7 @@ from models.schemas import (
     ArrServerDto,
     BindingDto,
     ChatDropGamesConfigUpdateDto,
+    GroupFilterConfigUpdateDto,
     LeaderboardConfigUpdateDto,
     LibraryDto,
     LlmConfigUpdateDto,
@@ -44,6 +45,7 @@ from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
 from services.account_service import AccountService
 from services.accounts.traffic import format_traffic_release_summary
+from services.group_filter import parse_commands, parse_keywords, parse_messages
 from services.job_schedule import apply_ops_schedules
 from services.notification_service import resolve_tg_display_names
 from services.points_discount_announcement_service import (
@@ -826,6 +828,28 @@ class SettingsServices:
         )
 
         return Result(success=True, message="播放时长与 Emby 心跳配置已保存并生效")
+
+    async def update_group_filter_config(
+        self, payload: GroupFilterConfigUpdateDto
+    ) -> Result:
+        """保存主群的指令黑白名单与消息黑名单，立即生效。"""
+        repo = self.config_repo
+        try:
+            lists = {
+                repo.KEY_COMMAND_BLACKLIST: parse_commands(payload.command_blacklist),
+                repo.KEY_COMMAND_WHITELIST: parse_commands(payload.command_whitelist),
+                repo.KEY_BLOCKED_MESSAGES: parse_messages(payload.blocked_messages),
+                repo.KEY_BLOCKED_KEYWORDS: parse_keywords(payload.blocked_keywords),
+            }
+        except ValueError as exc:
+            return Result(success=False, message=str(exc))
+        for key, entries in lists.items():
+            await repo.set_settings(key, "\n".join(entries))
+        # 最后切换限制方式，避免新方式短暂套用旧名单而误伤
+        await repo.set_settings(
+            repo.KEY_COMMAND_FILTER_MODE, payload.command_filter_mode
+        )
+        return Result(success=True, message="名单已保存并生效")
 
     async def update_leaderboard_config(
         self, payload: LeaderboardConfigUpdateDto

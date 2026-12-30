@@ -79,36 +79,42 @@ class ScoreService:
             # 重置状态以防止重复处罚
             self.state.consecutive_count = 0
 
-            # 防刷屏警告本身独立运作；仅在积分总开关与“刷屏扣分”子开关同时生效时才连带扣分并输出积分
-            spam_penalty_enabled = await self.config_repo.is_points_feature_enabled(
-                ConfigRepository.KEY_ENABLE_POINTS_SPAM
-            )
-            if spam_penalty_enabled:
-                updated_user = await self.telegram_repo.update_warn_and_score(
-                    user_id, detail="刷屏"
-                )
-            else:
-                updated_user = await self.telegram_repo.update_warn_only(user_id)
-            if updated_user:
-                score_line = (
-                    f"\n当前积分: **{int(updated_user.score)}**"
-                    if spam_penalty_enabled
-                    else ""
-                )
-                return Result(
-                    success=True,
-                    message=TelegramMessage.render_markdown(t"""\
-                        用户 [{user_id}](tg://user?id={user_id}) 由于刷屏行为已被警告一次。
-
-                        当前警告次数: **{updated_user.warning_count}**{score_line:raw}
-                    """),
-                )
-            return Result(
-                success=False,
-                message=f"用户 {user_id} 刷屏警告失败，请管理员关注。",
+            return await self.warn_member(
+                user_id,
+                penalty_switch=ConfigRepository.KEY_ENABLE_POINTS_SPAM,
+                reason="刷屏行为",
+                detail="刷屏",
             )
 
         return None
+
+    async def warn_member(
+        self, user_id: int, *, penalty_switch: str, reason: str, detail: str
+    ) -> Result:
+        """自动警告群成员一次，返回要发到群里的提示。
+
+        Args:
+            user_id: 被警告的成员。
+            penalty_switch: 控制是否连带扣分的开关；它与积分总开关都开启时才扣分。
+            reason: 群内提示显示的原因。
+            detail: 写入积分明细的说明。
+        """
+        has_penalty = await self.config_repo.is_points_feature_enabled(penalty_switch)
+        if has_penalty:
+            user = await self.telegram_repo.update_warn_and_score(
+                user_id, detail=detail
+            )
+        else:
+            user = await self.telegram_repo.update_warn_only(user_id)
+        score_line = f"\n当前积分: **{int(user.score)}**" if has_penalty else ""
+        return Result(
+            success=True,
+            message=TelegramMessage.render_markdown(t"""\
+                用户 [{user_id}](tg://user?id={user_id}) 由于{reason}已被警告一次。
+
+                当前警告次数: **{user.warning_count}**{score_line:raw}
+            """),
+        )
 
     @staticmethod
     def _calculate_distribution(counts: dict[int, int]) -> dict[int, int]:

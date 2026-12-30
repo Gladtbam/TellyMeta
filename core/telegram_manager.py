@@ -134,13 +134,18 @@ class TelethonClientWarper:
         self._register_handlers()
 
     @staticmethod
-    def handler(event_builder: EventBuilder):
+    def handler(event_builder: EventBuilder, *, first: bool = False):
         """静态装饰器
         用于注册事件处理器
+
+        Args:
+            event_builder: 要处理的事件。
+            first: 先于其他处理器执行，可以抛出 ``StopPropagation`` 拦截事件。
         """
 
         def decorator(func: Callable):
-            TelethonClientWarper._handlers.append((func, event_builder))
+            handlers = TelethonClientWarper._handlers
+            handlers.insert(0 if first else len(handlers), (func, event_builder))
             return func
 
         return decorator

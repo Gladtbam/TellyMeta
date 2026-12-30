@@ -95,6 +95,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/system/group_filter": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Update Group Filter Config Endpoint
+         * @description 更新主群的指令黑白名单与消息黑名单
+         */
+        post: operations["update_group_filter_config_endpoint_api_settings_system_group_filter_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/system/leaderboards": {
         parameters: {
             query?: never;
@@ -2655,6 +2675,25 @@ export interface components {
             /** Auto Renew */
             auto_renew: boolean;
         };
+        /**
+         * GroupFilterConfigUpdateDto
+         * @description 主群指令与消息名单更新请求；指令以空白或逗号分隔，消息每行一条
+         */
+        GroupFilterConfigUpdateDto: {
+            /**
+             * Command Filter Mode
+             * @enum {string}
+             */
+            command_filter_mode: "off" | "blacklist" | "whitelist";
+            /** Command Blacklist */
+            command_blacklist: string;
+            /** Command Whitelist */
+            command_whitelist: string;
+            /** Blocked Messages */
+            blocked_messages: string;
+            /** Blocked Keywords */
+            blocked_keywords: string;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -4938,6 +4977,32 @@ export interface components {
              */
             points_discount_pin_notify: boolean;
             /**
+             * Command Filter Mode
+             * @default off
+             * @enum {string}
+             */
+            command_filter_mode: "off" | "blacklist" | "whitelist";
+            /**
+             * Command Blacklist
+             * @default
+             */
+            command_blacklist: string;
+            /**
+             * Command Whitelist
+             * @default
+             */
+            command_whitelist: string;
+            /**
+             * Blocked Messages
+             * @default
+             */
+            blocked_messages: string;
+            /**
+             * Blocked Keywords
+             * @default
+             */
+            blocked_keywords: string;
+            /**
              * Verification Timeout Minutes
              * @default 5
              */
@@ -6053,6 +6118,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PolicyConfigUpdateDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_group_filter_config_endpoint_api_settings_system_group_filter_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupFilterConfigUpdateDto"];
             };
         };
         responses: {

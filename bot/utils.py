@@ -25,10 +25,12 @@ def _schedule_delayed_delete(message: Any, delay: int | None) -> None:
     create_background_task(_delayed_delete(message, delay))
 
 
-async def safe_respond(event, msg: str, delete_after: int | None = 10):
-    """安全发送消息并在指定时间后删除"""
+async def safe_respond(
+    event, msg: str, delete_after: int | None = 10, *, topic_id: int | None = None
+):
+    """安全发送消息并在指定时间后删除；``topic_id`` 指定要发到的话题"""
     try:
-        message = await event.respond(msg, parse_mode="markdown")
+        message = await event.respond(msg, parse_mode="markdown", reply_to=topic_id)
         _schedule_delayed_delete(message, delete_after)
         return message
     except (errors.FloodWaitError, errors.RPCError) as e:

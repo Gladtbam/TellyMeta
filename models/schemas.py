@@ -314,6 +314,9 @@ class ServerUpdate(BaseModel):
 # --- System Models (系统配置相关) ---
 
 
+CommandFilterMode = Literal["off", "blacklist", "whitelist"]
+
+
 class SystemConfigResponse(BaseModel):
     """系统开关状态响应"""
 
@@ -370,6 +373,11 @@ class SystemConfigResponse(BaseModel):
     points_discount_apply_traffic_pack: bool = False
     points_discount_pin_announcement: bool = False
     points_discount_pin_notify: bool = True
+    command_filter_mode: CommandFilterMode = "off"
+    command_blacklist: str = ""
+    command_whitelist: str = ""
+    blocked_messages: str = ""
+    blocked_keywords: str = ""
     verification_timeout_minutes: int = 5
     verification_max_failures: int = 3
     welcome_message_keep_minutes: int = 5
@@ -463,6 +471,16 @@ class PolicyConfigUpdateDto(BaseModel):
     account_delete_grace_days: int = 7
     account_renew_advance_days: int = 7
     request_expire_days: int = 7
+
+
+class GroupFilterConfigUpdateDto(BaseModel):
+    """主群指令与消息名单更新请求；指令以空白或逗号分隔，消息每行一条"""
+
+    command_filter_mode: CommandFilterMode
+    command_blacklist: str
+    command_whitelist: str
+    blocked_messages: str
+    blocked_keywords: str
 
 
 class WatchTimeConfigUpdateDto(BaseModel):

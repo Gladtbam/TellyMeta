@@ -50,6 +50,7 @@ from models.schemas import (
     ChatDropGamesStatusDto,
     DefaultUserPolicyDto,
     DefaultUserPolicySyncResponse,
+    GroupFilterConfigUpdateDto,
     LeaderboardConfigUpdateDto,
     LibraryDto,
     LlmConfigUpdateDto,
@@ -254,6 +255,7 @@ async def get_system_config(request: Request, session: AsyncSession = Depends(ge
         "points_discount_scheduled": discount_snapshot.scheduled,
         "points_discount_label": discount_snapshot.label,
         **points_cfg,
+        **repo.get_group_filter_config(),
         **policy_cfg,
         **ops_cfg,
         **watch_time_cfg,
@@ -344,6 +346,25 @@ async def update_policy_config_endpoint(
         "key": "policy_config",
         "message": result.message,
     }
+
+
+@router.post(
+    "/system/group_filter",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=ToggleResponse,
+)
+async def update_group_filter_config_endpoint(
+    request: Request,
+    payload: GroupFilterConfigUpdateDto,
+    session: AsyncSession = Depends(get_db),
+):
+    """更新主群的指令黑白名单与消息黑名单"""
+    result = await SettingsServices(request.app, session).update_group_filter_config(
+        payload
+    )
+    if not result.success:
+        raise HTTPException(status_code=400, detail=result.message)
+    return {"success": True, "key": "group_filter", "message": result.message}
 
 
 @router.post(

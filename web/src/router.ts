@@ -148,6 +148,7 @@ export const router = createRouter({
             ['admins', 'Bot 管理员', () => import('@/pages/settings/AdminsPage.vue')],
             ['security', '安全锁定', () => import('@/pages/settings/SecurityPage.vue')],
             ['accounts', '入群验证与账号期限', () => import('@/pages/settings/AccountPolicyPage.vue')],
+            ['group-filter', '指令与消息名单', () => import('@/pages/settings/GroupFilterPage.vue')],
             ['announcement', '维护公告', () => import('@/pages/settings/AnnouncementPage.vue')],
             ['issues', '片源报错', () => import('@/pages/settings/IssuesPage.vue')],
             ['points', '积分与签到', () => import('@/pages/settings/PointsPage.vue')],

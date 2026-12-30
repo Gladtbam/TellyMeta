@@ -108,6 +108,14 @@ class ConfigRepository:
     KEY_POINTS_DISCOUNT_PIN_CHAT_ID = "points:discount_pin_chat_id"
     KEY_POINTS_DISCOUNT_PIN_MESSAGE_ID = "points:discount_pin_message_id"
 
+    # 主群消息过滤：指令限制方式（off / blacklist / whitelist）与每行一条的名单
+    KEY_COMMAND_FILTER_MODE = "moderation:command_filter_mode"
+    KEY_COMMAND_BLACKLIST = "moderation:command_blacklist"
+    KEY_COMMAND_WHITELIST = "moderation:command_whitelist"
+    # 整条消息只有这些字才算违规 / 出现在消息中就算违规
+    KEY_BLOCKED_MESSAGES = "moderation:blocked_messages"
+    KEY_BLOCKED_KEYWORDS = "moderation:blocked_keywords"
+
     # Policy / Grace Period Keys
     # 时间类配置的上限；过大的值会使日期运算溢出，导致任务失败甚至程序无法启动
     MAX_DAYS = 36500
@@ -290,6 +298,11 @@ class ConfigRepository:
             cls.KEY_POINTS_DISCOUNT_PIN_NOTIFY: "true",
             cls.KEY_POINTS_DISCOUNT_PIN_CHAT_ID: "",
             cls.KEY_POINTS_DISCOUNT_PIN_MESSAGE_ID: "",
+            cls.KEY_COMMAND_FILTER_MODE: "off",
+            cls.KEY_COMMAND_BLACKLIST: "",
+            cls.KEY_COMMAND_WHITELIST: "",
+            cls.KEY_BLOCKED_MESSAGES: "",
+            cls.KEY_BLOCKED_KEYWORDS: "",
             cls.KEY_VERIFICATION_TIMEOUT_MINUTES: "5",
             cls.KEY_WELCOME_KEEP_MINUTES: "5",
             cls.KEY_ACCOUNT_DELETE_GRACE_DAYS: "7",
@@ -851,6 +864,17 @@ class ConfigRepository:
             if val is not None:
                 source[key] = val
         return self._build_policy_config(source)
+
+    @classmethod
+    def get_group_filter_config(cls) -> dict[str, str]:
+        """从缓存读取主群的指令与消息名单；每条群消息都会用到，因此不访问数据库。"""
+        return {
+            "command_filter_mode": cls.cache.get(cls.KEY_COMMAND_FILTER_MODE, "off"),
+            "command_blacklist": cls.cache.get(cls.KEY_COMMAND_BLACKLIST, ""),
+            "command_whitelist": cls.cache.get(cls.KEY_COMMAND_WHITELIST, ""),
+            "blocked_messages": cls.cache.get(cls.KEY_BLOCKED_MESSAGES, ""),
+            "blocked_keywords": cls.cache.get(cls.KEY_BLOCKED_KEYWORDS, ""),
+        }
 
     @staticmethod
     def _parse_hhmm(raw: str | None, default: str) -> str:

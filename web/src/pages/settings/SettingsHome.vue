@@ -10,6 +10,7 @@ import {
   Gauge,
   Languages,
   Megaphone,
+  MessageSquareOff,
   MessageSquareWarning,
   ShieldAlert,
   Siren,
@@ -24,6 +25,7 @@ import AppSection from '@/components/AppSection.vue'
 import StateView from '@/components/StateView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { formatDiscountRate, formatDuration } from '@/lib/format'
+import { describeGroupFilter } from '@/lib/groupFilter'
 import { WEEKDAYS } from '@/lib/leaderboards'
 import { createResource } from '@/lib/resource'
 import { SERVER_TYPE_LABELS } from '@/lib/server'
@@ -130,6 +132,12 @@ const onOff = (enabled: boolean) => (enabled ? '已开启' : '已关闭')
     <AppCell to="/settings/admins" :icon="UserCog" title="Bot 管理员" />
     <AppCell to="/settings/security" :icon="ShieldAlert" title="安全锁定" :subtitle="lockSummary" />
     <AppCell to="/settings/accounts" :icon="UserCheck" title="入群验证与账号期限" :subtitle="accountSummary" />
+    <AppCell
+      to="/settings/group-filter"
+      :icon="MessageSquareOff"
+      title="指令与消息名单"
+      :subtitle="describeGroupFilter(system)"
+    />
   </AppSection>
 
   <AppSection title="运营">
