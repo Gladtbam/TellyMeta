@@ -78,10 +78,12 @@ class GameRewards:
     ) -> list[RewardOption]:
         """根据后台奖池配置与名次档位构建四类真实资产候选列表。
 
-        - ``grand``（主奖/第 1 名）：积分 1.5 倍、延寿天数与流量包比例适度上浮；
-        - ``standard``（常规奖/开宝箱/第 2 名）：按配置原值；
-        - ``bronze``（第 3 名及以后完赛奖）：积分与流量包按 0.75 倍梯度缩放，仍保留四类资产资格；
-        - ``participation``（轻量参与奖）：仅保留轻量档积分或轻量流量包，防通胀。
+        名次只影响在配置范围内的位置，任何名次都不会超出后台填写的数值：
+
+        - ``grand``（主奖/第 1 名）：积分取范围的上半段；
+        - ``standard``（常规奖/开宝箱/第 2 名）：积分取整个范围；
+        - ``bronze``（第 3 名及以后完赛奖）：积分取范围的下半段，流量包为 75%；
+        - ``participation``（轻量参与奖）：只有积分的最小值或 50% 的流量包，防通胀。
         """
         options: list[RewardOption] = []
         pts_min = max(1, int(cfg.get("reward_points_min", 5)))
@@ -90,24 +92,20 @@ class GameRewards:
             cfg.get("reward_points_enabled", True)
             and int(cfg.get("reward_points_weight", 0)) > 0
         ):
+            low, high = pts_min, pts_max
             if tier == "grand":
-                scaled_min = max(1, round(pts_min * 1.5))
-                scaled_max = max(scaled_min, round(pts_max * 1.5))
+                low = (pts_min + pts_max + 1) // 2
             elif tier == "bronze":
-                scaled_min = max(1, round(pts_min * 0.75))
-                scaled_max = max(scaled_min, round(pts_max * 0.75))
+                high = (pts_min + pts_max) // 2
             elif tier == "participation":
-                scaled_min = max(1, round(pts_min * 0.5))
-                scaled_max = max(scaled_min, round(pts_max * 0.5))
-            else:
-                scaled_min, scaled_max = pts_min, pts_max
+                high = pts_min
             options.append(
                 RewardOption(
                     category=LuckyRewardCategory.POINTS,
                     weight=int(cfg["reward_points_weight"]),
                     label="积分奖励",
-                    points_min=scaled_min,
-                    points_max=scaled_max,
+                    points_min=low,
+                    points_max=high,
                     tag=f"points_{tier}",
                 )
             )
@@ -118,9 +116,7 @@ class GameRewards:
             and int(cfg.get("reward_traffic_weight", 0)) > 0
         ):
             base_ratio = float(cfg.get("reward_traffic_ratio", 0.2))
-            if tier == "grand":
-                ratio = min(5.0, round(base_ratio * 1.5, 2))
-            elif tier == "bronze":
+            if tier == "bronze":
                 ratio = max(0.05, round(base_ratio * 0.75, 2))
             elif tier == "participation":
                 ratio = max(0.05, round(base_ratio * 0.5, 2))
@@ -141,8 +137,7 @@ class GameRewards:
                 cfg.get("reward_extend_enabled", True)
                 and int(cfg.get("reward_extend_weight", 0)) > 0
             ):
-                base_days = max(1, int(cfg.get("reward_extend_days", 1)))
-                days = max(1, round(base_days * 1.5)) if tier == "grand" else base_days
+                days = max(1, int(cfg.get("reward_extend_days", 1)))
                 options.append(
                     RewardOption(
                         category=LuckyRewardCategory.EXTEND,

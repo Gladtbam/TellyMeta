@@ -70,6 +70,20 @@ const gameShares = computed(() => {
   return { chest, quiz, bomb, sudoku }
 })
 
+/** 各名次在设置范围内能得到的积分，与后端 `build_reward_options` 的规则一致。 */
+const pointsNote = computed(() => {
+  const { reward_points_min: min, reward_points_max: max } = state.form
+  if (!min || !max || max < min) return undefined
+  if (max === min) return `所有名次都得 ${min} 积分。`
+  const range = (low: number, high: number) => (low === high ? `${low}` : `${low}～${high}`)
+  return [
+    `第一名 ${range(Math.ceil((min + max) / 2), max)}`,
+    `宝箱、数独第二名和数字炸弹超时 ${range(min, max)}`,
+    `数独第三名及以后 ${range(min, Math.floor((min + max) / 2))}`,
+    `数字炸弹参与奖 ${min}`,
+  ].join('，')
+})
+
 const rewardNote = computed(() => {
   const { points_master_enabled, traffic_master_enabled } = props.config.status
   const blocked = [!points_master_enabled && '积分体系', !traffic_master_enabled && '流量采集'].filter(Boolean)
@@ -209,7 +223,14 @@ const rewardNote = computed(() => {
       <template v-if="state.form.reward_points_enabled">
         <NumberField v-model="state.form.reward_points_weight" label="权重" :min="0" :max="1000" />
         <NumberField v-model="state.form.reward_points_min" label="最少" unit="积分" :min="1" :max="100000" />
-        <NumberField v-model="state.form.reward_points_max" label="最多" unit="积分" :min="1" :max="100000" />
+        <NumberField
+          v-model="state.form.reward_points_max"
+          label="最多"
+          :note="pointsNote"
+          unit="积分"
+          :min="1"
+          :max="100000"
+        />
       </template>
       <SwitchCell v-model="state.form.reward_traffic_enabled" title="流量包" subtitle="仅当期有效，重置时清零" />
       <template v-if="state.form.reward_traffic_enabled">
@@ -217,7 +238,7 @@ const rewardNote = computed(() => {
         <NumberField
           v-model="state.form.reward_traffic_ratio"
           label="容量比例"
-          note="相对于服务器上一个流量包的容量"
+          note="相对于服务器上一个流量包的容量。数独第三名及以后得 75%，数字炸弹参与奖得 50%"
           :min="0.05"
           :max="5"
           step="any"
@@ -226,7 +247,7 @@ const rewardNote = computed(() => {
       <SwitchCell v-model="state.form.reward_extend_enabled" title="延长账号有效期" />
       <template v-if="state.form.reward_extend_enabled">
         <NumberField v-model="state.form.reward_extend_weight" label="权重" :min="0" :max="1000" />
-        <NumberField v-model="state.form.reward_extend_days" label="基础天数" unit="天" :min="1" :max="365" />
+        <NumberField v-model="state.form.reward_extend_days" label="天数" unit="天" :min="1" :max="365" />
       </template>
       <SwitchCell v-model="state.form.reward_code_signup_enabled" title="注册码" subtitle="通过私聊发送" />
       <NumberField
