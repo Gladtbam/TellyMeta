@@ -967,7 +967,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.16.2" },
     { name = "python-socks", specifier = ">=3.2.1" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.1.8" },
-    { name = "telethon", specifier = ">=1.45.0" },
+    { name = "telethon", specifier = ">=1.46.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.54.0" },
 ]
 provides-extras = ["sqlite", "postgres"]
