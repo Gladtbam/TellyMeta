@@ -1,8 +1,16 @@
-# TellyMeta
+<p align="center">
+  <img src="docs/public/logo.svg" width="160" alt="">
+</p>
 
-用一个 Telegram Bot 和小程序管理 Emby、Jellyfin、Sonarr、Radarr 与 qBittorrent。
+<h1 align="center">TellyMeta</h1>
 
-**📖 完整文档：<https://gladtbam.github.io/TellyMeta/>**
+<p align="center">
+  用一个 Telegram Bot 和小程序管理 Emby、Jellyfin、Sonarr、Radarr 与 qBittorrent
+</p>
+
+<p align="center">
+  <a href="https://gladtbam.github.io/TellyMeta/"><strong>📖 完整文档</strong></a>
+</p>
 
 ## 功能
 

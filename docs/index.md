@@ -5,6 +5,9 @@ hero:
   name: TellyMeta
   text: Telegram 媒体库管理机器人
   tagline: 用一个 Bot 和小程序管理 Emby、Jellyfin、Sonarr、Radarr 与 qBittorrent
+  image:
+    src: /logo.svg
+    alt: TellyMeta
   actions:
     - theme: brand
       text: 开始部署

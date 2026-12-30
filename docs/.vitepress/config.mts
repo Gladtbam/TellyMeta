@@ -18,6 +18,13 @@ export default defineConfig({
   cleanUrls: true,
   lastUpdated: true,
 
+  head: [
+    // 较旧的 Safari 不支持 SVG 图标，改用 PNG
+    ['link', { rel: 'icon', type: 'image/png', sizes: '180x180', href: '/TellyMeta/logo.png' }],
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/TellyMeta/logo.svg' }],
+    ['link', { rel: 'apple-touch-icon', href: '/TellyMeta/logo.png' }],
+  ],
+
   markdown: {
     codeCopyButtonTitle: '复制代码',
     config(md) {
@@ -32,6 +39,7 @@ export default defineConfig({
   },
 
   themeConfig: {
+    logo: { src: '/logo.svg', alt: '' },
     nav: [
       { text: '部署', link: '/guide/docker', activeMatch: '^/guide/' },
       { text: '使用', link: '/usage/servers', activeMatch: '^/usage/' },
