@@ -28,7 +28,7 @@ from repositories import leaderboard_repo as stats
 from repositories.config_repo import ConfigRepository
 from repositories.leaderboard_repo import LeaderboardRepository, Ranking
 from services import leaderboard_service
-from services.job_schedule import get_ops_schedule_overrides
+from services.job_schedule import get_ops_triggers
 from services.leaderboard_service import LeaderboardService
 from services.notification_service import NotificationService
 from tests.deployment import Deployment
@@ -361,10 +361,10 @@ async def test_weekly_report_covers_last_seven_days(
 
 
 async def test_schedule_is_configurable(env: AppEnv, api: httpx2.AsyncClient):
-    assert get_ops_schedule_overrides()["post_watch_time_leaderboard"] == (
-        "cron",
-        {"day_of_week": 0, "hour": 10, "minute": 0},
-    )
+    def schedule() -> str:
+        return str(get_ops_triggers()["post_watch_time_leaderboard"])
+
+    assert schedule() == "cron[day_of_week='0', hour='10', minute='0']"
     url = "/api/settings/system/leaderboards"
     body = {
         "schedule_watch_time_leaderboard_weekday": 6,
@@ -373,10 +373,7 @@ async def test_schedule_is_configurable(env: AppEnv, api: httpx2.AsyncClient):
     assert (await api.post(url, json=body, headers=login(ME))).status_code == 403
     response = await api.post(url, json=body, headers=login(1))
     assert response.status_code == 200, response.text
-    assert get_ops_schedule_overrides()["post_watch_time_leaderboard"] == (
-        "cron",
-        {"day_of_week": 6, "hour": 20, "minute": 30},
-    )
+    assert schedule() == "cron[day_of_week='6', hour='20', minute='30']"
     for invalid in (
         {"schedule_watch_time_leaderboard_weekday": 7},
         {"schedule_watch_time_leaderboard_time": "25:00"},
@@ -448,4 +445,4 @@ async def test_queries_on_every_database(deployment: Deployment):
 
 def test_job_is_registered():
     jobs = {job.kwargs["id"]: job for job in SCHEDULER_JOBS_REGISTRY}
-    assert set(get_ops_schedule_overrides()) <= set(jobs)
+    assert set(get_ops_triggers()) <= set(jobs)

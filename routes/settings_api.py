@@ -1,6 +1,7 @@
 import contextlib
 import json
 from datetime import datetime, timedelta
+from typing import Annotated
 
 from fastapi import (
     APIRouter,
@@ -18,8 +19,9 @@ from clients.sonarr_client import SonarrClient
 from clients.tmdb_client import TmdbClient
 from clients.tvdb_client import TvdbClient
 from core.config import get_settings
+from core.crontab import CrontabError, normalize_crontab
 from core.database import get_db
-from core.time_utils import utc_now
+from core.time_utils import get_configured_timezone, utc_now
 from models.events import (
     ADMIN_DM_ALLOWED_CATEGORIES,
     DEFAULT_GLOBAL_ROUTE_TARGETS,
@@ -48,6 +50,7 @@ from models.schemas import (
     ChatDropGamesConfigResponse,
     ChatDropGamesConfigUpdateDto,
     ChatDropGamesStatusDto,
+    CrontabPreviewResponse,
     DefaultUserPolicyDto,
     DefaultUserPolicySyncResponse,
     GroupFilterConfigUpdateDto,
@@ -107,6 +110,7 @@ from routes.dependencies import (
 from services.account_service import AccountService
 from services.admin_binding_service import AdminBindingService
 from services.game_service import GameService
+from services.job_schedule import preview_crontab
 from services.notification_service import (
     NotificationService,
     resolve_server_route_precedence,
@@ -302,6 +306,30 @@ async def update_chat_drop_games_config_endpoint(
         "key": "chat_drop_games_config",
         "message": result.message,
     }
+
+
+@router.get(
+    "/system/crontab",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=CrontabPreviewResponse,
+)
+async def preview_crontab_endpoint(
+    expression: Annotated[str, Query(max_length=200)],
+) -> CrontabPreviewResponse:
+    """校验 crontab 表达式，并列出接下来的执行时间"""
+    try:
+        normalized = normalize_crontab(expression)
+        runs = preview_crontab(normalized)
+    except CrontabError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return CrontabPreviewResponse(
+        expression=normalized,
+        timezone=str(get_configured_timezone()),
+        next_runs=[
+            f"{run:%Y-%m-%d} 周{'一二三四五六日'[run.weekday()]} {run:%H:%M}"
+            for run in runs
+        ],
+    )
 
 
 @router.post(

@@ -39,7 +39,7 @@ from repositories.config_repo import ConfigRepository
 from repositories.server_repo import ServerRepository
 from services.backup_service import check_copy_dir
 from services.games.common import ChatDropState
-from services.job_schedule import get_ops_schedule_overrides
+from services.job_schedule import get_ops_triggers
 from services.request_service import RequestService
 from services.score_service import MessageTrackingState
 from services.server_clients import (
@@ -98,23 +98,11 @@ def _start_scheduler(app: FastAPI) -> None:
     scheduler = create_scheduler(DATABASE_URL)
     app.state.scheduler = scheduler
 
-    overrides = get_ops_schedule_overrides()
+    triggers = get_ops_triggers()
     for job in SCHEDULER_JOBS_REGISTRY:
-        job_id = job.kwargs.get("id")
-        if job_id and job_id in overrides:
-            trigger, trigger_args = overrides[job_id]
-            merged_kwargs = {
-                k: v
-                for k, v in job.kwargs.items()
-                if k not in ("day", "hour", "minute", "hours", "minutes")
-            }
-            merged_kwargs.update(trigger_args)
-            try:
-                scheduler.add_job(job.func, trigger, **merged_kwargs)
-                continue
-            except (ValueError, TypeError, OverflowError) as exc:
-                logger.error("定时任务 {} 的时间设置无效，改用默认值: {}", job_id, exc)
-        scheduler.add_job(job.func, job.trigger, **job.kwargs)
+        trigger = triggers.get(job.kwargs["id"], job.trigger)
+        # 传入触发器对象时，登记的默认时间会被忽略
+        scheduler.add_job(job.func, trigger, **job.kwargs)
     scheduler.start()
 
 

@@ -1,6 +1,6 @@
 import math
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import (
     AwareDatetime,
@@ -385,20 +385,14 @@ class SystemConfigResponse(BaseModel):
     account_delete_grace_days: int = 7
     account_renew_advance_days: int = 7
     request_expire_days: int = 7
-    schedule_ban_expired_day: str = "*"
-    schedule_ban_expired_time: str = "00:15"
-    schedule_delete_banned_day: str = "*"
-    schedule_delete_banned_time: str = "00:30"
-    schedule_cleanup_inactive_day: str = "*"
-    schedule_cleanup_inactive_time: str = "01:00"
-    schedule_settle_scores_day: str = "*"
-    schedule_settle_scores_time: str = "23:00"
+    schedule_ban_expired: str = "15 0 * * *"
+    schedule_delete_banned: str = "30 0 * * *"
+    schedule_cleanup_inactive: str = "0 1 * * *"
+    schedule_settle_scores: str = "0 23 * * *"
     schedule_watch_time_leaderboard_weekday: int = 0
     schedule_watch_time_leaderboard_time: str = "10:00"
-    schedule_cleanup_cache_day: str = "*"
-    schedule_cleanup_cache_time: str = "03:00"
-    schedule_backup_db_day: str = "*"
-    schedule_backup_db_time: str = "04:00"
+    schedule_cleanup_cache: str = "0 3 * * *"
+    schedule_backup_db: str = "0 4 * * *"
     schedule_request_expire_hours: int = 1
     schedule_nsfw_retry_minutes: int = 10
     db_backup_retention_days: int = 7
@@ -416,21 +410,26 @@ class SystemConfigResponse(BaseModel):
     chat_drop_games_status: ChatDropGamesStatusDto | None = None
 
 
+CrontabText = Annotated[str, Field(max_length=200)]
+
+
+class CrontabPreviewResponse(BaseModel):
+    """crontab 表达式的预览；``next_runs`` 为 ``timezone`` 时区的当地时间"""
+
+    expression: str
+    timezone: str
+    next_runs: list[str]
+
+
 class OpsConfigUpdateDto(BaseModel):
     """定时任务调度与运维策略配置更新请求"""
 
-    schedule_ban_expired_day: str = "*"
-    schedule_ban_expired_time: str = "00:15"
-    schedule_delete_banned_day: str = "*"
-    schedule_delete_banned_time: str = "00:30"
-    schedule_cleanup_inactive_day: str = "*"
-    schedule_cleanup_inactive_time: str = "01:00"
-    schedule_settle_scores_day: str = "*"
-    schedule_settle_scores_time: str = "23:00"
-    schedule_cleanup_cache_day: str = "*"
-    schedule_cleanup_cache_time: str = "03:00"
-    schedule_backup_db_day: str = "*"
-    schedule_backup_db_time: str = "04:00"
+    schedule_ban_expired: CrontabText
+    schedule_delete_banned: CrontabText
+    schedule_cleanup_inactive: CrontabText
+    schedule_settle_scores: CrontabText
+    schedule_cleanup_cache: CrontabText
+    schedule_backup_db: CrontabText
     schedule_request_expire_hours: int = 1
     schedule_nsfw_retry_minutes: int = 10
     db_backup_retention_days: int = 7

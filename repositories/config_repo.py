@@ -3,6 +3,7 @@ from typing import Any, ClassVar, TypedDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.crontab import CrontabError, normalize_crontab
 from core.crypto import decrypt_secret, encrypt_secret
 from core.economy_policy import evaluate_points_discount
 from models.orm import BotConfiguration
@@ -133,18 +134,15 @@ class ConfigRepository:
     KEY_REQUEST_EXPIRE_DAYS = "policy:request_expire_days"
 
     # Ops / Scheduler Keys
-    KEY_SCHEDULE_BAN_EXPIRED_DAY = "ops:schedule_ban_expired_day"
-    KEY_SCHEDULE_BAN_EXPIRED_TIME = "ops:schedule_ban_expired_time"
-    KEY_SCHEDULE_DELETE_BANNED_DAY = "ops:schedule_delete_banned_day"
-    KEY_SCHEDULE_DELETE_BANNED_TIME = "ops:schedule_delete_banned_time"
-    KEY_SCHEDULE_CLEANUP_INACTIVE_DAY = "ops:schedule_cleanup_inactive_day"
-    KEY_SCHEDULE_CLEANUP_INACTIVE_TIME = "ops:schedule_cleanup_inactive_time"
-    KEY_SCHEDULE_SETTLE_SCORES_DAY = "ops:schedule_settle_scores_day"
-    KEY_SCHEDULE_SETTLE_SCORES_TIME = "ops:schedule_settle_scores_time"
-    KEY_SCHEDULE_CLEANUP_CACHE_DAY = "ops:schedule_cleanup_cache_day"
-    KEY_SCHEDULE_CLEANUP_CACHE_TIME = "ops:schedule_cleanup_cache_time"
-    KEY_SCHEDULE_BACKUP_DB_DAY = "ops:schedule_backup_db_day"
-    KEY_SCHEDULE_BACKUP_DB_TIME = "ops:schedule_backup_db_time"
+    # 每个任务一条 crontab 表达式；默认值不写入数据库，以便沿用旧版本的设置
+    SCHEDULE_DEFAULTS: ClassVar[dict[str, str]] = {
+        "schedule_ban_expired": "15 0 * * *",
+        "schedule_delete_banned": "30 0 * * *",
+        "schedule_cleanup_inactive": "0 1 * * *",
+        "schedule_settle_scores": "0 23 * * *",
+        "schedule_cleanup_cache": "0 3 * * *",
+        "schedule_backup_db": "0 4 * * *",
+    }
     KEY_SCHEDULE_REQUEST_EXPIRE_HOURS = "ops:schedule_request_expire_hours"
     KEY_SCHEDULE_NSFW_RETRY_MINUTES = "ops:schedule_nsfw_retry_minutes"
     KEY_DB_BACKUP_RETENTION_DAYS = "ops:db_backup_retention_days"
@@ -311,18 +309,6 @@ class ConfigRepository:
             cls.KEY_ACCOUNT_DELETE_GRACE_DAYS: "7",
             cls.KEY_ACCOUNT_RENEW_ADVANCE_DAYS: "7",
             cls.KEY_REQUEST_EXPIRE_DAYS: "7",
-            cls.KEY_SCHEDULE_BAN_EXPIRED_DAY: "*",
-            cls.KEY_SCHEDULE_BAN_EXPIRED_TIME: "00:15",
-            cls.KEY_SCHEDULE_DELETE_BANNED_DAY: "*",
-            cls.KEY_SCHEDULE_DELETE_BANNED_TIME: "00:30",
-            cls.KEY_SCHEDULE_CLEANUP_INACTIVE_DAY: "*",
-            cls.KEY_SCHEDULE_CLEANUP_INACTIVE_TIME: "01:00",
-            cls.KEY_SCHEDULE_SETTLE_SCORES_DAY: "*",
-            cls.KEY_SCHEDULE_SETTLE_SCORES_TIME: "23:00",
-            cls.KEY_SCHEDULE_CLEANUP_CACHE_DAY: "*",
-            cls.KEY_SCHEDULE_CLEANUP_CACHE_TIME: "03:00",
-            cls.KEY_SCHEDULE_BACKUP_DB_DAY: "*",
-            cls.KEY_SCHEDULE_BACKUP_DB_TIME: "04:00",
             cls.KEY_SCHEDULE_REQUEST_EXPIRE_HOURS: "1",
             cls.KEY_SCHEDULE_NSFW_RETRY_MINUTES: "10",
             cls.KEY_DB_BACKUP_RETENTION_DAYS: "7",
@@ -899,39 +885,37 @@ class ConfigRepository:
         return default
 
     @staticmethod
-    def _parse_cron_day(raw: str | None) -> str:
-        """读取并规范化 cron ``day`` 字段，留空时回退为 ``*``。"""
-        text = (raw or "").strip()
-        return text or "*"
+    def schedule_key(name: str) -> str:
+        """返回任务执行时间的配置键。"""
+        return f"ops:{name}"
+
+    @classmethod
+    def _parse_schedule(cls, source: dict[str, str], name: str) -> str:
+        """读取任务的 crontab 表达式；尚未保存时沿用旧版本分开保存的日期与时间。"""
+        default = cls.SCHEDULE_DEFAULTS[name]
+        key = cls.schedule_key(name)
+        expression = source.get(key)
+        if expression is None:
+            hhmm = cls._parse_hhmm(source.get(f"{key}_time"), "")
+            if not hhmm:
+                return default
+            hour, minute = map(int, hhmm.split(":"))
+            day = "".join((source.get(f"{key}_day") or "*").split())
+            day = day.lower().replace("last", "L")
+            expression = f"{minute} {hour} {day} * *"
+        try:
+            return normalize_crontab(expression)
+        except CrontabError:
+            return default
 
     @classmethod
     def _build_ops_config(cls, source: dict[str, str]) -> dict[str, Any]:
         """从配置键值字典解析定时任务调度与运维保留策略配置。"""
         return {
-            "schedule_ban_expired_day": cls._parse_cron_day(
-                source.get(cls.KEY_SCHEDULE_BAN_EXPIRED_DAY)
-            ),
-            "schedule_ban_expired_time": cls._parse_hhmm(
-                source.get(cls.KEY_SCHEDULE_BAN_EXPIRED_TIME), "00:15"
-            ),
-            "schedule_delete_banned_day": cls._parse_cron_day(
-                source.get(cls.KEY_SCHEDULE_DELETE_BANNED_DAY)
-            ),
-            "schedule_delete_banned_time": cls._parse_hhmm(
-                source.get(cls.KEY_SCHEDULE_DELETE_BANNED_TIME), "00:30"
-            ),
-            "schedule_cleanup_inactive_day": cls._parse_cron_day(
-                source.get(cls.KEY_SCHEDULE_CLEANUP_INACTIVE_DAY)
-            ),
-            "schedule_cleanup_inactive_time": cls._parse_hhmm(
-                source.get(cls.KEY_SCHEDULE_CLEANUP_INACTIVE_TIME), "01:00"
-            ),
-            "schedule_settle_scores_day": cls._parse_cron_day(
-                source.get(cls.KEY_SCHEDULE_SETTLE_SCORES_DAY)
-            ),
-            "schedule_settle_scores_time": cls._parse_hhmm(
-                source.get(cls.KEY_SCHEDULE_SETTLE_SCORES_TIME), "23:00"
-            ),
+            **{
+                name: cls._parse_schedule(source, name)
+                for name in cls.SCHEDULE_DEFAULTS
+            },
             "schedule_watch_time_leaderboard_weekday": min(
                 6,
                 cls._parse_int(
@@ -940,18 +924,6 @@ class ConfigRepository:
             ),
             "schedule_watch_time_leaderboard_time": cls._parse_hhmm(
                 source.get(cls.KEY_SCHEDULE_WATCH_TIME_LEADERBOARD_TIME), "10:00"
-            ),
-            "schedule_cleanup_cache_day": cls._parse_cron_day(
-                source.get(cls.KEY_SCHEDULE_CLEANUP_CACHE_DAY)
-            ),
-            "schedule_cleanup_cache_time": cls._parse_hhmm(
-                source.get(cls.KEY_SCHEDULE_CLEANUP_CACHE_TIME), "03:00"
-            ),
-            "schedule_backup_db_day": cls._parse_cron_day(
-                source.get(cls.KEY_SCHEDULE_BACKUP_DB_DAY)
-            ),
-            "schedule_backup_db_time": cls._parse_hhmm(
-                source.get(cls.KEY_SCHEDULE_BACKUP_DB_TIME), "04:00"
             ),
             "schedule_request_expire_hours": cls._parse_int(
                 source.get(cls.KEY_SCHEDULE_REQUEST_EXPIRE_HOURS),
@@ -978,20 +950,13 @@ class ConfigRepository:
     async def get_ops_config(self) -> dict[str, Any]:
         """读取数据库/缓存中的定时任务调度与运维策略配置。"""
         keys = (
-            self.KEY_SCHEDULE_BAN_EXPIRED_DAY,
-            self.KEY_SCHEDULE_BAN_EXPIRED_TIME,
-            self.KEY_SCHEDULE_DELETE_BANNED_DAY,
-            self.KEY_SCHEDULE_DELETE_BANNED_TIME,
-            self.KEY_SCHEDULE_CLEANUP_INACTIVE_DAY,
-            self.KEY_SCHEDULE_CLEANUP_INACTIVE_TIME,
-            self.KEY_SCHEDULE_SETTLE_SCORES_DAY,
-            self.KEY_SCHEDULE_SETTLE_SCORES_TIME,
+            *(
+                self.schedule_key(name) + suffix
+                for name in self.SCHEDULE_DEFAULTS
+                for suffix in ("", "_day", "_time")
+            ),
             self.KEY_SCHEDULE_WATCH_TIME_LEADERBOARD_WEEKDAY,
             self.KEY_SCHEDULE_WATCH_TIME_LEADERBOARD_TIME,
-            self.KEY_SCHEDULE_CLEANUP_CACHE_DAY,
-            self.KEY_SCHEDULE_CLEANUP_CACHE_TIME,
-            self.KEY_SCHEDULE_BACKUP_DB_DAY,
-            self.KEY_SCHEDULE_BACKUP_DB_TIME,
             self.KEY_SCHEDULE_REQUEST_EXPIRE_HOURS,
             self.KEY_SCHEDULE_NSFW_RETRY_MINUTES,
             self.KEY_DB_BACKUP_RETENTION_DAYS,

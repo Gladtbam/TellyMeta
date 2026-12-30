@@ -55,6 +55,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/system/crontab": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Crontab Endpoint
+         * @description 校验 crontab 表达式，并列出接下来的执行时间
+         */
+        get: operations["preview_crontab_endpoint_api_settings_system_crontab_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/system/ops": {
         parameters: {
             query?: never;
@@ -2561,6 +2581,18 @@ export interface components {
             playable_games?: string[];
         };
         /**
+         * CrontabPreviewResponse
+         * @description crontab 表达式的预览；``next_runs`` 为 ``timezone`` 时区的当地时间
+         */
+        CrontabPreviewResponse: {
+            /** Expression */
+            expression: string;
+            /** Timezone */
+            timezone: string;
+            /** Next Runs */
+            next_runs: string[];
+        };
+        /**
          * DefaultUserPolicySpec
          * @description 服务器默认媒体账号 UserPolicy 精简高频配置与可选高级 JSON 覆盖
          */
@@ -3591,66 +3623,18 @@ export interface components {
          * @description 定时任务调度与运维策略配置更新请求
          */
         OpsConfigUpdateDto: {
-            /**
-             * Schedule Ban Expired Day
-             * @default *
-             */
-            schedule_ban_expired_day: string;
-            /**
-             * Schedule Ban Expired Time
-             * @default 00:15
-             */
-            schedule_ban_expired_time: string;
-            /**
-             * Schedule Delete Banned Day
-             * @default *
-             */
-            schedule_delete_banned_day: string;
-            /**
-             * Schedule Delete Banned Time
-             * @default 00:30
-             */
-            schedule_delete_banned_time: string;
-            /**
-             * Schedule Cleanup Inactive Day
-             * @default *
-             */
-            schedule_cleanup_inactive_day: string;
-            /**
-             * Schedule Cleanup Inactive Time
-             * @default 01:00
-             */
-            schedule_cleanup_inactive_time: string;
-            /**
-             * Schedule Settle Scores Day
-             * @default *
-             */
-            schedule_settle_scores_day: string;
-            /**
-             * Schedule Settle Scores Time
-             * @default 23:00
-             */
-            schedule_settle_scores_time: string;
-            /**
-             * Schedule Cleanup Cache Day
-             * @default *
-             */
-            schedule_cleanup_cache_day: string;
-            /**
-             * Schedule Cleanup Cache Time
-             * @default 03:00
-             */
-            schedule_cleanup_cache_time: string;
-            /**
-             * Schedule Backup Db Day
-             * @default *
-             */
-            schedule_backup_db_day: string;
-            /**
-             * Schedule Backup Db Time
-             * @default 04:00
-             */
-            schedule_backup_db_time: string;
+            /** Schedule Ban Expired */
+            schedule_ban_expired: string;
+            /** Schedule Delete Banned */
+            schedule_delete_banned: string;
+            /** Schedule Cleanup Inactive */
+            schedule_cleanup_inactive: string;
+            /** Schedule Settle Scores */
+            schedule_settle_scores: string;
+            /** Schedule Cleanup Cache */
+            schedule_cleanup_cache: string;
+            /** Schedule Backup Db */
+            schedule_backup_db: string;
             /**
              * Schedule Request Expire Hours
              * @default 1
@@ -5040,45 +5024,25 @@ export interface components {
              */
             request_expire_days: number;
             /**
-             * Schedule Ban Expired Day
-             * @default *
+             * Schedule Ban Expired
+             * @default 15 0 * * *
              */
-            schedule_ban_expired_day: string;
+            schedule_ban_expired: string;
             /**
-             * Schedule Ban Expired Time
-             * @default 00:15
+             * Schedule Delete Banned
+             * @default 30 0 * * *
              */
-            schedule_ban_expired_time: string;
+            schedule_delete_banned: string;
             /**
-             * Schedule Delete Banned Day
-             * @default *
+             * Schedule Cleanup Inactive
+             * @default 0 1 * * *
              */
-            schedule_delete_banned_day: string;
+            schedule_cleanup_inactive: string;
             /**
-             * Schedule Delete Banned Time
-             * @default 00:30
+             * Schedule Settle Scores
+             * @default 0 23 * * *
              */
-            schedule_delete_banned_time: string;
-            /**
-             * Schedule Cleanup Inactive Day
-             * @default *
-             */
-            schedule_cleanup_inactive_day: string;
-            /**
-             * Schedule Cleanup Inactive Time
-             * @default 01:00
-             */
-            schedule_cleanup_inactive_time: string;
-            /**
-             * Schedule Settle Scores Day
-             * @default *
-             */
-            schedule_settle_scores_day: string;
-            /**
-             * Schedule Settle Scores Time
-             * @default 23:00
-             */
-            schedule_settle_scores_time: string;
+            schedule_settle_scores: string;
             /**
              * Schedule Watch Time Leaderboard Weekday
              * @default 0
@@ -5090,25 +5054,15 @@ export interface components {
              */
             schedule_watch_time_leaderboard_time: string;
             /**
-             * Schedule Cleanup Cache Day
-             * @default *
+             * Schedule Cleanup Cache
+             * @default 0 3 * * *
              */
-            schedule_cleanup_cache_day: string;
+            schedule_cleanup_cache: string;
             /**
-             * Schedule Cleanup Cache Time
-             * @default 03:00
+             * Schedule Backup Db
+             * @default 0 4 * * *
              */
-            schedule_cleanup_cache_time: string;
-            /**
-             * Schedule Backup Db Day
-             * @default *
-             */
-            schedule_backup_db_day: string;
-            /**
-             * Schedule Backup Db Time
-             * @default 04:00
-             */
-            schedule_backup_db_time: string;
+            schedule_backup_db: string;
             /**
              * Schedule Request Expire Hours
              * @default 1
@@ -6065,6 +6019,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_crontab_endpoint_api_settings_system_crontab_get: {
+        parameters: {
+            query: {
+                expression: string;
+            };
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrontabPreviewResponse"];
                 };
             };
             /** @description Validation Error */

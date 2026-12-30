@@ -32,14 +32,15 @@ POLICY = {
     "account_renew_advance_days": 7,
     "request_expire_days": 7,
 }
+OPS = ConfigRepository.SCHEDULE_DEFAULTS
 BAD_SETTINGS = [
     ("llm", {"ai_api_key": "k", "ai_base_url": "http://[::1/v1"}),
     ("llm", {"ai_api_key": "k", "ai_base_url": "https://api.open\nai.com/v1"}),
     ("llm", {"ai_api_key": "k", "ai_base_url": "api.openai.com/v1"}),
     ("llm", {"ai_api_key": "密钥", "ai_base_url": "https://api.openai.com/v1"}),
-    ("ops", {"schedule_request_expire_hours": 10**11}),
-    ("ops", {"schedule_nsfw_retry_minutes": 10**9}),
-    ("ops", {"db_backup_retention_days": 10**7}),
+    ("ops", {**OPS, "schedule_request_expire_hours": 10**11}),
+    ("ops", {**OPS, "schedule_nsfw_retry_minutes": 10**9}),
+    ("ops", {**OPS, "db_backup_retention_days": 10**7}),
     ("traffic", {"udp_host": "a" * 70}),
     ("traffic", {"udp_host": "0..0.0.0"}),
     ("traffic", {"flush_interval_seconds": 10**12}),
@@ -88,7 +89,7 @@ async def test_startup_survives_harmful_saved_settings(
             ConfigRepository.KEY_AI_BASE_URL: "http://[::1/v1",
             ConfigRepository.KEY_TRAFFIC_UDP_HOST: "0..0.0.0",
             ConfigRepository.KEY_SCHEDULE_REQUEST_EXPIRE_HOURS: str(10**11),
-            ConfigRepository.KEY_SCHEDULE_BACKUP_DB_DAY: "99",
+            ConfigRepository.schedule_key("schedule_backup_db"): "99",
             ConfigRepository.KEY_ACCOUNT_DELETE_GRACE_DAYS: str(10**7),
         }
     )

@@ -1,7 +1,6 @@
 import contextlib
 
 import httpx2
-from apscheduler.triggers.cron import CronTrigger
 from fastapi import FastAPI
 from loguru import logger
 from sqlalchemy.exc import SQLAlchemyError
@@ -14,6 +13,7 @@ from clients.media_service import MediaService
 from clients.radarr_client import RadarrClient
 from clients.sonarr_client import SonarrClient
 from core.config import get_settings
+from core.crontab import CrontabError, normalize_crontab
 from core.economy_policy import parse_discount_timestamp
 from core.telegram_manager import TelethonClientWarper
 from core.time_utils import utc_now
@@ -65,6 +65,14 @@ from services.watch_time_service import stop_watch_time_tracking
 settings = get_settings()
 
 _MAX_INTERVAL_SECONDS = 3600
+_SCHEDULE_LABELS = {
+    "schedule_ban_expired": "封禁过期账号",
+    "schedule_delete_banned": "删除封禁到期的账号",
+    "schedule_cleanup_inactive": "清理已退群的用户",
+    "schedule_settle_scores": "结算发言积分",
+    "schedule_cleanup_cache": "清理缓存",
+    "schedule_backup_db": "备份数据库",
+}
 
 
 class SettingsServices:
@@ -935,78 +943,12 @@ class SettingsServices:
         Returns:
             操作结果。
         """
-        day_fields = {
-            ConfigRepository.KEY_SCHEDULE_BAN_EXPIRED_DAY: (
-                payload.schedule_ban_expired_day,
-                "过期用户封禁日期",
-            ),
-            ConfigRepository.KEY_SCHEDULE_DELETE_BANNED_DAY: (
-                payload.schedule_delete_banned_day,
-                "已封禁账户删除日期",
-            ),
-            ConfigRepository.KEY_SCHEDULE_CLEANUP_INACTIVE_DAY: (
-                payload.schedule_cleanup_inactive_day,
-                "不在群成员清理日期",
-            ),
-            ConfigRepository.KEY_SCHEDULE_SETTLE_SCORES_DAY: (
-                payload.schedule_settle_scores_day,
-                "活跃度积分结算日期",
-            ),
-            ConfigRepository.KEY_SCHEDULE_CLEANUP_CACHE_DAY: (
-                payload.schedule_cleanup_cache_day,
-                "API 缓存清理日期",
-            ),
-            ConfigRepository.KEY_SCHEDULE_BACKUP_DB_DAY: (
-                payload.schedule_backup_db_day,
-                "数据库自动备份日期",
-            ),
-        }
-        normalized_days: dict[str, str] = {}
-        for key, (raw_day, label) in day_fields.items():
-            day_expr = ConfigRepository._parse_cron_day(raw_day)
+        schedules: dict[str, str] = {}
+        for name, label in _SCHEDULE_LABELS.items():
             try:
-                CronTrigger(day=day_expr)
-            except ValueError:
-                return Result(
-                    success=False,
-                    message=f"{label} cron 表达式无效，支持如 *、*/3、1,15",
-                )
-            normalized_days[key] = day_expr
-
-        hhmm_fields = {
-            ConfigRepository.KEY_SCHEDULE_BAN_EXPIRED_TIME: (
-                payload.schedule_ban_expired_time,
-                "过期用户封禁时间",
-            ),
-            ConfigRepository.KEY_SCHEDULE_DELETE_BANNED_TIME: (
-                payload.schedule_delete_banned_time,
-                "已封禁账户删除时间",
-            ),
-            ConfigRepository.KEY_SCHEDULE_CLEANUP_INACTIVE_TIME: (
-                payload.schedule_cleanup_inactive_time,
-                "不在群成员清理时间",
-            ),
-            ConfigRepository.KEY_SCHEDULE_SETTLE_SCORES_TIME: (
-                payload.schedule_settle_scores_time,
-                "活跃度积分结算时间",
-            ),
-            ConfigRepository.KEY_SCHEDULE_CLEANUP_CACHE_TIME: (
-                payload.schedule_cleanup_cache_time,
-                "API 缓存清理时间",
-            ),
-            ConfigRepository.KEY_SCHEDULE_BACKUP_DB_TIME: (
-                payload.schedule_backup_db_time,
-                "数据库自动备份时间",
-            ),
-        }
-        normalized_hhmm: dict[str, str] = {}
-        for key, (raw_val, label) in hhmm_fields.items():
-            parsed = ConfigRepository._parse_hhmm(raw_val, "")
-            if not parsed:
-                return Result(
-                    success=False, message=f"{label} 格式无效，请使用 HH:MM（如 04:00）"
-                )
-            normalized_hhmm[key] = parsed
+                schedules[name] = normalize_crontab(getattr(payload, name))
+            except CrontabError as exc:
+                return Result(success=False, message=f"{label}：{exc}")
 
         if payload.schedule_request_expire_hours < 1:
             return Result(success=False, message="超时求片检查间隔至少为 1 小时")
@@ -1022,10 +964,10 @@ class SettingsServices:
                 message=f"数据库备份保留天数应在 0 到 {ConfigRepository.MAX_DAYS} 之间",
             )
 
-        for key, value in normalized_days.items():
-            await self.config_repo.set_settings(key, value)
-        for key, value in normalized_hhmm.items():
-            await self.config_repo.set_settings(key, value)
+        for name, expression in schedules.items():
+            await self.config_repo.set_settings(
+                ConfigRepository.schedule_key(name), expression
+            )
         await self.config_repo.set_settings(
             ConfigRepository.KEY_SCHEDULE_REQUEST_EXPIRE_HOURS,
             str(payload.schedule_request_expire_hours),

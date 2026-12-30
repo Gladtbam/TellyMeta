@@ -76,6 +76,7 @@ export default defineConfig({
         text: '运维',
         items: [
           { text: '更新与回退', link: '/ops/update' },
+          { text: '定时任务', link: '/ops/schedules' },
           { text: '备份与恢复', link: '/ops/backup' },
           { text: '密钥加密', link: '/ops/encryption' },
           { text: '数据目录与数据库', link: '/ops/storage' },

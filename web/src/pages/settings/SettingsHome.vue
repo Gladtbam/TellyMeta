@@ -28,6 +28,7 @@ import { formatDiscountRate, formatDuration } from '@/lib/format'
 import { describeGroupFilter } from '@/lib/groupFilter'
 import { WEEKDAYS } from '@/lib/leaderboards'
 import { createResource } from '@/lib/resource'
+import { describeSchedule } from '@/lib/schedule'
 import { SERVER_TYPE_LABELS } from '@/lib/server'
 import { settings, useSystem } from '@/stores/settings'
 
@@ -99,7 +100,8 @@ const alertSummary = computed(() => {
 })
 const opsSummary = computed(() => {
   const days = system.value.db_backup_retention_days
-  return `每天 ${system.value.schedule_backup_db_time} 备份 · ${days ? `保留 ${days} 天` : '永久保留'}`
+  const schedule = describeSchedule(system.value.schedule_backup_db)
+  return `${schedule ? `${schedule} ` : '定时'}备份 · ${days ? `保留 ${days} 天` : '永久保留'}`
 })
 const onOff = (enabled: boolean) => (enabled ? '已开启' : '已关闭')
 </script>

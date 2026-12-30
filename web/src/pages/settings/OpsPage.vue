@@ -1,55 +1,66 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import { call } from '@/api/client'
+import AppCell from '@/components/AppCell.vue'
 import AppForm from '@/components/AppForm.vue'
 import AppSection from '@/components/AppSection.vue'
 import NumberField from '@/components/NumberField.vue'
-import ScheduleField from '@/components/ScheduleField.vue'
+import ScheduleSheet from '@/components/ScheduleSheet.vue'
+import { describeSchedule } from '@/lib/schedule'
 import { useSystemForm } from '@/stores/settings'
 
-const TASKS = [
-  { key: 'ban_expired', label: '封禁过期账号' },
-  { key: 'delete_banned', label: '删除封禁到期的账号' },
-  { key: 'cleanup_inactive', label: '清理已退群的用户' },
-  { key: 'settle_scores', label: '结算发言积分' },
-  { key: 'cleanup_cache', label: '清理缓存' },
-  { key: 'backup_db', label: '备份数据库' },
-] as const
+interface Task {
+  key:
+    | 'schedule_ban_expired'
+    | 'schedule_delete_banned'
+    | 'schedule_cleanup_inactive'
+    | 'schedule_settle_scores'
+    | 'schedule_cleanup_cache'
+    | 'schedule_backup_db'
+  label: string
+  note?: string
+}
+const TASKS: Task[] = [
+  { key: 'schedule_ban_expired', label: '封禁过期账号', note: '账号到期时会立即处理，这里是防止遗漏的定期检查。' },
+  { key: 'schedule_delete_banned', label: '删除封禁到期的账号', note: '到期时会立即处理，这里是防止遗漏的定期检查。' },
+  { key: 'schedule_cleanup_inactive', label: '清理已退群的用户', note: '每次都会逐个核对全部用户，不宜过于频繁。' },
+  { key: 'schedule_settle_scores', label: '结算发言积分', note: '每次执行都会发放积分并公布积分榜。' },
+  { key: 'schedule_cleanup_cache', label: '清理缓存' },
+  { key: 'schedule_backup_db', label: '备份数据库', note: '同一天备份多次时，只保留当天最后一份。' },
+]
 
 const state = useSystemForm(
   (s) => ({
-    schedule_ban_expired_day: s.schedule_ban_expired_day,
-    schedule_ban_expired_time: s.schedule_ban_expired_time,
-    schedule_delete_banned_day: s.schedule_delete_banned_day,
-    schedule_delete_banned_time: s.schedule_delete_banned_time,
-    schedule_cleanup_inactive_day: s.schedule_cleanup_inactive_day,
-    schedule_cleanup_inactive_time: s.schedule_cleanup_inactive_time,
-    schedule_settle_scores_day: s.schedule_settle_scores_day,
-    schedule_settle_scores_time: s.schedule_settle_scores_time,
-    schedule_cleanup_cache_day: s.schedule_cleanup_cache_day,
-    schedule_cleanup_cache_time: s.schedule_cleanup_cache_time,
-    schedule_backup_db_day: s.schedule_backup_db_day,
-    schedule_backup_db_time: s.schedule_backup_db_time,
+    schedule_ban_expired: s.schedule_ban_expired,
+    schedule_delete_banned: s.schedule_delete_banned,
+    schedule_cleanup_inactive: s.schedule_cleanup_inactive,
+    schedule_settle_scores: s.schedule_settle_scores,
+    schedule_cleanup_cache: s.schedule_cleanup_cache,
+    schedule_backup_db: s.schedule_backup_db,
     schedule_request_expire_hours: s.schedule_request_expire_hours,
     schedule_nsfw_retry_minutes: s.schedule_nsfw_retry_minutes,
     db_backup_retention_days: s.db_backup_retention_days,
   }),
   (form) => call('post', '/api/settings/system/ops', { body: form }),
 )
+
+const editing = ref(TASKS[0] as Task)
+const editorOpen = ref(false)
+function edit(task: Task) {
+  editing.value = task
+  editorOpen.value = true
+}
 </script>
 
 <template>
   <AppForm :dirty="state.dirty" :saving="state.saving" @save="state.save()" @reset="state.reset()">
-    <AppSection title="每日任务">
-      <ScheduleField
-        v-for="task in TASKS"
-        :key="task.key"
-        v-model:day="state.form[`schedule_${task.key}_day`]"
-        v-model:time="state.form[`schedule_${task.key}_time`]"
-        :label="task.label"
-      />
-      <template #footer>
-        日期使用 cron 写法：<code>*</code> 为每天，<code>*/3</code> 为每 3 天，<code>1,15</code> 为每月 1 日和 15 日。
-      </template>
+    <AppSection title="定时任务" footer="可以选择每天、每周或每月的时间，也可以填写 crontab 表达式。">
+      <AppCell v-for="task in TASKS" :key="task.key" action :title="task.label" @click="edit(task)">
+        <template #value>
+          <template v-if="describeSchedule(state.form[task.key])">{{ describeSchedule(state.form[task.key]) }}</template>
+          <code v-else>{{ state.form[task.key] }}</code>
+        </template>
+      </AppCell>
     </AppSection>
 
     <AppSection title="循环任务">
@@ -79,4 +90,10 @@ const state = useSystemForm(
       />
     </AppSection>
   </AppForm>
+  <ScheduleSheet
+    v-model="editorOpen"
+    v-model:expression="state.form[editing.key]"
+    :title="editing.label"
+    :note="editing.note"
+  />
 </template>

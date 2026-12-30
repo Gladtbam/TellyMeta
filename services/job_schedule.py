@@ -11,10 +11,20 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from apscheduler.jobstores.base import JobLookupError
+from apscheduler.triggers.base import BaseTrigger
+from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
 
-from core.time_utils import ensure_utc, to_utc, utc_now
+from core.crontab import build_crontab_trigger
+from core.time_utils import (
+    ensure_utc,
+    get_configured_timezone,
+    local_now,
+    to_utc,
+    utc_now,
+)
 from repositories.config_repo import ConfigRepository
 
 if TYPE_CHECKING:
@@ -383,69 +393,67 @@ def _split_hhmm(hhmm: str) -> tuple[int, int]:
     return int(hour_str), int(minute_str)
 
 
-def get_ops_schedule_overrides(
-    ops_cfg: dict[str, Any] | None = None,
-) -> dict[str, tuple[str, dict[str, Any]]]:
-    """根据运维配置生成各定时任务的触发器类型与参数映射。"""
+# 可以自行设置执行时间的任务：设置项 -> 任务 ID
+CRONTAB_JOBS = {
+    "schedule_ban_expired": "ban_expired_users",
+    "schedule_delete_banned": "delete_expired_banned_users",
+    "schedule_cleanup_inactive": "cleanup_inactive_users",
+    "schedule_settle_scores": "settle_scores",
+    "schedule_cleanup_cache": "cleanup_api_cache",
+    "schedule_backup_db": "auto_backup_db",
+}
+
+
+def get_ops_triggers(ops_cfg: dict[str, Any] | None = None) -> dict[str, BaseTrigger]:
+    """根据运维配置生成各定时任务的触发器。"""
     cfg = ops_cfg or ConfigRepository.get_ops_config_from_cache()
-    cron_map = {
-        "ban_expired_users": (
-            cfg["schedule_ban_expired_day"],
-            cfg["schedule_ban_expired_time"],
+    timezone = get_configured_timezone()
+    hour, minute = _split_hhmm(cfg["schedule_watch_time_leaderboard_time"])
+    return {
+        **{
+            job_id: build_crontab_trigger(cfg[name], timezone)
+            for name, job_id in CRONTAB_JOBS.items()
+        },
+        "post_watch_time_leaderboard": CronTrigger(
+            day_of_week=cfg["schedule_watch_time_leaderboard_weekday"],
+            hour=hour,
+            minute=minute,
+            timezone=timezone,
         ),
-        "delete_expired_banned_users": (
-            cfg["schedule_delete_banned_day"],
-            cfg["schedule_delete_banned_time"],
+        "expire_pending_media_requests": IntervalTrigger(
+            hours=cfg["schedule_request_expire_hours"], timezone=timezone
         ),
-        "cleanup_inactive_users": (
-            cfg["schedule_cleanup_inactive_day"],
-            cfg["schedule_cleanup_inactive_time"],
-        ),
-        "settle_scores": (
-            cfg["schedule_settle_scores_day"],
-            cfg["schedule_settle_scores_time"],
-        ),
-        "cleanup_api_cache": (
-            cfg["schedule_cleanup_cache_day"],
-            cfg["schedule_cleanup_cache_time"],
-        ),
-        "auto_backup_db": (
-            cfg["schedule_backup_db_day"],
-            cfg["schedule_backup_db_time"],
+        "retry_pending_nsfw_revokes": IntervalTrigger(
+            minutes=cfg["schedule_nsfw_retry_minutes"], timezone=timezone
         ),
     }
-    overrides: dict[str, tuple[str, dict[str, Any]]] = {}
-    for job_id, (day_expr, hhmm) in cron_map.items():
-        hour, minute = _split_hhmm(hhmm)
-        overrides[job_id] = ("cron", {"day": day_expr, "hour": hour, "minute": minute})
-    hour, minute = _split_hhmm(cfg["schedule_watch_time_leaderboard_time"])
-    overrides["post_watch_time_leaderboard"] = (
-        "cron",
-        {
-            "day_of_week": cfg["schedule_watch_time_leaderboard_weekday"],
-            "hour": hour,
-            "minute": minute,
-        },
-    )
-    overrides["expire_pending_media_requests"] = (
-        "interval",
-        {"hours": int(cfg["schedule_request_expire_hours"])},
-    )
-    overrides["retry_pending_nsfw_revokes"] = (
-        "interval",
-        {"minutes": int(cfg["schedule_nsfw_retry_minutes"])},
-    )
-    return overrides
 
 
 def apply_ops_schedules(scheduler, ops_cfg: dict[str, Any] | None = None) -> None:
     """将当前运维定时配置热应用到 APScheduler 调度器实例。"""
     if scheduler is None:
         return
-    overrides = get_ops_schedule_overrides(ops_cfg)
-    for job_id, (trigger, trigger_args) in overrides.items():
+    for job_id, trigger in get_ops_triggers(ops_cfg).items():
         if scheduler.get_job(job_id) is not None:
-            scheduler.reschedule_job(job_id, trigger=trigger, **trigger_args)
+            scheduler.reschedule_job(job_id, trigger=trigger)
+
+
+def preview_crontab(expression: str, count: int = 5) -> list[datetime]:
+    """返回表达式接下来的执行时间。
+
+    Raises:
+        CrontabError: 表达式无效，或指定的日期不存在。
+    """
+    trigger = build_crontab_trigger(expression, get_configured_timezone())
+    runs: list[datetime] = []
+    previous, now = None, local_now()
+    while len(runs) < count:
+        previous = trigger.get_next_fire_time(previous, now)
+        if previous is None:
+            break
+        runs.append(previous)
+        now = previous
+    return runs
 
 
 def remove_server_translate_jobs(
