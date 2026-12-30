@@ -3,6 +3,8 @@
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from tests.deployment import (
     BEFORE_ENCRYPTION,
     EXPECTED_READ,
@@ -133,13 +135,41 @@ def test_copying_database_keeps_encryption(sqlite: Deployment, tmp_path: Path):
     target = Deployment(tmp_path / "target")
     target.directory.mkdir()
 
-    sqlite.run(
+    arguments = (
         "scripts.migrate_db",
         *("--source", str(sqlite.directory / "tellymeta.db")),
         *("--target", str(target.directory / "tellymeta.db")),
     )
+    sqlite.run(*arguments)
 
     target.key = OLD_KEY
-    assert all(value.startswith("enc:v1:") for value in target.stored_secrets())
+    copied = target.stored_secrets()
+    assert all(value.startswith("enc:v1:") for value in copied)
     assert target.read() == EXPECTED_READ
     assert target.user_counts() == (1, 1)
+
+    refused = sqlite.run(*arguments, check=False)
+    assert refused.returncode == 1
+    assert "--truncate" in refused.stderr
+    assert target.stored_secrets() == copied, "没有加 --truncate 时不能覆盖已有数据"
+
+
+@pytest.mark.parametrize(
+    ("driver", "database_url", "hint"),
+    [
+        ("aiosqlite", "", "在 .env 中填写 database_url"),
+        ("asyncpg", "postgresql://u:secret@127.0.0.1:1/x", "uv sync --extra postgres"),
+    ],
+)
+def test_missing_driver_is_explained(
+    tmp_path: Path, driver: str, database_url: str, hint: str
+):
+    """镜像或安装方式与数据库不符时，说明该怎么改，而不是只抛出导入错误。"""
+    deployment = Deployment(tmp_path, database_url)
+    deployment.missing_drivers = [driver]
+    refused = deployment.run("main", check=False)
+    assert refused.returncode == 1
+    assert "启动失败" in refused.stderr
+    assert hint in refused.stderr
+    assert "Traceback" not in refused.stderr
+    assert "secret" not in refused.stderr

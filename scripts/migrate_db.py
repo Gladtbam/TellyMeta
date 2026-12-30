@@ -18,20 +18,17 @@
 """
 
 import argparse
-import asyncio
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import BigInteger, Integer, literal_column, select, text
+from sqlalchemy import BigInteger, Connection, Integer, literal_column, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from alembic import command
 from core.database import (
@@ -40,7 +37,7 @@ from core.database import (
     is_sqlite_url,
     normalize_async_database_url,
 )
-from core.table_copy import copy_all_tables
+from core.table_copy import copy_all_tables, open_engine
 from models.orm import Base
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -58,9 +55,11 @@ def resolve_database_url(raw: str | None, default_url: str) -> str:
 
 
 def mask_database_url(url: str) -> str:
-    """隐藏数据库 URL 中的密码，避免日志或终端输出泄露敏感凭据"""
+    """隐藏数据库 URL 中的密码与驱动名称，避免终端输出泄露敏感凭据"""
     try:
-        return make_url(url).render_as_string(hide_password=True)
+        parsed = make_url(url)
+        parsed = parsed.set(drivername=parsed.get_backend_name())
+        return parsed.render_as_string(hide_password=True)
     except ArgumentError, ValueError:
         return url
 
@@ -103,7 +102,7 @@ def current_schema(source_url: str) -> Iterator[str]:
 _ALEMBIC_SEEDED_TABLES = frozenset({"notification_routes"})
 
 
-async def _reset_postgres_sequences(target_conn: Any) -> None:
+def _reset_postgres_sequences(target_conn: Connection) -> None:
     """重置 PostgreSQL 自增主键序列，防止迁移后新插入记录发生主键冲突"""
     for table in Base.metadata.sorted_tables:
         for col in table.columns:
@@ -112,7 +111,7 @@ async def _reset_postgres_sequences(target_conn: Any) -> None:
                 and isinstance(col.type, (Integer, BigInteger))
                 and col.autoincrement is not False
             ):
-                seq_name = await target_conn.scalar(
+                seq_name = target_conn.scalar(
                     text("SELECT pg_get_serial_sequence(:table_name, :col_name)"),
                     {"table_name": table.name, "col_name": col.name},
                 )
@@ -120,7 +119,7 @@ async def _reset_postgres_sequences(target_conn: Any) -> None:
                     continue
                 quoted_table = f'"{table.name.replace(chr(34), chr(34) * 2)}"'
                 quoted_col = f'"{col.name.replace(chr(34), chr(34) * 2)}"'
-                await target_conn.execute(
+                target_conn.execute(
                     text(
                         f"SELECT setval(:seq_name, COALESCE((SELECT MAX({quoted_col}) FROM {quoted_table}), 1), "
                         f"(SELECT MAX({quoted_col}) IS NOT NULL FROM {quoted_table}))"
@@ -129,7 +128,7 @@ async def _reset_postgres_sequences(target_conn: Any) -> None:
                 )
 
 
-async def migrate_database(
+def migrate_database(
     source_url: str,
     target_url: str,
     *,
@@ -140,57 +139,38 @@ async def migrate_database(
     if source_url == target_url:
         raise ValueError("源数据库与目标数据库不能相同")
 
-    source_engine = create_async_engine(source_url, pool_pre_ping=True)
-    target_engine = create_async_engine(target_url, pool_pre_ping=True)
     tables = list(Base.metadata.sorted_tables)
-    counts: dict[str, int] = {}
 
-    try:
-        async with source_engine.connect() as src_conn:
-            for table in tables:
-                row_count = await src_conn.scalar(
-                    select(literal_column("COUNT(*)")).select_from(table)
+    def count_rows(connection: Connection) -> dict[str, int]:
+        total = select(literal_column("COUNT(*)"))
+        return {t.name: connection.scalar(total.select_from(t)) or 0 for t in tables}
+
+    with open_engine(source_url).connect() as source:
+        if dry_run:
+            return count_rows(source)
+
+        with open_engine(target_url).begin() as target:
+            # 先检查目标库是否已有数据
+            existing = {name: n for name, n in count_rows(target).items() if n > 0}
+
+            # 全新目标库仅含 Alembic 写入的种子数据，以源库数据替换即可
+            only_seeded = existing.keys() <= _ALEMBIC_SEEDED_TABLES
+            if not only_seeded and not truncate:
+                raise RuntimeError(
+                    "目标数据库以下表已存在数据: "
+                    + ", ".join(f"{name}({n})" for name, n in existing.items())
+                    + "。如需覆盖请添加 --truncate 参数。"
                 )
-                counts[table.name] = int(row_count or 0)
 
-            if dry_run:
-                return counts
+            if existing:
+                for table in reversed(tables):
+                    target.execute(table.delete())
 
-            async with target_engine.begin() as dst_conn:
-                # 先检查目标库是否已有数据
-                non_empty_tables: dict[str, int] = {}
-                for table in tables:
-                    dst_count = int(
-                        await dst_conn.scalar(
-                            select(literal_column("COUNT(*)")).select_from(table)
-                        )
-                        or 0
-                    )
-                    if dst_count > 0:
-                        non_empty_tables[table.name] = dst_count
+            counts = copy_all_tables(source, target)
 
-                # 全新目标库仅含 Alembic 写入的种子数据，以源库数据替换即可
-                only_seeded = non_empty_tables.keys() <= _ALEMBIC_SEEDED_TABLES
-                if not only_seeded and not truncate:
-                    raise RuntimeError(
-                        "目标数据库以下表已存在数据: "
-                        + ", ".join(f"{k}({v})" for k, v in non_empty_tables.items())
-                        + "。如需覆盖请添加 --truncate 参数。"
-                    )
-
-                if non_empty_tables:
-                    for table in reversed(tables):
-                        await dst_conn.execute(table.delete())
-
-                counts = await copy_all_tables(src_conn, dst_conn)
-
-                if not is_sqlite_url(target_url):
-                    await _reset_postgres_sequences(dst_conn)
-
-        return counts
-    finally:
-        await source_engine.dispose()
-        await target_engine.dispose()
+            if not is_sqlite_url(target_url):
+                _reset_postgres_sequences(target)
+    return counts
 
 
 def main() -> None:
@@ -237,13 +217,11 @@ def main() -> None:
         upgrade_schema(target_url)
 
     with current_schema(source_url) as readable_url:
-        counts = asyncio.run(
-            migrate_database(
-                readable_url,
-                target_url,
-                truncate=args.truncate,
-                dry_run=args.dry_run,
-            )
+        counts = migrate_database(
+            readable_url,
+            target_url,
+            truncate=args.truncate,
+            dry_run=args.dry_run,
         )
 
     mode_label = "预演统计" if args.dry_run else "迁移完成"

@@ -3,7 +3,7 @@ import os
 import sys
 from logging.config import fileConfig
 
-from sqlalchemy import pool
+from sqlalchemy import create_engine, pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
@@ -12,7 +12,7 @@ from alembic import context
 sys.path.append(os.getcwd())
 
 import models.orm
-from core.database import DATABASE_URL, is_sqlite_url
+from core.database import DATABASE_URL, get_sync_database_url, is_sqlite_url
 
 def include_object(object, name, type_, reflected, compare_to):
     # 如果是 apscheduler_jobs 表，直接忽略
@@ -101,6 +101,15 @@ async def run_async_migrations() -> None:
 
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode."""
+
+    if is_sqlite_url(_target_url):
+        # 使用自带的 sqlite3：只安装 PostgreSQL 驱动时，也要能升级旧版本的备份
+        engine = create_engine(
+            get_sync_database_url(_target_url), poolclass=pool.NullPool
+        )
+        with engine.connect() as connection:
+            do_run_migrations(connection)
+        return
 
     asyncio.run(run_async_migrations())
 

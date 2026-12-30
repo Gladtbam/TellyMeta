@@ -2,6 +2,7 @@
 
 无论使用哪种数据库，备份都是同样表结构的 SQLite 文件：SQLite 直接作为数据库文件恢复，
 PostgreSQL 用 ``scripts.migrate_db`` 导回，不依赖 ``pg_dump`` 与服务器版本。
+文件由 Python 自带的 ``sqlite3`` 读写，只安装 PostgreSQL 驱动时同样可用。
 """
 
 from __future__ import annotations
@@ -15,15 +16,14 @@ from contextlib import closing
 from pathlib import Path
 
 from loguru import logger
-from sqlalchemy import NullPool, make_url, text
+from sqlalchemy import make_url, text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import create_async_engine
 
 import models.orm  # noqa: F401  # 登记全部业务表
 from core.config import get_settings
-from core.database import DATA_DIR, DATABASE_URL, IS_SQLITE, Base, async_engine
+from core.database import DATA_DIR, DATABASE_URL, IS_SQLITE, Base
 from core.job_store import sqlite_job_store_path
-from core.table_copy import copy_all_tables
+from core.table_copy import copy_all_tables, open_engine
 from core.time_utils import local_now
 from repositories.config_repo import ConfigRepository
 
@@ -56,29 +56,26 @@ def _check_sqlite(path: Path) -> None:
         raise BackupError(f"数据库文件已损坏: {result}")
 
 
-async def _export_postgres(target: Path) -> None:
+def _export_postgres(target: Path) -> None:
     """把 PostgreSQL 某一时刻的全部业务数据导出为 SQLite 文件。"""
-    engine = create_async_engine(f"sqlite+aiosqlite:///{target}", poolclass=NullPool)
-    try:
-        async with async_engine.connect() as source, engine.begin() as destination:
-            # 整个导出过程使用同一个快照，各表数据互相一致
-            await source.execution_options(
-                isolation_level="REPEATABLE READ", postgresql_readonly=True
-            )
-            await destination.run_sync(Base.metadata.create_all)
-            counts = await copy_all_tables(source, destination)
-            version = await source.scalar(
-                text("SELECT version_num FROM alembic_version")
-            )
-            await destination.execute(
-                text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
-            )
-            await destination.execute(
-                text("INSERT INTO alembic_version VALUES (:version)"),
-                {"version": version},
-            )
-    finally:
-        await engine.dispose()
+    with (
+        open_engine(DATABASE_URL).connect() as source,
+        open_engine(f"sqlite:///{target}").begin() as destination,
+    ):
+        # 整个导出过程使用同一个快照，各表数据互相一致
+        source.execution_options(
+            isolation_level="REPEATABLE READ", postgresql_readonly=True
+        )
+        Base.metadata.create_all(destination)
+        counts = copy_all_tables(source, destination)
+        version = source.scalar(text("SELECT version_num FROM alembic_version"))
+        destination.execute(
+            text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
+        )
+        destination.execute(
+            text("INSERT INTO alembic_version VALUES (:version)"),
+            {"version": version},
+        )
     logger.debug("PostgreSQL 导出完成: {} 行", sum(counts.values()))
 
 
@@ -108,7 +105,7 @@ async def _create_backup(target: Path) -> list[Path]:
             if jobs.exists():
                 await asyncio.to_thread(_copy_sqlite, jobs, partials[jobs_target])
         else:
-            await _export_postgres(partials[target])
+            await asyncio.to_thread(_export_postgres, partials[target])
         files = {p: partial for p, partial in partials.items() if partial.exists()}
         for partial in files.values():
             await asyncio.to_thread(_check_sqlite, partial)

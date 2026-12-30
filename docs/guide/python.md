@@ -23,10 +23,10 @@ cd TellyMeta
 # 仅使用 SQLite
 uv sync --no-dev --extra sqlite
 
-# 仅使用 PostgreSQL（附带 aiosqlite，用于生成备份文件）
+# 仅使用 PostgreSQL
 uv sync --no-dev --extra postgres
 
-# 同时安装两种驱动，在两种数据库之间迁移时需要
+# 同时安装两种驱动
 uv sync --no-dev --all-extras
 ```
 

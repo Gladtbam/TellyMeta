@@ -9,8 +9,12 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from sqlalchemy import insert, select, text
+from sqlalchemy.exc import SQLAlchemyError
 
+from core.table_copy import copy_all_tables, open_engine
 from jobs import maintenance
+from models.orm import Base, TelegramUser
 from services import backup_service as backup
 from tests.deployment import (
     BEFORE_ENCRYPTION,
@@ -80,17 +84,18 @@ def test_backup_and_restore(
     assert created[0][0] > 3, "恢复后新增记录不能与已有编号冲突"
 
 
-def test_restore_backup_from_older_version(sqlite: Deployment, tmp_path: Path):
+def test_restore_backup_from_older_version(
+    sqlite: Deployment, new_deployment: Callable[[], Deployment]
+):
     sqlite.alembic("upgrade", BEFORE_ENCRYPTION)
     sqlite.seed()
     source = sqlite.directory / "tellymeta.db"
     before = source.read_bytes()
-    target = Deployment(tmp_path / "target")
-    target.directory.mkdir()
-    sqlite.run(
+    target = new_deployment()
+    target.run(
         "scripts.migrate_db",
         *("--source", str(source)),
-        *("--target", str(target.directory / "tellymeta.db")),
+        *("--target", target.database_url or str(target.directory / "tellymeta.db")),
     )
     assert target.read() == EXPECTED_READ
     assert source.read_bytes() == before, "不能改动备份文件"
@@ -222,6 +227,37 @@ def test_damaged_database_keeps_previous_backup(sqlite: Deployment):
     assert failed.returncode == 1
     assert "已损坏" in failed.stderr
     assert file.read_bytes() == good
+
+
+def test_copy_keeps_every_row(tmp_path: Path):
+    """数据分批复制，超过一批时不能漏掉或重复。"""
+    rows = [(number, number % 7) for number in range(1, 1204)]
+    source, target = (
+        open_engine(f"sqlite:///{tmp_path / name}.db") for name in ("source", "target")
+    )
+    with source.begin() as connection:
+        Base.metadata.create_all(connection)
+        users = [{"id": number, "score": score} for number, score in rows]
+        connection.execute(insert(TelegramUser), users)
+    with source.connect() as copied, target.begin() as connection:
+        Base.metadata.create_all(connection)
+        counts = copy_all_tables(copied, connection)
+    assert counts["telegram_users"] == len(rows)
+    with target.connect() as connection:
+        saved = select(TelegramUser.id, TelegramUser.score).order_by(TelegramUser.id)
+        assert [tuple(row) for row in connection.execute(saved)] == rows
+
+
+def test_copy_errors_do_not_reveal_secrets():
+    """备份失败的原因会写入日志并通知管理员，不能带出正在复制的内容。"""
+    statement = text("INSERT INTO missing VALUES (:key)")
+    with (
+        open_engine("sqlite://").connect() as connection,
+        pytest.raises(SQLAlchemyError) as error,
+    ):
+        connection.execute(statement, {"key": "s3"})
+    assert "missing" in str(error.value)
+    assert "s3" not in str(error.value)
 
 
 def test_missing_database_is_reported(sqlite: Deployment):

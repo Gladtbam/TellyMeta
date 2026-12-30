@@ -41,6 +41,8 @@ class Deployment:
     def __init__(self, directory: Path, database_url: str = "") -> None:
         self.directory = directory
         self.database_url = database_url
+        # PostgreSQL 版不安装 SQLite 驱动，备份与恢复也不能用到它
+        self.missing_drivers = ["aiosqlite"] if database_url else []
         self.key = ""
         self.copy_dir = ""
         sync_url = database_url or f"sqlite:///{directory / 'tellymeta.db'}"
@@ -67,6 +69,8 @@ class Deployment:
             "ENCRYPTION_KEY": self.key,
             "BACKUP_COPY_DIR": self.copy_dir,
         }
+        if self.missing_drivers:
+            env["PYTHONPATH"] = str(self._hide_drivers())
         return subprocess.run(
             [sys.executable, *arguments],
             cwd=ROOT,
@@ -75,6 +79,15 @@ class Deployment:
             text=True,
             check=False,
         )
+
+    def _hide_drivers(self) -> Path:
+        """用同名模块遮住数据库驱动，效果与没有安装相同。"""
+        directory = self.directory / "missing-drivers"
+        directory.mkdir(exist_ok=True)
+        for name in self.missing_drivers:
+            error = f"ModuleNotFoundError('No module named {name}', name='{name}')"
+            (directory / f"{name}.py").write_text(f"raise {error}\n", encoding="utf-8")
+        return directory
 
     def backup(self, *, check: bool = True) -> subprocess.CompletedProcess[str]:
         """手动备份，额外备份目录视为另一块磁盘。"""

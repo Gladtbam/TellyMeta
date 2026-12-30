@@ -1,3 +1,4 @@
+import sys
 from collections.abc import AsyncGenerator
 
 from fastapi import HTTPException
@@ -52,21 +53,38 @@ def get_sync_database_url(url: str) -> str:
 DATABASE_URL = normalize_async_database_url(get_settings().database_url)
 IS_SQLITE = is_sqlite_url(DATABASE_URL)
 
+_MISSING_DRIVER_HINTS = {
+    "aiosqlite": (
+        "没有填写 database_url 时默认使用 SQLite，但没有安装 SQLite 驱动 aiosqlite。\n"
+        "使用 PostgreSQL：在 .env 中填写 database_url。\n"
+        "使用 SQLite：改用 latest 或 sqlite 镜像，或执行 uv sync --extra sqlite。"
+    ),
+    "asyncpg": (
+        "database_url 填写的是 PostgreSQL，但没有安装 PostgreSQL 驱动 asyncpg。\n"
+        "请改用 latest 或 postgres 镜像，或执行 uv sync --extra postgres。"
+    ),
+}
+
 _ENGINE_CONNECT_ARGS: dict[str, object] = (
     {"server_settings": {"timezone": "UTC"}}
     if DATABASE_URL.startswith("postgresql+asyncpg://")
     else {}
 )
 
-async_engine = create_async_engine(
-    url=DATABASE_URL,
-    echo=False,
-    future=True,
-    pool_size=20,
-    max_overflow=40,
-    hide_parameters=True,  # 异常文本不携带 SQL 绑定值，避免凭据写入日志
-    connect_args=_ENGINE_CONNECT_ARGS,
-)
+try:
+    async_engine = create_async_engine(
+        url=DATABASE_URL,
+        echo=False,
+        future=True,
+        pool_size=20,
+        max_overflow=40,
+        hide_parameters=True,  # 异常文本不携带 SQL 绑定值，避免凭据写入日志
+        connect_args=_ENGINE_CONNECT_ARGS,
+    )
+except ModuleNotFoundError as exc:
+    if exc.name not in _MISSING_DRIVER_HINTS:
+        raise
+    sys.exit(f"启动失败：{_MISSING_DRIVER_HINTS[exc.name]}")
 
 async_session: async_sessionmaker[AsyncSession] = async_sessionmaker(
     bind=async_engine, class_=AsyncSession, expire_on_commit=False

@@ -31,7 +31,7 @@ database_url=postgresql+asyncpg://user:password@localhost:5432/tellymeta
 
 ### 在 SQLite 与 PostgreSQL 之间迁移
 
-迁移全部数据，执行前需要用 `--all-extras` 安装两种驱动：
+把全部数据迁移到 `.env` 中设置的 PostgreSQL，只需要安装 PostgreSQL 驱动：
 
 ```bash
 uv run python -m scripts.migrate_db

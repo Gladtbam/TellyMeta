@@ -1,18 +1,36 @@
-"""在两个数据库之间复制全部业务表，供数据库迁移与备份使用。"""
+"""在两个数据库之间复制全部业务表，供数据库迁移与备份使用。
+
+使用同步驱动：SQLite 由 Python 自带的 ``sqlite3`` 读写，只安装 PostgreSQL 驱动时也能
+生成与恢复备份。在事件循环中需要放到线程里执行。
+"""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import Table, bindparam, select
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy import (
+    Connection,
+    Engine,
+    NullPool,
+    Table,
+    bindparam,
+    create_engine,
+    select,
+)
 
-from core.database import Base
+from core.database import Base, get_sync_database_url
 
-# asyncpg 单条语句最多支持 32767 个绑定参数
-_MAX_PARAMETERS = 30000
-_MAX_BATCH_ROWS = 500
+_BATCH_ROWS = 500
+
+
+def open_engine(url: str) -> Engine:
+    """用同步驱动打开数据库；连接用完即关闭，不需要另外释放。"""
+    return create_engine(
+        get_sync_database_url(url),
+        poolclass=NullPool,
+        hide_parameters=True,  # 异常文本不携带 SQL 绑定值，避免凭据写入日志
+    )
 
 
 def _self_references(table: Table) -> list[str]:
@@ -24,19 +42,16 @@ def _self_references(table: Table) -> list[str]:
     ]
 
 
-async def _copy_table(
-    source: AsyncConnection, target: AsyncConnection, table: Table
-) -> int:
+def _copy_table(source: Connection, target: Connection, table: Table) -> int:
     """分批复制单张表，返回行数。"""
     self_references = _self_references(table)
     primary_key = [column.name for column in table.primary_key.columns]
     # 被引用的行可能排在后面，先留空插入，全部插入后再回填
     postponed: list[dict[str, Any]] = []
     count = 0
-    batch_size = max(1, min(_MAX_BATCH_ROWS, _MAX_PARAMETERS // len(table.columns)))
 
-    result = await source.stream(select(table))
-    async for batch in result.mappings().partitions(batch_size):
+    result = source.execute(select(table).execution_options(yield_per=_BATCH_ROWS))
+    for batch in result.mappings().partitions():
         rows = [dict(row) for row in batch]
         for row in rows:
             if any(row[name] is not None for name in self_references):
@@ -44,11 +59,11 @@ async def _copy_table(
                     {f"_{name}": row[name] for name in primary_key + self_references}
                 )
                 row.update(dict.fromkeys(self_references))
-        await target.execute(table.insert(), rows)
+        target.execute(table.insert(), rows)
         count += len(rows)
 
     if postponed:
-        await target.execute(
+        target.execute(
             table.update()
             .where(*(table.c[name] == bindparam(f"_{name}") for name in primary_key))
             .values({name: bindparam(f"_{name}") for name in self_references}),
@@ -57,9 +72,7 @@ async def _copy_table(
     return count
 
 
-async def copy_all_tables(
-    source: AsyncConnection, target: AsyncConnection
-) -> dict[str, int]:
+def copy_all_tables(source: Connection, target: Connection) -> dict[str, int]:
     """按外键依赖顺序复制全部业务表，返回各表行数。目标表必须为空。"""
     tables: Sequence[Table] = Base.metadata.sorted_tables
-    return {table.name: await _copy_table(source, target, table) for table in tables}
+    return {table.name: _copy_table(source, target, table) for table in tables}

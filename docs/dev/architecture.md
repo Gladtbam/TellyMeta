@@ -4,7 +4,7 @@
 
 * **后端**：Python 3.15、FastAPI、SQLAlchemy（异步）、Telethon、APScheduler
 * **小程序**：Vue 3、TypeScript、Vite
-* **数据库**：SQLite（`aiosqlite`）或 PostgreSQL（`asyncpg` 与 `psycopg`）
+* **数据库**：SQLite（`aiosqlite`）或 PostgreSQL（`asyncpg` 与 `psycopg`）；备份、恢复与数据库迁移使用 Python 自带的 `sqlite3` 与 `psycopg`
 
 ## 分层
 
