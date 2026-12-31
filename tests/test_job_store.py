@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from core.job_store import create_scheduler
+from tests.support import wait_until
 
 finished: list[str] = []
 
@@ -59,10 +60,9 @@ async def test_open_transaction_does_not_block_scheduler(tmp_path: Path):
         await connection.execute(text("INSERT INTO sample VALUES (1)"))
         started = time.monotonic()
         scheduler.add_job(job, "date", run_date=after(0.1), args=["during"], id="a")
-        assert time.monotonic() - started < 0.5
-        await asyncio.sleep(0.6)
+        assert time.monotonic() - started < 3  # 被阻塞时要等到 5 秒的锁超时
+        await wait_until(lambda: finished == ["during"])
 
-    assert finished == ["during"]
     scheduler.shutdown()
     await engine.dispose()
 
@@ -92,8 +92,7 @@ async def test_scheduler_survives_store_failure(
             id=name,
             misfire_grace_time=None,
         )
-    await asyncio.sleep(1)
-    assert "second" in finished
+    await wait_until(lambda: "second" in finished)
     scheduler.shutdown()
 
 
@@ -103,6 +102,5 @@ async def test_job_still_runs_after_a_short_stall(tmp_path: Path):
     scheduler.start()
     late = after(-120)
     scheduler.add_job(job, "date", run_date=late, args=["late"], id="late")
-    await asyncio.sleep(0.5)
+    await wait_until(lambda: finished == ["late"])
     scheduler.shutdown()
-    assert finished == ["late"]

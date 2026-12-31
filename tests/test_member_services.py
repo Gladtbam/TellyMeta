@@ -20,7 +20,7 @@ from repositories.request_repo import RequestRepository
 from services import server_status_service
 from services.media_issue_service import MAX_OPEN_ISSUES_PER_USER
 from services.notification_service import NotificationService
-from tests.support import MEDIA_KINDS, AppEnv, FakeMediaServer, login
+from tests.support import MEDIA_KINDS, AppEnv, FakeMediaServer, login, wait_until
 
 ADMIN, OTHER_ADMIN, ME, OTHER = 1, 2, 9, 10
 
@@ -262,8 +262,11 @@ async def test_slow_server_does_not_hold_up_others(
 ):
     """服务器一直不返回完整响应时，按时判定离线，且等待期间不占用数据库连接。"""
 
+    is_probing = asyncio.Event()
+
     async def trickle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         await reader.readuntil(b"\r\n\r\n")
+        is_probing.set()
         writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 9999\r\n\r\n")
         with contextlib.suppress(ConnectionError):
             while True:
@@ -271,16 +274,18 @@ async def test_slow_server_does_not_hold_up_others(
                 await writer.drain()
                 await asyncio.sleep(0.05)
 
-    monkeypatch.setattr(media_server_client, "_PROBE_TIMEOUT_SECONDS", 0.5)
+    # 留足时间让全部请求进入等待，慢的机器上也不会在查询途中就判定离线
+    monkeypatch.setattr(media_server_client, "_PROBE_TIMEOUT_SECONDS", 2)
     server = await asyncio.start_server(trickle, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     client = town.env.app.state.media_clients[town.server_id]
     client._client = httpx2.AsyncClient(base_url=f"http://127.0.0.1:{port}")
     pool = town.env.app.state.db_engine.pool
     waiting = [asyncio.create_task(town.get("/service_status")) for _ in range(8)]
-    await asyncio.sleep(0.25)
-    assert pool.checkedout() == 0
-    async with asyncio.timeout(3):
+    await is_probing.wait()
+    await wait_until(lambda: pool.checkedout() == 0)
+    assert not any(task.done() for task in waiting)  # 仍在等待服务器响应
+    async with asyncio.timeout(10):
         results = await asyncio.gather(*waiting)
     assert not any(r["servers"][0]["is_online"] for r in results)
     server.close()

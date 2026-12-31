@@ -530,6 +530,13 @@ class AppEnv:
         return [item for item in self.notifications if item.name == name]
 
 
+async def wait_until(condition: Callable[[], bool]) -> None:
+    """等待条件成立；不使用固定时长，慢的机器上也不会误报。"""
+    async with asyncio.timeout(10):
+        while not condition():  # noqa: ASYNC110 - 状态由其他任务改变，无事件可等
+            await asyncio.sleep(0.005)
+
+
 @asynccontextmanager
 async def open_app_env(directory: Path) -> AsyncIterator[AppEnv]:
     """创建使用独立 SQLite 文件的应用环境，退出时释放数据库。"""

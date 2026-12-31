@@ -293,7 +293,8 @@ def test_content_check_stays_fast_on_crafted_text(tmp_path: Path, unit: str):
     path.write_bytes(window * 4)
     started = time.perf_counter()
     assert detect_subtitle_format(path)
-    assert time.perf_counter() - started < 0.5
+    # 正常约 0.1 秒；逐字回溯会慢上几十倍，留出余量避免慢的机器误报
+    assert time.perf_counter() - started < 3
 
 
 async def test_files_that_are_not_subtitles_are_not_written(uploader: Uploader):

@@ -3,7 +3,7 @@
 import asyncio
 import contextlib
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,14 +14,9 @@ from telethon import events
 import core.telegram_manager as telegram_manager
 from core.telegram_manager import TelethonClientWarper
 from tests.fake_mtproto import FakeMTProtoServer
+from tests.support import wait_until
 
 _BOT_ID = 123
-
-
-async def _wait_for(condition: Callable[[], bool]) -> None:
-    async with asyncio.timeout(10):
-        while not condition():  # noqa: ASYNC110 - 状态由 Telethon 内部改变，无事件可等
-            await asyncio.sleep(0.01)
 
 
 @dataclass
@@ -40,16 +35,16 @@ class Bot:
     async def lose_network(self) -> None:
         """断网并等到 Telethon 放弃自行重连。"""
         await self.server.stop()
-        await _wait_for(lambda: not self.is_online)
+        await wait_until(lambda: not self.is_online)
 
     async def assert_working(self) -> None:
         """既能发出请求，也能收到消息。"""
-        await _wait_for(lambda: self.is_online)
+        await wait_until(lambda: self.is_online)
         async with asyncio.timeout(5):
             await self.telegram.get_user_name(_BOT_ID)
         text = f"message {time.monotonic_ns()}"
         self.server.deliver(text)
-        await _wait_for(lambda: text in self.received)
+        await wait_until(lambda: text in self.received)
 
 
 @pytest.fixture
@@ -104,7 +99,7 @@ async def test_missed_messages_are_requested_after_reconnect(bot: Bot) -> None:
     await bot.lose_network()
     bot.server.requests.clear()
     await bot.server.start()
-    await _wait_for(lambda: "GetDifferenceRequest" in bot.server.requests)
+    await wait_until(lambda: "GetDifferenceRequest" in bot.server.requests)
 
 
 async def test_requests_made_while_offline_complete_after_reconnect(bot: Bot) -> None:
@@ -113,7 +108,7 @@ async def test_requests_made_while_offline_complete_after_reconnect(bot: Bot) ->
     await bot.server.stop()
     # Telethon 自行重连期间与放弃之后各发出一个请求
     early = asyncio.create_task(bot.telegram.get_user_name(_BOT_ID))
-    await _wait_for(lambda: not bot.is_online)
+    await wait_until(lambda: not bot.is_online)
     late = asyncio.create_task(bot.telegram.get_user_name(_BOT_ID))
     await asyncio.sleep(0.2)
     assert not late.done()
@@ -143,7 +138,7 @@ async def test_logs_in_again_when_session_is_revoked(bot: Bot) -> None:
     await bot.assert_working()
     bot.server.session_revoked = True
     await bot.telegram.client.catch_up()
-    await _wait_for(lambda: bot.server.logins == 1)
+    await wait_until(lambda: bot.server.logins == 1)
     await bot.assert_working()
 
 
@@ -154,7 +149,7 @@ async def test_rejected_token_is_retried_slowly(
     await bot.assert_working()
     bot.server.session_revoked = bot.server.token_revoked = True
     await bot.telegram.client.catch_up()
-    await _wait_for(lambda: bot.server.logins == 1)
+    await wait_until(lambda: bot.server.logins == 1)
     await asyncio.sleep(0.5)
     assert bot.server.logins == 1
     assert not await bot.telegram.is_connected()
@@ -186,9 +181,9 @@ async def test_cancelled_request_does_not_stop_reconnecting(bot: Bot) -> None:
     bot.server.requests.clear()
     bot.server.unanswered.add("GetStateRequest")
     await bot.server.start()
-    await _wait_for(lambda: "GetStateRequest" in bot.server.requests)
+    await wait_until(lambda: "GetStateRequest" in bot.server.requests)
     await bot.telegram.client.disconnect()  # type: ignore[misc]
-    await _wait_for(lambda: not bot.is_online)
+    await wait_until(lambda: not bot.is_online)
 
     bot.server.unanswered.clear()
     await bot.assert_working()
@@ -224,7 +219,7 @@ async def test_events_wait_for_the_program_and_stop_before_it(bot: Bot) -> None:
     await asyncio.sleep(0.2)
     assert not bot.received
     bot.telegram.start_receiving()
-    await _wait_for(lambda: bot.received == ["during startup"])
+    await wait_until(lambda: bot.received == ["during startup"])
 
     bot.telegram.stop_receiving()
     bot.server.deliver("during shutdown")
