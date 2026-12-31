@@ -155,6 +155,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/system/subtitles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Update Subtitle Limits Endpoint
+         * @description 更新每人每天上传字幕的上限
+         */
+        post: operations["update_subtitle_limits_endpoint_api_settings_system_subtitles_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/join_guard": {
         parameters: {
             query?: never;
@@ -4860,6 +4880,16 @@ export interface components {
         };
         SizeValue: number;
         /**
+         * SubtitleLimitsUpdateDto
+         * @description 每人每天上传字幕的上限更新请求；0 表示不限
+         */
+        SubtitleLimitsUpdateDto: {
+            /** Subtitle Daily Uploads */
+            subtitle_daily_uploads: number;
+            /** Subtitle Daily Mb */
+            subtitle_daily_mb: number;
+        };
+        /**
          * SudokuRoundViewDto
          * @description Mini App 数独题面与实时榜单只读响应（严格不包含 solution 字段）
          */
@@ -5270,6 +5300,16 @@ export interface components {
              * @default
              */
             join_notice_wrong_answers: string;
+            /**
+             * Subtitle Daily Uploads
+             * @default 20
+             */
+            subtitle_daily_uploads: number;
+            /**
+             * Subtitle Daily Mb
+             * @default 200
+             */
+            subtitle_daily_mb: number;
             /**
              * Account Delete Grace Days
              * @default 7
@@ -6444,6 +6484,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["JoinNoticeConfigUpdateDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_subtitle_limits_endpoint_api_settings_system_subtitles_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleLimitsUpdateDto"];
             };
         };
         responses: {

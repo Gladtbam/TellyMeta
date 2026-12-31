@@ -1,9 +1,12 @@
 import asyncio
 import contextlib
+import lzma
 import re
 import shutil
 import zipfile
+import zlib
 from collections.abc import Callable
+from compression import zstd
 from pathlib import Path, PurePosixPath
 
 import aiofiles.tempfile
@@ -21,6 +24,8 @@ from repositories.binding_repo import BindingRepository
 from repositories.config_repo import ConfigRepository
 from repositories.server_repo import ServerRepository
 from services.result import Result
+from services.subtitle_content import is_subtitle_content
+from services.subtitle_quota import UploadAllowance
 
 settings = get_settings()
 
@@ -28,6 +33,8 @@ ALLOWED_EXTENSIONS = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".sup"}
 MAX_SINGLE_FILE_SIZE = 20 * 1024 * 1024
 MAX_TOTAL_EXTRACT_SIZE = 50 * 1024 * 1024
 MAX_ZIP_ENTRIES = 500
+# 结果消息中列出的失败原因数量，避免超过 Telegram 的消息长度上限
+MAX_LISTED_ERRORS = 5
 
 
 def _decode_zip_name(entry: zipfile.ZipInfo) -> str:
@@ -54,12 +61,14 @@ class SubtitleService:
         session: AsyncSession,
         radarr_clients: dict[int, RadarrClient],
         sonarr_clients: dict[int, SonarrClient],
+        allowance: UploadAllowance | None = None,
     ):
         self.config_repo = ConfigRepository(session)
         self.binding_repo = BindingRepository(session)
         self.server_repo = ServerRepository(session)
         self.radarr_clients: dict[int, RadarrClient] = radarr_clients
         self.sonarr_clients: dict[int, SonarrClient] = sonarr_clients
+        self.allowance = allowance
 
     @staticmethod
     def parse_subtitle_zip_filename(file_name: str) -> tuple[str, int] | None:
@@ -128,6 +137,10 @@ class SubtitleService:
         """处理字幕文件上传（限定在所属媒体服务器已绑定的 Arr 实例中定位目标）"""
         if media_server_id is None:
             return Result(False, "未指定所属媒体服务器，无法定位已绑定的 Arr 实例。")
+
+        # 文件此时已经下载，命名错误等未写入的上传也计入次数
+        if self.allowance and (reason := self.allowance.begin()):
+            return Result(False, reason)
 
         # 1. 检查文件名格式（兼容 Telegram 重传时附加的 (1) 等副本后缀）
         parsed = self.parse_subtitle_zip_filename(file_name)
@@ -268,6 +281,9 @@ class SubtitleService:
         if not self._is_allowed_extension(suffixes):
             return f"跳过 {sub_filename}: 不支持的字幕格式"
 
+        if not is_subtitle_content(sub_file_path):
+            return f"跳过 {sub_filename}: 内容不是有效的字幕"
+
         new_sub_path = media_dir / f"{media_basename}{suffixes}"
 
         return self._safe_write(sub_file_path, new_sub_path)
@@ -344,16 +360,18 @@ class SubtitleService:
         if not self._is_allowed_extension(suffixes):
             return f"跳过 {sub_filename}: 不支持的字幕格式"
 
+        if not is_subtitle_content(sub_file_path):
+            return f"跳过 {sub_filename}: 内容不是有效的字幕"
+
         new_sub_path = media_dir / f"{media_basename}{suffixes}"
 
         return self._safe_write(sub_file_path, new_sub_path)
 
     def _is_allowed_extension(self, suffix_str: str) -> bool:
         """检查后缀是否在白名单中 (检查最后一个点后的部分)"""
-        if not suffix_str:
-            return False
-        ext = Path(suffix_str).suffix.lower()
-        return ext in ALLOWED_EXTENSIONS
+        # 不能用 Path.suffix：没有语言代码时只剩 ".ass"，会被当作没有扩展名的隐藏文件
+        _, dot, extension = suffix_str.rpartition(".")
+        return f"{dot}{extension}".lower() in ALLOWED_EXTENSIONS
 
     def _safe_write(self, src: Path, dst: Path) -> str | None:
         """将字幕写入媒体目录：检查存在性、防止覆盖、设置权限"""
@@ -374,8 +392,7 @@ class SubtitleService:
             logger.warning("设置字幕文件权限失败 {}: {}", dst, e)
         return None
 
-    @staticmethod
-    def _extract_zip(zip_path: str, target_dir: str) -> str | None:
+    def _extract_zip(self, zip_path: str, target_dir: str) -> str | None:
         """校验并解压字幕压缩包，返回拒绝原因；成功时返回 ``None``。"""
         try:
             with zipfile.ZipFile(zip_path, "r") as zip_ref:
@@ -392,12 +409,23 @@ class SubtitleService:
                     if zinfo.file_size > MAX_SINGLE_FILE_SIZE:
                         return f"文件 {zinfo.filename} 过大 (超过 {MAX_SINGLE_FILE_SIZE // 1024 // 1024}MB)"
 
-                if sum(zinfo.file_size for zinfo in entries) > MAX_TOTAL_EXTRACT_SIZE:
+                total_size = sum(zinfo.file_size for zinfo in entries)
+                if total_size > MAX_TOTAL_EXTRACT_SIZE:
                     return f"压缩包解压后总大小过大 (超过 {MAX_TOTAL_EXTRACT_SIZE // 1024 // 1024}MB)"
+                if self.allowance and (
+                    reason := self.allowance.size_refusal(total_size)
+                ):
+                    return reason
 
                 zip_ref.extractall(target_dir, members=entries)
-        except zipfile.BadZipFile:
-            return "无效的 Zip 文件。"
+        except (
+            zipfile.BadZipFile,
+            zlib.error,
+            lzma.LZMAError,
+            zstd.ZstdError,
+            EOFError,
+        ):
+            return "压缩包已损坏或不是有效的 Zip 文件，请重新打包后上传。"
         except NotImplementedError:
             return "压缩包使用了不支持的压缩算法，请以标准 Zip 格式重新打包。"
         return None
@@ -405,9 +433,10 @@ class SubtitleService:
     @staticmethod
     def _process_files(
         source_dir: str, process_func: Callable[[Path], str | None]
-    ) -> tuple[int, list[str]]:
-        """逐个处理已解压的文件，返回 ``(成功数量, 失败或跳过原因)``。"""
+    ) -> tuple[int, int, list[str]]:
+        """逐个处理已解压的文件，返回 ``(成功数量, 写入字节数, 失败或跳过原因)``。"""
         files_processed = 0
+        written_bytes = 0
         errors: list[str] = []
         for full_path in sorted(p for p in Path(source_dir).rglob("*") if p.is_file()):
             if "__MACOSX" in full_path.parts or full_path.name.startswith("."):
@@ -421,7 +450,16 @@ class SubtitleService:
                 errors.append(error)
             else:
                 files_processed += 1
-        return files_processed, errors
+                written_bytes += full_path.stat().st_size
+        return files_processed, written_bytes, errors
+
+    @staticmethod
+    def _format_errors(errors: list[str]) -> str:
+        """列出前几条失败原因，其余只写数量。"""
+        lines = [f"• {error}" for error in errors[:MAX_LISTED_ERRORS]]
+        if len(errors) > MAX_LISTED_ERRORS:
+            lines.append(f"• ...等共 {len(errors)} 个失败/跳过原因")
+        return "\n".join(lines)
 
     async def _extract_and_process(
         self,
@@ -438,14 +476,16 @@ class SubtitleService:
             if reject_reason:
                 return Result(False, reject_reason)
 
-            files_processed, errors = await asyncio.to_thread(
+            files_processed, written_bytes, errors = await asyncio.to_thread(
                 self._process_files, temp_dir, process_func
             )
+            if self.allowance:
+                self.allowance.add_written(written_bytes)
 
             if files_processed == 0:
                 if not errors:
                     return Result(False, "压缩包内未找到有效文件。")
-                reasons = "\n".join(f"• {err}" for err in errors)
+                reasons = self._format_errors(errors)
                 return Result(
                     False,
                     TelegramMessage.render_markdown(t"""\
@@ -457,9 +497,7 @@ class SubtitleService:
                 )
 
             if errors:
-                reasons = "\n".join(f"• {err}" for err in errors[:5])
-                if len(errors) > 5:
-                    reasons += f"\n• ...等共 {len(errors)} 个失败/跳过原因"
+                reasons = self._format_errors(errors)
                 msg = TelegramMessage.render_markdown(t"""\
                     ⚠️ **字幕部分成功**
                     🎬 媒体: {media_title}

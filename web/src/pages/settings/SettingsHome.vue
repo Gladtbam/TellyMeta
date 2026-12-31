@@ -14,6 +14,7 @@ import {
   MessageSquareWarning,
   ShieldAlert,
   Siren,
+  Subtitles,
   Trophy,
   UserCheck,
   UserCog,
@@ -77,6 +78,11 @@ const gamesSummary = computed(() => {
 const mkvSummary = computed(() =>
   system.value.mkvtoolnix_available ? '删除不需要的内封字幕' : '未检测到 mkvtoolnix，无法使用',
 )
+const subtitleSummary = computed(() => {
+  const { subtitle_daily_uploads: uploads, subtitle_daily_mb: megabytes } = system.value
+  const limits = [uploads && `${uploads} 次`, megabytes && `${megabytes} MB`].filter(Boolean)
+  return limits.length ? `每人每天最多 ${limits.join('、')}` : '不限制上传数量'
+})
 const llmSummary = computed(() =>
   system.value.ai_api_key_masked ? system.value.ai_model : `${system.value.ai_model} · 尚未填写 API Key`,
 )
@@ -190,6 +196,7 @@ const onOff = (enabled: boolean) => (enabled ? '已开启' : '已关闭')
       :subtitle="mkvSummary"
       :value="onOff(system.mkvtoolnix_available && system.enable_mkv_process)"
     />
+    <AppCell to="/settings/subtitles" :icon="Subtitles" title="上传字幕" :subtitle="subtitleSummary" />
     <AppCell
       to="/settings/llm"
       :icon="Languages"

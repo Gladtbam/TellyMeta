@@ -137,6 +137,10 @@ class ConfigRepository:
     KEY_JOIN_NOTICE_ANSWER = "join_notice:answer"
     KEY_JOIN_NOTICE_WRONG_ANSWERS = "join_notice:wrong_answers"
     MAX_JOIN_NOTICE_SECONDS = 300
+
+    # 每人每天上传字幕的上限，0 表示不限
+    KEY_SUBTITLE_DAILY_UPLOADS = "subtitle:daily_uploads"
+    KEY_SUBTITLE_DAILY_MB = "subtitle:daily_mb"
     MAX_WELCOME_KEEP_MINUTES = 1440
     KEY_ACCOUNT_DELETE_GRACE_DAYS = "policy:account_delete_grace_days"
     KEY_ACCOUNT_RENEW_ADVANCE_DAYS = "policy:account_renew_advance_days"
@@ -322,6 +326,8 @@ class ConfigRepository:
             cls.KEY_JOIN_NOTICE_QUESTION: "",
             cls.KEY_JOIN_NOTICE_ANSWER: "",
             cls.KEY_JOIN_NOTICE_WRONG_ANSWERS: "",
+            cls.KEY_SUBTITLE_DAILY_UPLOADS: "20",
+            cls.KEY_SUBTITLE_DAILY_MB: "200",
             cls.KEY_ACCOUNT_DELETE_GRACE_DAYS: "7",
             cls.KEY_ACCOUNT_RENEW_ADVANCE_DAYS: "7",
             cls.KEY_REQUEST_EXPIRE_DAYS: "7",
@@ -901,6 +907,18 @@ class ConfigRepository:
             "join_notice_answer": cls.cache.get(cls.KEY_JOIN_NOTICE_ANSWER, ""),
             "join_notice_wrong_answers": cls.cache.get(
                 cls.KEY_JOIN_NOTICE_WRONG_ANSWERS, ""
+            ),
+        }
+
+    @classmethod
+    def get_subtitle_limits(cls) -> dict[str, int]:
+        """从缓存读取每人每天上传字幕的次数与总大小（MB）上限。"""
+        return {
+            "subtitle_daily_uploads": cls._parse_int(
+                cls.cache.get(cls.KEY_SUBTITLE_DAILY_UPLOADS), 20
+            ),
+            "subtitle_daily_mb": cls._parse_int(
+                cls.cache.get(cls.KEY_SUBTITLE_DAILY_MB), 200
             ),
         }
 

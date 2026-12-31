@@ -343,6 +343,7 @@ def test_only_mkv_files_are_processed():
 
 
 def test_subtitle_archive_names_and_entry_limit(tmp_path: Path):
+    service = SubtitleService(cast(Any, None), {}, {})
     archive, target = tmp_path / "a.zip", tmp_path / "out"
     target.mkdir()
     with zipfile.ZipFile(archive, "w") as file:
@@ -350,7 +351,7 @@ def test_subtitle_archive_names_and_entry_limit(tmp_path: Path):
         file.writestr("日本語.S01E02.srt", "2")
     # 中文 Windows 打包的文件名是 GBK 字节，且不声明编码
     archive.write_bytes(archive.read_bytes().replace(b"XXXX", "名字".encode("gbk")))
-    assert SubtitleService._extract_zip(str(archive), str(target)) is None
+    assert service._extract_zip(str(archive), str(target)) is None
     names = {path.name: path.read_text() for path in target.iterdir()}
     assert names == {"名字.S01E01.srt": "1", "日本語.S01E02.srt": "2"}
 
@@ -362,14 +363,14 @@ def test_subtitle_archive_names_and_entry_limit(tmp_path: Path):
             data += name.encode()
             info.extra = struct.pack("<HH", 0x7075, len(data)) + data
             file.writestr(info, name)
-    assert SubtitleService._extract_zip(str(archive), str(target)) is None
+    assert service._extract_zip(str(archive), str(target)) is None
     for name in ("简体.ass", "繁体.ass"):
         assert (target / name).read_text() == name
 
     with zipfile.ZipFile(archive, "w") as file:
         for number in range(MAX_ZIP_ENTRIES + 1):
             file.writestr(f"{number}.srt", "")
-    reason = SubtitleService._extract_zip(str(archive), str(target))
+    reason = service._extract_zip(str(archive), str(target))
     assert reason is not None and "文件过多" in reason
 
 
@@ -381,8 +382,10 @@ def test_subtitle_names_from_the_upload_help_keep_group_and_language(tmp_path: P
 
     service = SubtitleService(cast(Any, None), {}, {})
     episode, movie = tmp_path / example, tmp_path / "流浪地球2.字幕组.zh-Hant.srt"
-    episode.write_text("1", encoding="utf-8")
-    movie.write_text("2", encoding="utf-8")
+    episode.write_text(
+        "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,,你好", encoding="utf-8"
+    )
+    movie.write_text("1\n00:00:01,000 --> 00:00:02,000\n你好", encoding="utf-8")
     library = tmp_path / "library"
     library.mkdir()
 

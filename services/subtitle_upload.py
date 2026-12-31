@@ -15,6 +15,7 @@ from core.database import async_session
 from core.telegram_manager import TelethonClientWarper
 from core.telegram_message import TelegramMessage
 from services.notification_service import NotificationService
+from services.subtitle_quota import UploadAllowance
 from services.subtitle_service import SubtitleService
 
 MAX_FILE_SIZE = 20 * 1024 * 1024
@@ -47,6 +48,7 @@ async def run_subtitle_upload_flow(
     radarr_clients: dict[int, RadarrClient],
     sonarr_clients: dict[int, SonarrClient],
     media_server_id: int,
+    allowance: UploadAllowance,
 ) -> None:
     """运行上传字幕流程 (Conversation)，仅在所属媒体服务器已绑定的 Arr 实例中定位目标"""
     chat_id = user_id
@@ -54,7 +56,7 @@ async def run_subtitle_upload_flow(
 
     async def _run_with_session(active_session: AsyncSession) -> None:
         subtitle_service = SubtitleService(
-            active_session, radarr_clients, sonarr_clients
+            active_session, radarr_clients, sonarr_clients, allowance
         )
 
         try:

@@ -147,6 +147,11 @@ export const router = createRouter({
           },
         },
         {
+          path: 'subtitles',
+          component: () => import('@/pages/settings/SubtitlesPage.vue'),
+          meta: { title: '上传字幕', parent: settingsHome },
+        },
+        {
           path: 'join-notice',
           component: () => import('@/pages/settings/JoinNoticePage.vue'),
           meta: { title: '入群须知', parent: () => '/settings/accounts' },

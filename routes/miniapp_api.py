@@ -53,6 +53,7 @@ from models.schemas import (
     UserNotificationPreferencesUpdateDto,
 )
 from repositories.binding_repo import BindingRepository
+from repositories.media_repo import MediaRepository
 from repositories.notification_repo import (
     NotificationInboxRepository,
     UserNotificationPreferenceRepository,
@@ -74,6 +75,7 @@ from routes.settings_api import query_recent_ops_logs_page
 from services.account_service import AccountService
 from services.accounts.media_name import MEDIA_NAME_REQUIRED
 from services.accounts.moderation import AccountModeration
+from services.external_accounts import is_account_unavailable
 from services.game_service import GameService
 from services.leaderboard_service import LeaderboardService
 from services.notification_renderer import SelfActionReceiptPayload
@@ -82,6 +84,7 @@ from services.notification_service import (
 )
 from services.request_service import RequestService
 from services.score_service import resolve_telegram_display_name
+from services.subtitle_quota import UploadAllowance
 from services.subtitle_upload import run_subtitle_upload_flow
 from services.user_service import UserService
 from services.verification_service import VerificationService
@@ -1284,6 +1287,7 @@ async def delete_account(
 
 @router.post("/tools/{server_id}/upload_subtitle", response_model=ToggleResponse)
 async def trigger_upload_subtitle(
+    request: Request,
     server_id: int,
     user_id: int = Depends(require_owned_media_account),
     session: AsyncSession = Depends(get_db),
@@ -1301,6 +1305,17 @@ async def trigger_upload_subtitle(
     if not server.allow_subtitle_upload:
         return {"success": False, "message": "该服务器未开放字幕上传功能"}
 
+    account = await MediaRepository(session).get_by_id(user_id, server_id)
+    if account is None or is_account_unavailable(account):
+        return {
+            "success": False,
+            "message": "您的媒体账号已停用或过期，恢复后才能上传字幕",
+        }
+
+    allowance = UploadAllowance.for_user(request.app, user_id)
+    if reason := allowance.refusal():
+        return {"success": False, "message": reason}
+
     if not radarr_clients and not sonarr_clients:
         return {"success": False, "message": "媒体服务器未配置"}
 
@@ -1316,7 +1331,13 @@ async def trigger_upload_subtitle(
 
     create_background_task(
         run_subtitle_upload_flow(
-            user_id, client, None, radarr_clients, sonarr_clients, server_id
+            user_id,
+            client,
+            None,
+            radarr_clients,
+            sonarr_clients,
+            server_id,
+            allowance,
         )
     )
     return {"success": True, "message": "请返回 Telegram 聊天窗口，查看上传指引。"}

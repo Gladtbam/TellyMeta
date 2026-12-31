@@ -11,6 +11,7 @@ from loguru import logger
 if TYPE_CHECKING:
     from models.orm import MediaUser
 from clients.media_service import MediaService
+from core.time_utils import utc_now
 
 
 def compute_external_disabled_state(
@@ -33,6 +34,18 @@ def compute_external_disabled_state(
     """
     return bool(
         is_banned or is_traffic_suspended or is_security_locked or is_admin_suspended
+    )
+
+
+def is_account_unavailable(account: MediaUser) -> bool:
+    """账号是否因过期或任一停用原因而无法使用；绑定的服务器管理员账号始终可用。"""
+    if account.is_admin_bound:
+        return False
+    return account.expires_at <= utc_now() or compute_external_disabled_state(
+        is_banned=account.is_banned,
+        is_traffic_suspended=account.is_traffic_suspended,
+        is_security_locked=account.is_security_locked,
+        is_admin_suspended=account.is_admin_suspended,
     )
 
 

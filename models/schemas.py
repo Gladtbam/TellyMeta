@@ -389,6 +389,8 @@ class SystemConfigResponse(BaseModel):
     join_notice_question: str = ""
     join_notice_answer: str = ""
     join_notice_wrong_answers: str = ""
+    subtitle_daily_uploads: int = 20
+    subtitle_daily_mb: int = 200
     account_delete_grace_days: int = 7
     account_renew_advance_days: int = 7
     request_expire_days: int = 7
@@ -490,6 +492,13 @@ class JoinNoticeConfigUpdateDto(BaseModel):
     join_notice_question: str
     join_notice_answer: str
     join_notice_wrong_answers: str
+
+
+class SubtitleLimitsUpdateDto(BaseModel):
+    """每人每天上传字幕的上限更新请求；0 表示不限"""
+
+    subtitle_daily_uploads: int = Field(ge=0, le=1000)
+    subtitle_daily_mb: int = Field(ge=0, le=100000)
 
 
 class JoinGuardDto(BaseModel):
