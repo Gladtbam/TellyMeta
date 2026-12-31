@@ -22,7 +22,7 @@ from models.sonarr import EpisodeResource, SeriesResource
 from models.tmdb import TmdbFindPayload, TmdbSeason
 from services.arr_events import resolve_mkv_task_target
 from services.subtitle_service import MAX_ZIP_ENTRIES, SubtitleService
-from services.subtitle_upload import INTRO_MSG
+from services.subtitle_upload import build_intro
 from workers import nfo_worker, translator_worker
 from workers.mkv_utils import mkv_merge
 
@@ -377,10 +377,11 @@ def test_subtitle_archive_names_and_entry_limit(tmp_path: Path):
 def test_subtitle_names_from_the_upload_help_keep_group_and_language(tmp_path: Path):
     """按上传说明的示例命名时，写入媒体库后语言代码仍紧挨着后缀。"""
     example = "S1E2.字幕组.zh-Hans.ass"
-    assert f"`{example}`" in INTRO_MSG
-    assert "字幕组或来源.字幕语言.后缀" in INTRO_MSG
-
     service = SubtitleService(cast(Any, None), {}, {})
+    intro = build_intro(service.allowed_extensions)
+    assert f"`{example}`" in intro
+    assert "字幕组或来源.字幕语言.后缀" in intro
+
     episode, movie = tmp_path / example, tmp_path / "流浪地球2.字幕组.zh-Hant.srt"
     episode.write_text(
         "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,,你好", encoding="utf-8"

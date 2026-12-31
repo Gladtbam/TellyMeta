@@ -14,14 +14,16 @@ from typing import Any
 
 import httpx2
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from core.database import async_session
 from core.time_utils import utc_now
 from models.orm import LibraryBinding
 from models.radarr import MovieResource
 from models.sonarr import EpisodeResource, SeriesResource
+from repositories.subtitle_repo import SubtitleUploadRepository
 from services import subtitle_quota
-from services.subtitle_content import is_subtitle_content
+from services.subtitle_content import SUBTITLE_EXTENSIONS, detect_subtitle_format
 from tests.support import AppEnv, login
 
 ADMIN, USER, OTHER = 1, 11, 12
@@ -73,6 +75,7 @@ class Uploader:
         self.env, self.http, self.library = env, http, library
         self.server_id = 0
         self.reply = ""
+        self.intro = ""
         self.archive = b""
         self.file_name = ""
 
@@ -134,6 +137,7 @@ class Uploader:
             return file
 
         async def send_message(text: str) -> Any:
+            self.intro = text
             return message
 
         async def delete() -> None:
@@ -164,12 +168,27 @@ class Uploader:
         await self.env.settle()
         return self.reply
 
-    async def set_limits(self, uploads: int, megabytes: int) -> httpx2.Response:
+    async def save_settings(
+        self, *, user_id: int = ADMIN, **changes: Any
+    ) -> httpx2.Response:
+        settings = {
+            "subtitle_formats": ["ass", "srt", "vtt", "sub", "sup"],
+            "subtitle_daily_uploads": 20,
+            "subtitle_daily_mb": 200,
+        }
         return await self.http.post(
             "/api/settings/system/subtitles",
-            json={"subtitle_daily_uploads": uploads, "subtitle_daily_mb": megabytes},
-            headers=login(ADMIN),
+            json=settings | changes,
+            headers=login(user_id),
         )
+
+    async def set_limits(self, uploads: int, megabytes: int) -> httpx2.Response:
+        return await self.save_settings(
+            subtitle_daily_uploads=uploads, subtitle_daily_mb=megabytes
+        )
+
+    async def allow(self, *formats: str) -> httpx2.Response:
+        return await self.save_settings(subtitle_formats=formats)
 
     def files(self) -> set[str]:
         return {path.name for path in self.library.iterdir()}
@@ -210,9 +229,11 @@ async def test_subtitles_with_and_without_a_language_are_written(uploader: Uploa
         ("a.vtt", b"\xef\xbb\xbfWEBVTT\n\n00:01.000 --> 00:02.000\nhi"),
         ("a.ass", ASS.encode()),
         ("a.ass", ASS.encode("utf-16")),
+        ("a.ass", b"Dialogue: 0,0:00:01.00,0:00:02.00,,hi"),
         ("a.ass", ASS.encode() + FONT),
         ("a.ass", b"[Script Info]\n" + FONT + ASS.encode()),
         ("a.ssa", b"; comment\r\n[script info]\r\n" + ASS.encode()),
+        ("a.vtt", "WEBVTT\n\n00:01.000 --> 00:02.000\nhi".encode("utf-16")),
         ("a.sub", b"{0}{25}hello"),
         ("a.sub", b"[INFORMATION]\n00:00:01.00,00:00:02.00\nhello"),
         ("a.sub", vobsub() * 3),
@@ -224,7 +245,7 @@ async def test_subtitles_with_and_without_a_language_are_written(uploader: Uploa
 def test_common_subtitle_formats_are_recognized(tmp_path: Path, name: str, data: bytes):
     path = tmp_path / name
     path.write_bytes(data)
-    assert is_subtitle_content(path)
+    assert detect_subtitle_format(path) == SUBTITLE_EXTENSIONS[path.suffix]
 
 
 @pytest.mark.parametrize(
@@ -237,6 +258,7 @@ def test_common_subtitle_formats_are_recognized(tmp_path: Path, name: str, data:
         ("a.srt", b"PG\x00\x01"),
         ("a.vtt", b"<html><script>alert(1)</script></html>"),
         ("a.srt", FONT),
+        ("a.ass", b"[Script Info]\n" + FONT),
         ("a.sup", b""),
         ("a.sup", b"PK\x03\x04"),
         ("a.vtt", b"WEBVTT\n\nNOTE empty"),
@@ -259,7 +281,7 @@ def test_common_subtitle_formats_are_recognized(tmp_path: Path, name: str, data:
 def test_other_content_is_not_a_subtitle(tmp_path: Path, name: str, data: bytes):
     path = tmp_path / name
     path.write_bytes(data)
-    assert not is_subtitle_content(path)
+    assert detect_subtitle_format(path) is None
 
 
 @pytest.mark.parametrize("unit", ["1", "11:", " ", "11       ", "{1\n", "timestamp:"])
@@ -270,7 +292,7 @@ def test_content_check_stays_fast_on_crafted_text(tmp_path: Path, unit: str):
     window = (unit.encode() * size)[:size] + b"\n" + CUE
     path.write_bytes(window * 4)
     started = time.perf_counter()
-    assert is_subtitle_content(path)
+    assert detect_subtitle_format(path)
     assert time.perf_counter() - started < 0.5
 
 
@@ -325,11 +347,133 @@ async def test_malicious_archives_are_rejected(
     assert uploader.files() == set()
 
 
-async def test_existing_files_are_never_overwritten(uploader: Uploader):
-    (uploader.library / "S01E01.zh.ass").write_text("original", encoding="utf-8")
-    reply = await uploader.send(make_zip(("S01E01.zh.ass", ASS)))
-    assert "已存在文件" in reply
-    assert (uploader.library / "S01E01.zh.ass").read_text() == "original"
+async def test_users_can_replace_their_own_subtitles(uploader: Uploader):
+    subtitle = uploader.library / "S01E01.zh.ass"
+    assert "替换" not in await uploader.send(make_zip(("S01E01.zh.ass", ASS)))
+    for text in (ASS + "第二版", ASS + "第三版"):
+        archive = make_zip(("S01E01.zh.ass", text), ("S01E02.zh.ass", text))
+        reply = await uploader.send(archive)
+        assert subtitle.read_text(encoding="utf-8") == text
+        assert "字幕处理成功" in reply
+    assert "成功写入: 2 个文件（其中替换 2 个）" in reply
+    assert uploader.files() == {"S01E01.zh.ass", "S01E02.zh.ass"}
+    assert "会替换您自己传的那一份" in uploader.intro
+
+
+async def test_other_peoples_subtitles_cannot_be_replaced(uploader: Uploader):
+    original = uploader.library / "S01E01.zh.ass"
+    original.write_text("original", encoding="utf-8")
+    await uploader.send(make_zip(("S01E02.zh.ass", ASS)))
+
+    archive = make_zip(
+        ("S01E01.zh.ass", SRT), ("S01E02.zh.ass", SRT), ("S01E02.en.ass", SRT)
+    )
+    for _ in range(2):
+        reply = await uploader.send(archive, user_id=OTHER)
+        assert "已存在文件 S01E01.zh.ass，没有您的上传记录，不能替换" in reply
+        assert "已存在文件 S01E02.zh.ass，没有您的上传记录，不能替换" in reply
+    # 媒体库原有的字幕，用户自己也不能替换
+    assert "S01E01.zh.ass，没有您的上传记录" in await uploader.send(archive)
+    assert original.read_text(encoding="utf-8") == "original"
+    assert (uploader.library / "S01E02.en.ass").read_text(encoding="utf-8") == SRT
+
+
+async def test_subtitles_changed_on_the_server_cannot_be_replaced(uploader: Uploader):
+    subtitle = uploader.library / "S01E01.ass"
+    await uploader.send(make_zip(("S01E01.ass", ASS)))
+    subtitle.write_text("管理员修正过", encoding="utf-8")
+    reply = await uploader.send(make_zip(("S01E01.ass", SRT)))
+    assert "已存在文件 S01E01.ass，上传后被改动过，不能替换" in reply
+    assert subtitle.read_text(encoding="utf-8") == "管理员修正过"
+
+
+async def test_admins_can_replace_any_subtitle_and_keep_it(uploader: Uploader):
+    def read(name: str) -> str:
+        return (uploader.library / name).read_text(encoding="utf-8")
+
+    (uploader.library / "S01E01.old.ass").write_text("original", encoding="utf-8")
+    await uploader.send(make_zip(("S01E01.user.ass", ASS), ("S01E01.edited.ass", ASS)))
+    (uploader.library / "S01E01.edited.ass").write_text("edited", encoding="utf-8")
+
+    names = ["S01E01.old.ass", "S01E01.user.ass", "S01E01.edited.ass"]
+    archive = make_zip(*[(name, SRT) for name in (*names, "S01E01.new.ass")])
+    reply = await uploader.send(archive, user_id=ADMIN)
+    assert "成功写入: 4 个文件" in reply
+    assert "（其中替换 3 个，包括 3 个不是您上传或被改动过的）" in reply
+    assert [read(name) for name in names] == [SRT] * 3
+    assert "不论是谁传的" in uploader.intro
+
+    # 再次替换时，这些已经是管理员自己的
+    reply = await uploader.send(archive, user_id=ADMIN)
+    assert "（其中替换 4 个）" in reply
+
+    # 原来的上传者不能再换回去
+    reply = await uploader.send(make_zip(("S01E01.user.ass", ASS)))
+    assert "没有您的上传记录，不能替换" in reply
+    assert read("S01E01.user.ass") == SRT
+
+
+async def test_the_last_uploader_owns_a_deleted_and_reuploaded_file(uploader: Uploader):
+    subtitle = uploader.library / "S01E01.ass"
+    archive = make_zip(("S01E01.ass", ASS))
+    await uploader.send(archive)
+    subtitle.unlink()
+    assert "字幕处理成功" in await uploader.send(archive, user_id=OTHER)
+    # 内容与自己当初上传的相同，但现在这份属于另一名用户
+    assert "没有您的上传记录" in await uploader.send(make_zip(("S01E01.ass", SRT)))
+    assert "其中替换 1 个" in await uploader.send(archive, user_id=OTHER)
+
+
+async def test_failed_replacement_keeps_the_original(
+    uploader: Uploader, monkeypatch: pytest.MonkeyPatch
+):
+    await uploader.send(make_zip(("S01E01.ass", ASS)))
+
+    def disk_full(_src: Path, dst: Path) -> None:
+        dst.write_text("half", encoding="utf-8")
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("services.subtitle_writer.shutil.copyfile", disk_full)
+        reply = await uploader.send(make_zip(("S01E01.ass", SRT), ("S01E02.ass", SRT)))
+    assert "文件写入失败: No space left on device" in reply
+    assert uploader.files() == {"S01E01.ass"}
+    subtitle = uploader.library / "S01E01.ass"
+    assert subtitle.read_text(encoding="utf-8") == ASS
+
+    # 失败后仍然可以重试
+    assert "其中替换 1 个" in await uploader.send(make_zip(("S01E01.ass", SRT)))
+
+
+async def test_files_for_the_same_target_are_written_once(uploader: Uploader):
+    archive = make_zip(("a/S01E01.ass", ASS), ("b/S01E01.ass", SRT))
+    for _ in range(2):
+        reply = await uploader.send(archive)
+        assert "压缩包内有多个文件对应 S01E01.ass，只写入第一个" in reply
+        assert (uploader.library / "S01E01.ass").read_text(encoding="utf-8") == ASS
+
+
+async def test_upload_succeeds_when_the_record_cannot_be_saved(
+    uploader: Uploader, monkeypatch: pytest.MonkeyPatch
+):
+    async def fail(*_: Any) -> None:
+        raise OperationalError("INSERT", {}, Exception("locked"))
+
+    monkeypatch.setattr(SubtitleUploadRepository, "save", fail)
+    archive = make_zip(("S01E01.ass", ASS))
+    assert "字幕处理成功" in await uploader.send(archive)
+    assert "没有您的上传记录" in await uploader.send(archive)
+
+
+async def test_upload_records_accept_very_long_paths(uploader: Uploader):
+    """PostgreSQL 的索引有长度上限，长路径不能直接作为键。"""
+    path = "/媒体库" + "/很长的目录名" * 600
+    async with async_session() as session:
+        repo = SubtitleUploadRepository(session)
+        await repo.save(USER, {path: "a" * 64, "/b": "b" * 64})
+        await repo.save(USER, {path: "c" * 64})
+        assert await repo.get_by_user(USER) == {path: "c" * 64, "/b": "b" * 64}
+        assert await repo.get_by_user(OTHER) == {}
 
 
 async def test_long_failure_lists_fit_in_one_message(uploader: Uploader):
@@ -352,7 +496,7 @@ async def test_daily_upload_count_is_limited_per_user(
     # 其他用户与 Bot 管理员不受影响
     assert "已存在文件" in await uploader.send(archive, user_id=OTHER)
     for _ in range(3):
-        assert "已存在文件" in await uploader.send(archive, user_id=ADMIN)
+        assert "字幕处理成功" in await uploader.send(archive, user_id=ADMIN)
 
     # 第二天重新计算
     tomorrow = subtitle_quota.local_today(utc_now() + timedelta(days=1))
@@ -368,10 +512,13 @@ async def test_daily_written_size_is_limited(uploader: Uploader):
 
     assert "字幕处理成功" in await uploader.send(subtitle("S01E01.a.ass", 1.5))
     assert "超过今天剩余的" in await uploader.send(subtitle("S01E01.b.ass", 1.5))
-    # 同名文件没有写入，不占用大小额度
-    assert "已存在文件" in await uploader.send(subtitle("S01E01.a.ass", 0.4))
+    # 没有写入的文件不占用大小额度
+    (uploader.library / "S01E01.x.ass").write_text("original", encoding="utf-8")
+    assert "已存在文件" in await uploader.send(subtitle("S01E01.x.ass", 0.4))
     assert "字幕处理成功" in await uploader.send(subtitle("S01E01.c.ass", 0.4))
-    assert uploader.files() == {"S01E01.a.ass", "S01E01.c.ass"}
+    assert uploader.files() == {"S01E01.a.ass", "S01E01.c.ass", "S01E01.x.ass"}
+    # 替换也会占用
+    assert "超过今天剩余的" in await uploader.send(subtitle("S01E01.a.ass", 0.4))
 
 
 async def test_zero_means_unlimited_and_settings_are_saved(uploader: Uploader):
@@ -386,12 +533,7 @@ async def test_zero_means_unlimited_and_settings_are_saved(uploader: Uploader):
     assert system.json()["subtitle_daily_mb"] == 30
     for limits in ((-1, 5), (5, -1), (1001, 5)):
         assert (await uploader.set_limits(*limits)).status_code == 422
-    denied = await uploader.http.post(
-        "/api/settings/system/subtitles",
-        json={"subtitle_daily_uploads": 0, "subtitle_daily_mb": 0},
-        headers=login(USER),
-    )
-    assert denied.status_code == 403
+    assert (await uploader.save_settings(user_id=USER)).status_code == 403
 
 
 @pytest.mark.parametrize(
@@ -416,3 +558,43 @@ async def test_unavailable_accounts_cannot_upload(
     if "expires_at" in fields:
         await uploader.env.update_account(USER, uploader.server_id, is_admin_bound=True)
         assert "字幕处理成功" in await uploader.send(archive)
+
+
+async def test_only_allowed_formats_are_written(uploader: Uploader):
+    assert (await uploader.allow("srt", "ass")).status_code == 200
+    system = await uploader.http.get("/api/settings/system", headers=login(ADMIN))
+    assert system.json()["subtitle_formats"] == ["ass", "srt"]
+
+    vtt = "WEBVTT\n\n00:01.000 --> 00:02.000\nhi"
+    archive = make_zip(
+        ("S01E01.a.ass", ASS),
+        ("S01E01.b.SRT", SRT),
+        ("S01E01.c.ass", SRT),  # 扩展名写错但两种格式都允许
+        ("S01E01.d.vtt", vtt),
+        ("S01E01.e.srt", vtt),  # 改扩展名绕不过去
+        ("S01E01.f.sup", pgs()),
+    )
+    reply = await uploader.send(archive, user_id=ADMIN)
+    assert uploader.files() == {"S01E01.a.ass", "S01E01.b.SRT", "S01E01.c.ass"}
+    assert "S01E01.d.vtt: 不支持的字幕格式，可以上传 .ass、.ssa、.srt" in reply
+    assert "S01E01.e.srt: 内容实际是 VTT 字幕，可以上传 .ass、.ssa、.srt" in reply
+    assert "S01E01.f.sup: 不支持的字幕格式" in reply
+
+
+async def test_upload_help_lists_the_allowed_formats(uploader: Uploader):
+    archive = make_zip(("S01E01.ass", ASS))
+    await uploader.send(archive)
+    assert "`.ass` `.ssa` `.srt` `.vtt` `.sub` `.idx` `.sup`" in uploader.intro
+    assert "`S1E2.字幕组.zh-Hans.ass`" in uploader.intro
+
+    await uploader.allow("srt")
+    assert "不支持的字幕格式，可以上传 .srt" in await uploader.send(archive)
+    assert "**支持的后缀**: `.srt`\n" in uploader.intro
+    # 示例也要换成允许的格式
+    assert "`S1E2.字幕组.zh-Hans.srt`" in uploader.intro
+
+
+@pytest.mark.parametrize("formats", [[], ["exe"], ["ass", "exe"], None])
+async def test_invalid_format_settings_are_rejected(uploader: Uploader, formats: Any):
+    response = await uploader.save_settings(subtitle_formats=formats)
+    assert response.status_code == 422

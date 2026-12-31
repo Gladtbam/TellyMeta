@@ -165,10 +165,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Update Subtitle Limits Endpoint
-         * @description 更新每人每天上传字幕的上限
+         * Update Subtitle Config Endpoint
+         * @description 更新允许上传的字幕格式与每人每天的上限
          */
-        post: operations["update_subtitle_limits_endpoint_api_settings_system_subtitles_post"];
+        post: operations["update_subtitle_config_endpoint_api_settings_system_subtitles_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4880,10 +4880,12 @@ export interface components {
         };
         SizeValue: number;
         /**
-         * SubtitleLimitsUpdateDto
-         * @description 每人每天上传字幕的上限更新请求；0 表示不限
+         * SubtitleConfigUpdateDto
+         * @description 上传字幕的设置更新请求；每人每天的上限为 0 时表示不限
          */
-        SubtitleLimitsUpdateDto: {
+        SubtitleConfigUpdateDto: {
+            /** Subtitle Formats */
+            subtitle_formats: ("ass" | "srt" | "vtt" | "sub" | "sup")[];
             /** Subtitle Daily Uploads */
             subtitle_daily_uploads: number;
             /** Subtitle Daily Mb */
@@ -5300,6 +5302,11 @@ export interface components {
              * @default
              */
             join_notice_wrong_answers: string;
+            /**
+             * Subtitle Formats
+             * @default []
+             */
+            subtitle_formats: ("ass" | "srt" | "vtt" | "sub" | "sup")[];
             /**
              * Subtitle Daily Uploads
              * @default 20
@@ -6507,7 +6514,7 @@ export interface operations {
             };
         };
     };
-    update_subtitle_limits_endpoint_api_settings_system_subtitles_post: {
+    update_subtitle_config_endpoint_api_settings_system_subtitles_post: {
         parameters: {
             query?: never;
             header: {
@@ -6518,7 +6525,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SubtitleLimitsUpdateDto"];
+                "application/json": components["schemas"]["SubtitleConfigUpdateDto"];
             };
         };
         responses: {

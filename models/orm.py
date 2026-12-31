@@ -1074,3 +1074,21 @@ class GameAwardRecord(Base):
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=utc_now, nullable=False, index=True
     )
+
+
+class SubtitleUpload(Base):
+    """用户上传到媒体库的字幕；内容未被他人改动时，上传者可以替换"""
+
+    __tablename__ = "subtitle_uploads"
+
+    # 路径可能超出数据库索引的长度上限，因此以其哈希作为主键
+    path_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    user_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("telegram_users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    uploaded_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)

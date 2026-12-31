@@ -48,18 +48,21 @@ class UploadAllowance:
     user_id: int
     max_uploads: int
     max_bytes: int
+    is_admin: bool = False
 
     @classmethod
     def for_user(cls, app: Any, user_id: int) -> UploadAllowance:
         """按当前设置获取额度，Bot 管理员不受限制。"""
         limits = ConfigRepository.get_subtitle_limits()
-        if user_id in (getattr(app.state, "admin_ids", None) or ()):
+        is_admin = user_id in (getattr(app.state, "admin_ids", None) or ())
+        if is_admin:
             limits = dict.fromkeys(limits, 0)
         return cls(
             get_subtitle_quota(app),
             user_id,
             max_uploads=limits["subtitle_daily_uploads"],
             max_bytes=limits["subtitle_daily_mb"] * _MB,
+            is_admin=is_admin,
         )
 
     def refusal(self) -> str | None:

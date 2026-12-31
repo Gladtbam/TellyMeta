@@ -31,6 +31,7 @@ import { WEEKDAYS } from '@/lib/leaderboards'
 import { createResource } from '@/lib/resource'
 import { describeSchedule } from '@/lib/schedule'
 import { SERVER_TYPE_LABELS } from '@/lib/server'
+import { SUBTITLE_FORMATS } from '@/lib/subtitles'
 import { settings, useSystem } from '@/stores/settings'
 
 const system = useSystem()
@@ -79,9 +80,10 @@ const mkvSummary = computed(() =>
   system.value.mkvtoolnix_available ? '删除不需要的内封字幕' : '未检测到 mkvtoolnix，无法使用',
 )
 const subtitleSummary = computed(() => {
-  const { subtitle_daily_uploads: uploads, subtitle_daily_mb: megabytes } = system.value
+  const { subtitle_formats: formats, subtitle_daily_uploads: uploads, subtitle_daily_mb: megabytes } = system.value
   const limits = [uploads && `${uploads} 次`, megabytes && `${megabytes} MB`].filter(Boolean)
-  return limits.length ? `每人每天最多 ${limits.join('、')}` : '不限制上传数量'
+  const quota = limits.length ? `每人每天 ${limits.join('、')}` : '不限制上传数量'
+  return formats.length < SUBTITLE_FORMATS.length ? `${formats.length} 种格式 · ${quota}` : quota
 })
 const llmSummary = computed(() =>
   system.value.ai_api_key_masked ? system.value.ai_model : `${system.value.ai_model} · 尚未填写 API Key`,

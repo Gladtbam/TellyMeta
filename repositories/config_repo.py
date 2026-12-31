@@ -138,6 +138,9 @@ class ConfigRepository:
     KEY_JOIN_NOTICE_WRONG_ANSWERS = "join_notice:wrong_answers"
     MAX_JOIN_NOTICE_SECONDS = 300
 
+    # 允许上传的字幕格式，以逗号分隔
+    KEY_SUBTITLE_FORMATS = "subtitle:formats"
+    SUBTITLE_FORMATS = ("ass", "srt", "vtt", "sub", "sup")
     # 每人每天上传字幕的上限，0 表示不限
     KEY_SUBTITLE_DAILY_UPLOADS = "subtitle:daily_uploads"
     KEY_SUBTITLE_DAILY_MB = "subtitle:daily_mb"
@@ -326,6 +329,7 @@ class ConfigRepository:
             cls.KEY_JOIN_NOTICE_QUESTION: "",
             cls.KEY_JOIN_NOTICE_ANSWER: "",
             cls.KEY_JOIN_NOTICE_WRONG_ANSWERS: "",
+            cls.KEY_SUBTITLE_FORMATS: ",".join(cls.SUBTITLE_FORMATS),
             cls.KEY_SUBTITLE_DAILY_UPLOADS: "20",
             cls.KEY_SUBTITLE_DAILY_MB: "200",
             cls.KEY_ACCOUNT_DELETE_GRACE_DAYS: "7",
@@ -909,6 +913,13 @@ class ConfigRepository:
                 cls.KEY_JOIN_NOTICE_WRONG_ANSWERS, ""
             ),
         }
+
+    @classmethod
+    def get_subtitle_formats(cls) -> list[str]:
+        """从缓存读取允许上传的字幕格式；没有设置时全部允许。"""
+        saved = cls.cache.get(cls.KEY_SUBTITLE_FORMATS, "").split(",")
+        allowed = [name for name in cls.SUBTITLE_FORMATS if name in saved]
+        return allowed or list(cls.SUBTITLE_FORMATS)
 
     @classmethod
     def get_subtitle_limits(cls) -> dict[str, int]:

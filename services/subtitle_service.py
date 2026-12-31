@@ -2,7 +2,6 @@ import asyncio
 import contextlib
 import lzma
 import re
-import shutil
 import zipfile
 import zlib
 from collections.abc import Callable
@@ -12,6 +11,7 @@ from pathlib import Path, PurePosixPath
 import aiofiles.tempfile
 from httpx2 import HTTPError
 from loguru import logger
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from clients.radarr_client import RadarrClient
@@ -23,13 +23,14 @@ from models.sonarr import SeriesResource
 from repositories.binding_repo import BindingRepository
 from repositories.config_repo import ConfigRepository
 from repositories.server_repo import ServerRepository
+from repositories.subtitle_repo import SubtitleUploadRepository
 from services.result import Result
-from services.subtitle_content import is_subtitle_content
+from services.subtitle_content import SUBTITLE_EXTENSIONS, detect_subtitle_format
 from services.subtitle_quota import UploadAllowance
+from services.subtitle_writer import SubtitleWriter
 
 settings = get_settings()
 
-ALLOWED_EXTENSIONS = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".sup"}
 MAX_SINGLE_FILE_SIZE = 20 * 1024 * 1024
 MAX_TOTAL_EXTRACT_SIZE = 50 * 1024 * 1024
 MAX_ZIP_ENTRIES = 500
@@ -66,9 +67,12 @@ class SubtitleService:
         self.config_repo = ConfigRepository(session)
         self.binding_repo = BindingRepository(session)
         self.server_repo = ServerRepository(session)
+        self.upload_repo = SubtitleUploadRepository(session)
         self.radarr_clients: dict[int, RadarrClient] = radarr_clients
         self.sonarr_clients: dict[int, SonarrClient] = sonarr_clients
         self.allowance = allowance
+        self.writer = SubtitleWriter()
+        self.formats = frozenset(ConfigRepository.get_subtitle_formats())
 
     @staticmethod
     def parse_subtitle_zip_filename(file_name: str) -> tuple[str, int] | None:
@@ -168,20 +172,30 @@ class SubtitleService:
         )
 
         try:
+            self.writer = SubtitleWriter(
+                await self.upload_repo.get_by_user(user_id),
+                can_replace_any=self.allowance is not None and self.allowance.is_admin,
+            )
             # 2. 根据类型分发处理
-            if media_type == "tvdb":
-                return await self._handle_series(
-                    user_id, media_id, file_path, bound_arr_ids, target_arr_id
-                )
-            if media_type == "tmdb":
-                return await self._handle_movie(
-                    user_id, media_id, file_path, bound_arr_ids, target_arr_id
-                )
+            handle = self._handle_series if media_type == "tvdb" else self._handle_movie
+            result = await handle(
+                user_id, media_id, file_path, bound_arr_ids, target_arr_id
+            )
+            await self._remember_uploads(user_id)
+            return result
         except (OSError, ValueError, TypeError) as e:
             logger.exception(t"处理字幕时发生系统错误: {e}")
             return Result(False, "处理过程中发生系统错误，请联系管理员查看日志。")
 
-        return Result(False, "不支持的媒体类型")
+    async def _remember_uploads(self, user_id: int) -> None:
+        """记录本次写入的字幕，之后用户可以替换。"""
+        if not self.writer.written:
+            return
+        try:
+            await self.upload_repo.save(user_id, self.writer.written)
+        except SQLAlchemyError as e:
+            # 字幕已经写入，不能因此提示上传失败；只是之后无法自行替换
+            logger.error("保存字幕上传记录失败: {}", e)
 
     async def _handle_series(
         self,
@@ -278,15 +292,12 @@ class SubtitleService:
             # 兜底：如果没提取到后缀，直接取原文件后缀
             suffixes = "".join(sub_file_path.suffixes)
 
-        if not self._is_allowed_extension(suffixes):
-            return f"跳过 {sub_filename}: 不支持的字幕格式"
-
-        if not is_subtitle_content(sub_file_path):
-            return f"跳过 {sub_filename}: 内容不是有效的字幕"
+        if reason := self._format_refusal(sub_file_path, suffixes):
+            return f"跳过 {sub_filename}: {reason}"
 
         new_sub_path = media_dir / f"{media_basename}{suffixes}"
 
-        return self._safe_write(sub_file_path, new_sub_path)
+        return self.writer.write(sub_file_path, new_sub_path)
 
     async def _handle_movie(
         self,
@@ -357,39 +368,33 @@ class SubtitleService:
         # 获取所有后缀 (如 .chi.srt)
         suffixes = "".join(sub_file_path.suffixes) or ".srt"
 
-        if not self._is_allowed_extension(suffixes):
-            return f"跳过 {sub_filename}: 不支持的字幕格式"
-
-        if not is_subtitle_content(sub_file_path):
-            return f"跳过 {sub_filename}: 内容不是有效的字幕"
+        if reason := self._format_refusal(sub_file_path, suffixes):
+            return f"跳过 {sub_filename}: {reason}"
 
         new_sub_path = media_dir / f"{media_basename}{suffixes}"
 
-        return self._safe_write(sub_file_path, new_sub_path)
+        return self.writer.write(sub_file_path, new_sub_path)
 
-    def _is_allowed_extension(self, suffix_str: str) -> bool:
-        """检查后缀是否在白名单中 (检查最后一个点后的部分)"""
+    @property
+    def allowed_extensions(self) -> list[str]:
+        """当前允许上传的字幕扩展名。"""
+        return [
+            ext for ext, name in SUBTITLE_EXTENSIONS.items() if name in self.formats
+        ]
+
+    def _format_refusal(self, path: Path, suffixes: str) -> str | None:
+        """扩展名与实际内容都必须是允许的格式，否则返回原因。"""
         # 不能用 Path.suffix：没有语言代码时只剩 ".ass"，会被当作没有扩展名的隐藏文件
-        _, dot, extension = suffix_str.rpartition(".")
-        return f"{dot}{extension}".lower() in ALLOWED_EXTENSIONS
+        extension = f".{suffixes.rpartition('.')[2]}".lower()
+        usable = f"可以上传 {'、'.join(self.allowed_extensions)}"
+        if extension not in self.allowed_extensions:
+            return f"不支持的字幕格式，{usable}"
 
-    def _safe_write(self, src: Path, dst: Path) -> str | None:
-        """将字幕写入媒体目录：检查存在性、防止覆盖、设置权限"""
-        if dst.exists():
-            return f"跳过: 目标位置已存在文件 {dst.name}"
-
-        try:
-            # 仅复制内容：部分网络文件系统不支持复制属性或 chmod，不应因此判定失败
-            shutil.copyfile(src, dst)
-        except OSError as e:
-            with contextlib.suppress(OSError):
-                dst.unlink(missing_ok=True)
-            logger.error("写入字幕文件失败 {}: {}", dst, e)
-            return f"文件写入失败: {e.strerror or type(e).__name__}"
-        try:
-            dst.chmod(0o644)
-        except OSError as e:
-            logger.warning("设置字幕文件权限失败 {}: {}", dst, e)
+        content = detect_subtitle_format(path)
+        if content is None:
+            return "内容不是有效的字幕"
+        if content not in self.formats:
+            return f"内容实际是 {content.upper()} 字幕，{usable}"
         return None
 
     def _extract_zip(self, zip_path: str, target_dir: str) -> str | None:
@@ -496,12 +501,13 @@ class SubtitleService:
                         {reasons}"""),
                 )
 
+            replaced = self.writer.describe_replaced()
             if errors:
                 reasons = self._format_errors(errors)
                 msg = TelegramMessage.render_markdown(t"""\
                     ⚠️ **字幕部分成功**
                     🎬 媒体: {media_title}
-                    📥 成功写入: {files_processed} 个 | ❌ 失败/跳过: {len(errors)} 个
+                    📥 成功写入: {files_processed} 个{replaced} | ❌ 失败/跳过: {len(errors)} 个
 
                     **主要原因**:
                     {reasons}""")
@@ -510,5 +516,5 @@ class SubtitleService:
             msg = TelegramMessage.render_markdown(t"""\
                 ✅ **字幕处理成功**
                 🎬 媒体: {media_title}
-                📥 成功写入: {files_processed} 个文件""")
+                📥 成功写入: {files_processed} 个文件{replaced}""")
             return Result(True, msg)

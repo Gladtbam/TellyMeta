@@ -19,7 +19,7 @@ from services.subtitle_quota import UploadAllowance
 from services.subtitle_service import SubtitleService
 
 MAX_FILE_SIZE = 20 * 1024 * 1024
-INTRO_MSG = textwrap.dedent("""
+INTRO_TEMPLATE = textwrap.dedent("""
     📤 **上传字幕**
     请直接发送字幕压缩包 (Zip)。
 
@@ -30,15 +30,28 @@ INTRO_MSG = textwrap.dedent("""
     **📄 压缩包内文件要求**：
     • **剧集**: S季E集.字幕语言.后缀
     • **电影**: 电影名.字幕语言.后缀
+    • **支持的后缀**: {extensions}
     • **字幕语言**: 简体中文 `zh-Hans`，繁体中文 `zh-Hant`，必须紧挨着后缀
 
     **建议**：
     添加字幕所属字幕组或来源，放在字幕语言之前：
     S季E集或电影名.字幕组或来源.字幕语言.后缀
-    例如 `S1E2.字幕组.zh-Hans.ass`
+    例如 `S1E2.字幕组.zh-Hans{example}`
+
+    **传错了**：
+    用相同的文件名再上传一次，会替换{replaceable}。
 
     发送 `/cancel` 或其它指令可退出上传模式。
     """)
+
+
+def build_intro(extensions: list[str], *, is_admin: bool = False) -> str:
+    """生成上传说明，只列出当前允许的字幕格式。"""
+    return INTRO_TEMPLATE.format(
+        extensions=" ".join(f"`{extension}`" for extension in extensions),
+        example=extensions[0],
+        replaceable=("已有的那一份，不论是谁传的" if is_admin else "您自己传的那一份"),
+    )
 
 
 async def run_subtitle_upload_flow(
@@ -61,7 +74,12 @@ async def run_subtitle_upload_flow(
 
         try:
             async with client.conversation(chat_id, timeout=300) as conv:
-                intro_msg = await conv.send_message(INTRO_MSG)
+                intro_msg = await conv.send_message(
+                    build_intro(
+                        subtitle_service.allowed_extensions,
+                        is_admin=allowance.is_admin,
+                    )
+                )
                 if isinstance(intro_msg, list):
                     intro_msg = intro_msg[0]
 

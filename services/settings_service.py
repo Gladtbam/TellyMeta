@@ -37,7 +37,7 @@ from models.schemas import (
     PolicyConfigUpdateDto,
     QualityProfileDto,
     RootFolderDto,
-    SubtitleLimitsUpdateDto,
+    SubtitleConfigUpdateDto,
     TrafficConfigUpdateDto,
     WatchTimeConfigUpdateDto,
 )
@@ -878,16 +878,19 @@ class SettingsServices:
             await self.config_repo.set_settings(key, value)
         return Result(success=True, message="入群须知已保存并生效")
 
-    async def update_subtitle_limits(self, payload: SubtitleLimitsUpdateDto) -> Result:
-        """保存每人每天上传字幕的上限，对之后的上传生效。"""
+    async def update_subtitle_config(self, payload: SubtitleConfigUpdateDto) -> Result:
+        """保存允许的字幕格式与每人每天的上限，对之后的上传生效。"""
         repo = self.config_repo
+        await repo.set_settings(
+            repo.KEY_SUBTITLE_FORMATS, ",".join(payload.subtitle_formats)
+        )
         await repo.set_settings(
             repo.KEY_SUBTITLE_DAILY_UPLOADS, str(payload.subtitle_daily_uploads)
         )
         await repo.set_settings(
             repo.KEY_SUBTITLE_DAILY_MB, str(payload.subtitle_daily_mb)
         )
-        return Result(success=True, message="上传字幕的上限已保存并生效")
+        return Result(success=True, message="上传字幕的设置已保存并生效")
 
     async def update_leaderboard_config(
         self, payload: LeaderboardConfigUpdateDto

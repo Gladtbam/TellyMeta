@@ -90,7 +90,7 @@ from models.schemas import (
     ServerDto,
     ServerRouteOverviewDto,
     ServerUpdate,
-    SubtitleLimitsUpdateDto,
+    SubtitleConfigUpdateDto,
     SystemConfigResponse,
     ToggleResponse,
     TrafficConfigUpdateDto,
@@ -269,6 +269,7 @@ async def get_system_config(request: Request, session: AsyncSession = Depends(ge
         **points_cfg,
         **repo.get_group_filter_config(),
         **repo.get_join_notice_config(),
+        "subtitle_formats": repo.get_subtitle_formats(),
         **repo.get_subtitle_limits(),
         **policy_cfg,
         **ops_cfg,
@@ -429,16 +430,16 @@ async def update_join_notice_config_endpoint(
     dependencies=[Depends(validate_admin_access)],
     response_model=ToggleResponse,
 )
-async def update_subtitle_limits_endpoint(
+async def update_subtitle_config_endpoint(
     request: Request,
-    payload: SubtitleLimitsUpdateDto,
+    payload: SubtitleConfigUpdateDto,
     session: AsyncSession = Depends(get_db),
 ):
-    """更新每人每天上传字幕的上限"""
-    result = await SettingsServices(request.app, session).update_subtitle_limits(
+    """更新允许上传的字幕格式与每人每天的上限"""
+    result = await SettingsServices(request.app, session).update_subtitle_config(
         payload
     )
-    return {"success": True, "key": "subtitle_limits", "message": result.message}
+    return {"success": True, "key": "subtitles", "message": result.message}
 
 
 async def _read_join_guard(client: TelethonClientWarper) -> JoinGuardDto:

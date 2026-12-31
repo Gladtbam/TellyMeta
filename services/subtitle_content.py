@@ -3,6 +3,18 @@
 import re
 from pathlib import Path
 
+from models.schemas import SubtitleFormat
+
+SUBTITLE_EXTENSIONS: dict[str, SubtitleFormat] = {
+    ".ass": "ass",
+    ".ssa": "ass",
+    ".srt": "srt",
+    ".vtt": "vtt",
+    ".sub": "sub",
+    ".idx": "sub",
+    ".sup": "sup",
+}
+
 # 文字字幕在每一段这么长的内容中，都应至少出现一处时间轴
 _WINDOW_BYTES = 256 * 1024
 _VOBSUB_SECTOR = 2048
@@ -17,16 +29,16 @@ _CONTROL_BYTES = bytes({*range(0x20), 0x7F} - {0x09, 0x0A, 0x0C, 0x0D})
 # 数字与空白的长度都有上限，避免整段数字之类的特制内容拖慢匹配
 _TIMELINE = (
     # SRT 与 VTT
-    rb"\d{2}(?:[.,]\d{1,6})?[ \t]{0,8}-->[ \t]{0,8}\d{1,3}:\d{2}",
+    rb"(?P<arrow>\d{2}(?:[.,]\d{1,6})?[ \t]{0,8}-->[ \t]{0,8}\d{1,3}:\d{2})",
     # ASS、SSA 与 SubViewer
-    rb"\d{2}:\d{2}\.\d{1,3},\d{1,3}:\d{2}:\d{2}\.\d",
+    rb"(?P<comma>\d{2}:\d{2}\.\d{1,3},\d{1,3}:\d{2}:\d{2}\.\d)",
     # MicroDVD
     rb"^\{\d{1,9}\}\{\d{1,9}\}",
     # VobSub 索引
     rb"^timestamp:[ \t]{0,8}\d{1,3}:\d{2}",
 )
 # ASS 开头可能先是很长的内嵌字体，之后才有时间轴
-_ASS_SECTION = (rb"\[(?:script info|v4\+? styles|events)\]",)
+_ASS_MARK = (rb"\[(?:script info|v4\+? styles|events)\]", rb"^Dialogue:")
 # ASS 内嵌的字体与图片，每行 80 个字符
 _EMBEDDED_FILE = (rb"^[!-`]{80}\r?$",)
 
@@ -35,38 +47,52 @@ def _compile(*patterns: bytes) -> re.Pattern[bytes]:
     return re.compile(b"|".join(patterns), re.IGNORECASE | re.MULTILINE)
 
 
-_START = _compile(*_ASS_SECTION, *_TIMELINE)
+_ASS_START = _compile(*_ASS_MARK)
+_FIRST_TIMELINE = _compile(*_TIMELINE)
+_START = _compile(*_ASS_MARK, *_TIMELINE)
 _BODY = _compile(*_TIMELINE, *_EMBEDDED_FILE)
 
 
-def is_subtitle_content(path: Path) -> bool:
-    """整个文件是否为常见的字幕格式。
+def detect_subtitle_format(path: Path) -> SubtitleFormat | None:
+    """检查整个文件并返回内容实际的字幕格式，不是字幕时返回 ``None``。
 
-    不要求内容与扩展名一致：播放器按内容识别，写错扩展名的字幕同样可以使用。
+    内容可以与扩展名不同：播放器按内容识别，写错扩展名的字幕同样可以使用。
     """
     data = path.read_bytes()
     extension = path.suffix.lower()
     if extension == ".sup":
-        return _is_pgs(data)
+        return "sup" if _is_pgs(data) else None
     if extension == ".sub" and data.startswith(_PACK_HEADER):
-        return _is_vobsub(data)
-    return _is_text_subtitle(data)
+        return "sub" if _is_vobsub(data) else None
+    return _detect_text_subtitle(data)
 
 
-def _is_text_subtitle(data: bytes) -> bool:
-    """全文都是文字，且从头到尾都有时间轴。"""
+def _detect_text_subtitle(data: bytes) -> SubtitleFormat | None:
+    """全文都是文字且从头到尾都有时间轴时，按第一处时间轴判断格式。"""
     # GBK、Shift-JIS 等编码不影响其中的 ASCII 标记，只有 UTF-16 需要先转换
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         data = data.decode("utf-16", errors="replace").encode("utf-8", "replace")
-    if not _START.search(data[:_WINDOW_BYTES]):
-        return False
+    beginning = data[:_WINDOW_BYTES]
+    if not _START.search(beginning):
+        return None
 
     # 最后一段从文件末尾往前取，结尾不足一段的部分也会查到
     last = max(len(data) - _WINDOW_BYTES, 0)
-    return all(
+    if not all(
         _is_text_window(data[start : start + _WINDOW_BYTES])
         for start in (*range(0, last, _WINDOW_BYTES), last)
-    )
+    ):
+        return None
+
+    timeline = _FIRST_TIMELINE.search(data)
+    if timeline is None:
+        return None
+    if timeline.lastgroup == "arrow":
+        is_vtt = data.removeprefix(b"\xef\xbb\xbf").startswith(b"WEBVTT")
+        return "vtt" if is_vtt else "srt"
+    if timeline.lastgroup == "comma" and _ASS_START.search(beginning):
+        return "ass"
+    return "sub"
 
 
 def _is_text_window(window: bytes) -> bool:

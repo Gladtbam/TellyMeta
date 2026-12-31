@@ -1,21 +1,38 @@
 <script setup lang="ts" generic="T extends string | number">
 import { useId } from 'vue'
+import { useFieldError } from '@/lib/fieldError'
 
-defineProps<{ label: string; note?: string; options: { value: T; label: string }[] }>()
+defineProps<{
+  label: string
+  note?: string
+  options: { value: T; label: string }[]
+  /** 都不选时不能保存，并显示这句提示。 */
+  required?: string
+}>()
 const model = defineModel<T[]>({ required: true })
 const id = useId()
+const { error, onInvalid, clearError } = useFieldError()
 </script>
 
 <template>
-  <fieldset class="field chips" :aria-describedby="note ? `${id}-note` : undefined">
+  <fieldset class="field chips" :aria-describedby="error || note ? `${id}-note` : undefined">
     <legend class="field__label">{{ label }}</legend>
     <div class="chips__list">
       <label v-for="option in options" :key="option.value" class="chip">
-        <input v-model="model" class="sr-only" type="checkbox" :value="option.value" />
+        <input
+          v-model="model"
+          class="sr-only"
+          type="checkbox"
+          :value="option.value"
+          :required="Boolean(required) && !model.length"
+          @change="clearError"
+          @invalid="onInvalid"
+        />
         <span>{{ option.label }}</span>
       </label>
     </div>
-    <p v-if="note" :id="`${id}-note`" class="field__note">{{ note }}</p>
+    <p v-if="error" :id="`${id}-note`" class="field__error">{{ required }}</p>
+    <p v-else-if="note" :id="`${id}-note`" class="field__note">{{ note }}</p>
   </fieldset>
 </template>
 
