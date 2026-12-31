@@ -1,4 +1,4 @@
-"""小程序接口：红包与抽奖。"""
+"""小程序接口：红包、抽奖与盲盒。"""
 
 from typing import Annotated
 
@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import get_db
 from core.errors import ApiError
+from models.blind_boxes import BlindBoxesResponse
 from models.giveaways import (
     LotteriesResponse,
     LotteryCreatedResponse,
@@ -18,6 +19,7 @@ from models.giveaways import (
 )
 from models.schemas import ToggleResponse
 from routes.auth import require_group_member, validate_admin_access
+from services.giveaways.blind_boxes import BlindBoxService
 from services.giveaways.lotteries import LotteryService
 from services.giveaways.prizes import PrizeDelivery
 from services.giveaways.red_packets import RedPacketService
@@ -141,3 +143,43 @@ async def mark_prize_delivered(
     """标记为已由管理员发放"""
     result = await LotteryService(request.app, session).mark_delivered(winner_id)
     return _to_response(result, "lottery")
+
+
+@router.get("/blind_boxes", response_model=BlindBoxesResponse)
+async def list_blind_boxes(
+    request: Request, user_id: Member, session: Session
+) -> BlindBoxesResponse:
+    """查询盲盒的概率与本人打开过的盲盒"""
+    is_admin = user_id in request.app.state.admin_ids
+    return await BlindBoxService(request.app, session).get_page(
+        user_id, is_admin=is_admin
+    )
+
+
+@router.get("/blind_boxes/{box_id}/code", response_model=PrizeCodeDto)
+async def read_blind_box_code(
+    request: Request, box_id: int, user_id: Member, session: Session
+) -> PrizeCodeDto:
+    """查看本人开出的激活码"""
+    code = await BlindBoxService(request.app, session).read_code(box_id, user_id)
+    if isinstance(code, str):
+        raise ApiError(400, "PRIZE_CODE_UNAVAILABLE", code)
+    return code
+
+
+@router.post("/blind_boxes/{box_id}/retry", response_model=ToggleResponse)
+async def retry_blind_box(
+    request: Request, box_id: int, _: Admin, session: Session
+) -> ToggleResponse:
+    """重新发放中断的奖品"""
+    result = await BlindBoxService(request.app, session).retry(box_id)
+    return _to_response(result, "blind_box")
+
+
+@router.post("/blind_boxes/{box_id}/delivered", response_model=ToggleResponse)
+async def mark_blind_box_delivered(
+    request: Request, box_id: int, _: Admin, session: Session
+) -> ToggleResponse:
+    """核对后标记为已发放"""
+    result = await BlindBoxService(request.app, session).mark_delivered(box_id)
+    return _to_response(result, "blind_box")

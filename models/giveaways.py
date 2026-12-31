@@ -12,7 +12,7 @@ MAX_POINTS = 1_000_000
 MAX_WINNERS = 50
 
 # 不同类型奖品的数量范围：积分数、延长天数、相对单份流量包的百分比
-_AMOUNT_LIMITS = {
+AMOUNT_LIMITS: dict[str, tuple[int, int, str]] = {
     PrizeKind.POINTS: (1, MAX_POINTS, "积分"),
     PrizeKind.EXTEND: (1, 365, "延长的天数"),
     PrizeKind.TRAFFIC: (10, 1000, "流量包百分比"),
@@ -114,7 +114,7 @@ class LotteryPrizeInput(BaseModel):
 
     @model_validator(mode="after")
     def _check_content(self) -> Self:
-        if limits := _AMOUNT_LIMITS.get(self.kind):
+        if limits := AMOUNT_LIMITS.get(self.kind):
             low, high, unit = limits
             if not low <= self.amount <= high:
                 raise ValueError(f"{unit}必须在 {low} 到 {high} 之间")

@@ -18,9 +18,10 @@ from core.economy_policy import parse_discount_timestamp
 from core.telegram_manager import TelethonClientWarper
 from core.time_utils import utc_now
 from core.url_utils import is_http_url, is_same_host
+from models.blind_boxes import BlindBoxConfigDto
 from models.emby import MediaFolder
-from models.giveaways import GiveawayConfigDto
-from models.orm import ServerType
+from models.giveaways import CODE_PRIZES, GiveawayConfigDto
+from models.orm import MEDIA_SERVER_TYPES, BoxPrizeKind, ServerType
 from models.schemas import (
     AdminDto,
     ArrServerDto,
@@ -908,6 +909,28 @@ class SettingsServices:
         for key, value in values.items():
             await repo.set_settings(key, value)
         return Result(success=True, message="红包与抽奖的设置已保存并生效")
+
+    async def update_blind_box_config(self, payload: BlindBoxConfigDto) -> Result:
+        """保存盲盒的设置，对之后请求的盲盒生效。"""
+        media_servers = {
+            server.id
+            for server in await self.server_repo.get_all_enabled()
+            if server.server_type in MEDIA_SERVER_TYPES
+        }
+        if any(
+            prize.kind in CODE_PRIZES and prize.server_id not in media_servers
+            for prize in payload.prizes
+        ):
+            return Result(False, "激活码所属的媒体服务器不存在或已停用。")
+        if (
+            any(prize.kind == BoxPrizeKind.TRAFFIC for prize in payload.prizes)
+            and not await self.config_repo.is_traffic_enabled()
+        ):
+            return Result(False, "流量统计已关闭，盲盒里不能放流量包。")
+        await self.config_repo.set_settings(
+            self.config_repo.KEY_BLIND_BOX, payload.model_dump_json()
+        )
+        return Result(success=True, message="盲盒的设置已保存并生效")
 
     async def update_leaderboard_config(
         self, payload: LeaderboardConfigUpdateDto

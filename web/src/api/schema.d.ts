@@ -195,6 +195,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/system/blind_box": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Update Blind Box Config Endpoint
+         * @description 更新盲盒的价格、次数与内容
+         */
+        post: operations["update_blind_box_config_endpoint_api_settings_system_blind_box_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/join_guard": {
         parameters: {
             query?: never;
@@ -2038,6 +2058,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/miniapp/blind_boxes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Blind Boxes
+         * @description 查询盲盒的概率与本人打开过的盲盒
+         */
+        get: operations["list_blind_boxes_api_miniapp_blind_boxes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/blind_boxes/{box_id}/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Blind Box Code
+         * @description 查看本人开出的激活码
+         */
+        get: operations["read_blind_box_code_api_miniapp_blind_boxes__box_id__code_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/blind_boxes/{box_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retry Blind Box
+         * @description 重新发放中断的奖品
+         */
+        post: operations["retry_blind_box_api_miniapp_blind_boxes__box_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/blind_boxes/{box_id}/delivered": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Blind Box Delivered
+         * @description 核对后标记为已发放
+         */
+        post: operations["mark_blind_box_delivered_api_miniapp_blind_boxes__box_id__delivered_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/trash_guides": {
         parameters: {
             query?: never;
@@ -2433,6 +2533,126 @@ export interface components {
             /** Root Folder */
             root_folder: string;
         };
+        /**
+         * BlindBoxConfigDto
+         * @description 盲盒的设置
+         */
+        BlindBoxConfigDto: {
+            /** Enabled */
+            enabled: boolean;
+            /** Price */
+            price: number;
+            /** Daily Limit */
+            daily_limit: number;
+            /** Keep Minutes */
+            keep_minutes: number;
+            /** Prizes */
+            prizes: components["schemas"]["BoxPrizeDto"][];
+        };
+        /**
+         * BlindBoxDto
+         * @description 本人打开过的盲盒
+         */
+        BlindBoxDto: {
+            /** Id */
+            id: number;
+            /** Label */
+            label: string;
+            /** Price */
+            price: number;
+            status: components["schemas"]["BoxStatus"];
+            /** Detail */
+            detail: string;
+            /** Has Code */
+            has_code: boolean;
+            /**
+             * Opened At
+             * Format: date-time
+             */
+            opened_at: string;
+        };
+        /**
+         * BlindBoxFailureDto
+         * @description 等待管理员核对的奖品
+         */
+        BlindBoxFailureDto: {
+            /** Id */
+            id: number;
+            /** User Id */
+            user_id: number;
+            /** Name */
+            name: string;
+            /** Label */
+            label: string;
+            /** Detail */
+            detail: string;
+            /**
+             * Opened At
+             * Format: date-time
+             */
+            opened_at: string;
+        };
+        /**
+         * BlindBoxesResponse
+         * @description 盲盒页
+         */
+        BlindBoxesResponse: {
+            /** Refusal */
+            refusal: string;
+            /** Price */
+            price: number;
+            /** Daily Limit */
+            daily_limit: number;
+            /** Opened Today */
+            opened_today: number;
+            /** Score */
+            score: number;
+            /** Odds */
+            odds: components["schemas"]["BoxOddsDto"][];
+            /** Items */
+            items: components["schemas"]["BlindBoxDto"][];
+            /** Failures */
+            failures: components["schemas"]["BlindBoxFailureDto"][];
+        };
+        /**
+         * BoxOddsDto
+         * @description 一种内容对当前成员的概率
+         */
+        BoxOddsDto: {
+            /** Label */
+            label: string;
+            /** Percent */
+            percent: number;
+            /** Unavailable */
+            unavailable: string;
+        };
+        /**
+         * BoxPrizeDto
+         * @description 盲盒里的一种内容；数量在范围内随机
+         */
+        BoxPrizeDto: {
+            kind: components["schemas"]["BoxPrizeKind"];
+            /** Weight */
+            weight: number;
+            /** Min Amount */
+            min_amount: number;
+            /** Max Amount */
+            max_amount: number;
+            /** Server Id */
+            server_id: number | null;
+        };
+        /**
+         * BoxPrizeKind
+         * @description 盲盒的内容；与抽奖相同的奖品使用同样的值
+         * @enum {string}
+         */
+        BoxPrizeKind: "points" | "signup_code" | "renew_code" | "extend" | "traffic" | "empty" | "penalty";
+        /**
+         * BoxStatus
+         * @description 盲盒的状态
+         * @enum {string}
+         */
+        BoxStatus: "waiting" | "delivering" | "opened" | "failed" | "refunded";
         /**
          * ChangeScoreDto
          * @description 修改积分请求
@@ -4818,7 +5038,7 @@ export interface components {
          * @description 积分变动原因；退回的积分沿用扣除时的原因，变动量为正
          * @enum {string}
          */
-        ScoreReason: "checkin" | "lucky_checkin" | "chat" | "game" | "admin" | "warning" | "register" | "renew" | "generate_code" | "traffic_pack" | "request" | "rename" | "red_packet" | "red_packet_send" | "lottery";
+        ScoreReason: "checkin" | "lucky_checkin" | "chat" | "game" | "admin" | "warning" | "register" | "renew" | "generate_code" | "traffic_pack" | "request" | "rename" | "red_packet" | "red_packet_send" | "lottery" | "blind_box" | "blind_box_prize";
         /**
          * ScoreRecordDto
          * @description 一条积分明细
@@ -5872,6 +6092,7 @@ export interface components {
              */
             subtitle_daily_mb: number;
             giveaways: components["schemas"]["GiveawayConfigDto"];
+            blind_box: components["schemas"]["BlindBoxConfigDto"];
             /**
              * Account Delete Grace Days
              * @default 7
@@ -6653,6 +6874,11 @@ export interface components {
              * @default false
              */
             show_lotteries: boolean;
+            /**
+             * Show Blind Boxes
+             * @default false
+             */
+            show_blind_boxes: boolean;
         };
         /**
          * UserLookupAccountDto
@@ -7126,6 +7352,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["GiveawayConfigDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_blind_box_config_endpoint_api_settings_system_blind_box_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BlindBoxConfigDto"];
             };
         };
         responses: {
@@ -10515,6 +10776,136 @@ export interface operations {
             };
             path: {
                 winner_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_blind_boxes_api_miniapp_blind_boxes_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlindBoxesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_blind_box_code_api_miniapp_blind_boxes__box_id__code_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                box_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrizeCodeDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_blind_box_api_miniapp_blind_boxes__box_id__retry_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                box_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_blind_box_delivered_api_miniapp_blind_boxes__box_id__delivered_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                box_id: number;
             };
             cookie?: never;
         };

@@ -26,6 +26,7 @@ from core.crontab import CrontabError, normalize_crontab
 from core.database import get_db
 from core.telegram_manager import TelethonClientWarper
 from core.time_utils import get_configured_timezone, utc_now
+from models.blind_boxes import BlindBoxConfigDto
 from models.events import (
     ADMIN_DM_ALLOWED_CATEGORIES,
     DEFAULT_GLOBAL_ROUTE_TARGETS,
@@ -273,6 +274,7 @@ async def get_system_config(request: Request, session: AsyncSession = Depends(ge
         "subtitle_formats": repo.get_subtitle_formats(),
         **repo.get_subtitle_limits(),
         "giveaways": repo.get_giveaway_config(),
+        "blind_box": repo.get_blind_box_config(),
         **policy_cfg,
         **ops_cfg,
         **watch_time_cfg,
@@ -459,6 +461,25 @@ async def update_giveaway_config_endpoint(
         payload
     )
     return {"success": True, "key": "giveaways", "message": result.message}
+
+
+@router.post(
+    "/system/blind_box",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=ToggleResponse,
+)
+async def update_blind_box_config_endpoint(
+    request: Request,
+    payload: BlindBoxConfigDto,
+    session: AsyncSession = Depends(get_db),
+):
+    """更新盲盒的价格、次数与内容"""
+    result = await SettingsServices(request.app, session).update_blind_box_config(
+        payload
+    )
+    if not result.success:
+        raise HTTPException(status_code=400, detail=result.message)
+    return {"success": True, "key": "blind_box", "message": result.message}
 
 
 async def _read_join_guard(client: TelethonClientWarper) -> JoinGuardDto:

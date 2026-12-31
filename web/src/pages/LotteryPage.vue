@@ -4,12 +4,13 @@ import { call } from '@/api/client'
 import type { LotteryWinner } from '@/api/types'
 import AppCell from '@/components/AppCell.vue'
 import AppSection from '@/components/AppSection.vue'
+import PrizeRow from '@/components/PrizeRow.vue'
 import StateView from '@/components/StateView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useAction } from '@/lib/action'
 import { confirmDialog, showResult } from '@/lib/feedback'
 import { formatDateTime } from '@/lib/format'
-import { AUDIENCES, LOTTERY_STATUS, PRIZE_STATUS } from '@/lib/giveaways'
+import { AUDIENCES, LOTTERY_STATUS } from '@/lib/giveaways'
 import { createResource } from '@/lib/resource'
 import { openLink } from '@/lib/telegram'
 
@@ -67,21 +68,13 @@ async function finish(action: 'draw' | 'cancel') {
   })
 }
 
-async function handlePrize(winner: LotteryWinner, action: 'retry' | 'delivered') {
-  const isRetry = action === 'retry'
-  const isConfirmed = await confirmDialog({
-    title: isRetry ? '重新发放这份奖品？' : '标记为已发放？',
-    message: isRetry
-      ? `会再次给 ${winner.name} 发放「${winner.prize_label}」。请先确认对方还没有收到。`
-      : `表示您已经把「${winner.prize_label}」交给 ${winner.name}，程序不会再发放。`,
-    confirmText: isRetry ? '重新发放' : '已发放',
-  })
-  if (!isConfirmed) return
-  await run(`${action}-${winner.id}`, async () => {
+function handlePrize(winner: LotteryWinner, action: 'retry' | 'delivered') {
+  void run(`${action}-${winner.id}`, async () => {
     try {
-      const path = isRetry
-        ? ('/api/miniapp/lottery_prizes/{winner_id}/retry' as const)
-        : ('/api/miniapp/lottery_prizes/{winner_id}/delivered' as const)
+      const path =
+        action === 'retry'
+          ? ('/api/miniapp/lottery_prizes/{winner_id}/retry' as const)
+          : ('/api/miniapp/lottery_prizes/{winner_id}/delivered' as const)
       const result = await call('post', path, { path: { winner_id: winner.id } })
       showResult(result.message, '已处理')
     } finally {
@@ -134,35 +127,17 @@ async function handlePrize(winner: LotteryWinner, action: 'retry' | 'delivered')
 
       <AppSection v-if="lottery.status === 'finished'" title="中奖名单">
         <StateView v-if="!lottery.winners.length" empty="没有人中奖" />
-        <div v-for="winner in lottery.winners" :key="winner.id" class="winner">
-          <div class="winner__head">
-            <span class="winner__name">{{ winner.name }}<strong v-if="winner.is_me">（我）</strong></span>
-            <StatusBadge v-if="winner.status" :tone="PRIZE_STATUS[winner.status].tone">
-              {{ PRIZE_STATUS[winner.status].label }}
-            </StatusBadge>
-          </div>
-          <p class="winner__prize">{{ winner.prize_label }}</p>
-          <p v-if="winner.detail" class="winner__prize">{{ winner.detail }}</p>
-          <div v-if="winner.status === 'manual' || winner.status === 'failed'" class="winner__actions">
-            <button
-              v-if="winner.status === 'failed'"
-              type="button"
-              class="text-button"
-              :disabled="busy !== null"
-              @click="handlePrize(winner, 'retry')"
-            >
-              重新发放
-            </button>
-            <button
-              type="button"
-              class="text-button"
-              :disabled="busy !== null"
-              @click="handlePrize(winner, 'delivered')"
-            >
-              标记为已发放
-            </button>
-          </div>
-        </div>
+        <PrizeRow
+          v-for="winner in lottery.winners"
+          :key="winner.id"
+          :name="winner.name"
+          :label="winner.prize_label"
+          :detail="winner.detail"
+          :status="winner.status"
+          :is-me="winner.is_me"
+          :disabled="busy !== null"
+          @handle="handlePrize(winner, $event)"
+        />
       </AppSection>
 
       <AppSection v-if="lottery.is_admin && (lottery.status === 'active' || lottery.status === 'drawing')">
@@ -187,32 +162,3 @@ async function handlePrize(winner: LotteryWinner, action: 'retry' | 'delivered')
     </template>
   </main>
 </template>
-
-<style scoped>
-.winner {
-  padding: 12px var(--cell-x);
-}
-
-.winner__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.winner__name {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.winner__prize {
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: 0.875rem;
-}
-
-.winner__actions {
-  display: flex;
-  gap: 20px;
-}
-</style>

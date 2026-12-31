@@ -18,6 +18,7 @@ from core.economy_policy import (
     DEFAULT_TRAFFIC_PACK_SIZE_GIB,
     DEFAULT_TRAFFIC_PACK_UNIT_BYTES,
 )
+from models.blind_boxes import BlindBoxConfigDto
 from models.events import (
     ADMIN_DM_ALLOWED_CATEGORIES,
     GLOBAL_ROUTE_CATEGORIES,
@@ -396,6 +397,7 @@ class SystemConfigResponse(BaseModel):
     subtitle_daily_uploads: int = 20
     subtitle_daily_mb: int = 200
     giveaways: GiveawayConfigDto
+    blind_box: BlindBoxConfigDto
     account_delete_grace_days: int = 7
     account_renew_advance_days: int = 7
     request_expire_days: int = 7
@@ -1129,6 +1131,7 @@ class UserInfoDto(BaseModel):
     leaderboards: list[LeaderboardBoard] = []
     show_red_packets: bool = False
     show_lotteries: bool = False
+    show_blind_boxes: bool = False
 
 
 class TrafficPackRedeemDto(BaseModel):

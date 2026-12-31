@@ -56,7 +56,7 @@ from services.giveaways.common import (
     target_chat,
     target_topic,
 )
-from services.giveaways.prizes import INTERRUPTED, PrizeDelivery
+from services.giveaways.prizes import INTERRUPTED, PrizeDelivery, describe_prize
 from services.notification_service import NotificationService
 from services.result import Result
 from services.reward_service import CommunityRewardService
@@ -156,11 +156,12 @@ class LotteryService:
     async def _build_prize(self, item: LotteryPrizeInput) -> LotteryPrize | str:
         """检查奖品当前能否发放，并生成群里显示的名称。"""
         server_id = None
+        is_custom = item.kind == PrizeKind.CUSTOM
+        label = item.name if is_custom else describe_prize(item.kind, item.amount)
         match item.kind:
             case PrizeKind.POINTS:
                 if not ConfigRepository.is_points_enabled_from_cache():
                     return "积分功能已关闭，不能用积分作奖品。"
-                label = f"{item.amount} 积分"
             case PrizeKind.SIGNUP_CODE | PrizeKind.RENEW_CODE:
                 server = await ServerRepository(self.session).get_by_id(
                     item.server_id or 0
@@ -172,16 +173,10 @@ class LotteryService:
                 ):
                     return "激活码所属的媒体服务器不存在或已停用。"
                 server_id = server.id
-                name = "注册码" if item.kind == PrizeKind.SIGNUP_CODE else "续期码"
-                label = f"{server.name} {name}"
-            case PrizeKind.EXTEND:
-                label = f"延长有效期 {item.amount} 天"
+                label = describe_prize(item.kind, 0, server_name=server.name)
             case PrizeKind.TRAFFIC:
                 if not await ConfigRepository(self.session).is_traffic_enabled():
                     return "流量统计已关闭，不能用流量包作奖品。"
-                label = f"流量包 {item.amount / 100:g} 份"
-            case PrizeKind.CUSTOM:
-                label = item.name
         return LotteryPrize(
             kind=item.kind,
             label=label[:128],

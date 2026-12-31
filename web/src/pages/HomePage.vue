@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   Megaphone,
   MessageSquareWarning,
+  Package,
   ReceiptText,
   Settings,
   Trophy,
@@ -189,6 +190,7 @@ function redeem(mediaName?: string) {
         <AppCell v-if="user.leaderboards?.length" to="/leaderboards" :icon="Trophy" title="榜单" />
         <AppCell v-if="user.show_red_packets" to="/red-packets" :icon="WalletCards" title="红包" />
         <AppCell v-if="user.show_lotteries" to="/lotteries" :icon="Gift" title="抽奖" />
+        <AppCell v-if="user.show_blind_boxes" to="/blind-boxes" :icon="Package" title="盲盒" />
         <AppCell v-if="user.is_admin" to="/overview" :icon="LayoutDashboard" title="运营概览" />
         <AppCell v-if="user.is_admin" to="/users" :icon="UserSearch" title="查找用户" />
       </AppSection>

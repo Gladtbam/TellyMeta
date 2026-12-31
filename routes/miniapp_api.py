@@ -78,6 +78,7 @@ from services.accounts.media_name import MEDIA_NAME_REQUIRED
 from services.accounts.moderation import AccountModeration
 from services.external_accounts import is_account_unavailable
 from services.game_service import GameService
+from services.giveaways.blind_boxes import BlindBoxService
 from services.giveaways.red_packets import RedPacketService
 from services.leaderboard_service import LeaderboardService
 from services.notification_renderer import SelfActionReceiptPayload
@@ -316,6 +317,7 @@ def _build_user_info_dto(
     leaderboards: Sequence[LeaderboardBoard] = (),
     show_red_packets: bool = False,
     show_lotteries: bool = False,
+    show_blind_boxes: bool = False,
 ) -> UserInfoDto:
     """将 ``UserService.get_user_info_data`` 结果统一转换为 ``UserInfoDto``。
 
@@ -329,6 +331,7 @@ def _build_user_info_dto(
         leaderboards: 当前用户可以查看的榜单。
         show_red_packets: 是否显示红包入口。
         show_lotteries: 是否显示抽奖入口。
+        show_blind_boxes: 是否显示盲盒入口。
 
     Returns:
         可直接序列化的 ``UserInfoDto`` 实例。
@@ -483,6 +486,7 @@ def _build_user_info_dto(
         leaderboards=list(leaderboards),
         show_red_packets=show_red_packets,
         show_lotteries=show_lotteries,
+        show_blind_boxes=show_blind_boxes,
     )
 
 
@@ -531,6 +535,8 @@ async def get_my_info(
             and await RedPacketService(request.app, session).is_visible_to(user_id),
             show_lotteries=is_group_member
             and (is_admin or await LotteryRepository(session).has_any()),
+            show_blind_boxes=is_group_member
+            and await BlindBoxService(request.app, session).is_visible_to(user_id),
         )
 
     except Exception as e:  # pylint: disable=broad-exception-caught

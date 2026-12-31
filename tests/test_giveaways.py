@@ -2,7 +2,6 @@
 
 import asyncio
 from collections import Counter
-from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -10,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
-from sqlalchemy import NullPool, func, select, update
+from sqlalchemy import NullPool, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from telethon.tl.types import ChannelParticipantBanned, ChatBannedRights, PeerUser
 
@@ -43,42 +42,22 @@ from services.giveaways import common
 from services.giveaways.lotteries import LotteryService
 from services.giveaways.prizes import INTERRUPTED
 from services.giveaways.red_packets import RedPacketService, split_points
-from services.notification_service import NotificationService
 from services.result import Result
 from services.settings_service import SettingsServices
 from tests.deployment import Deployment
+from tests.giveaways import (
+    ADMIN,
+    MEMBERS,
+    SENDER,
+    Dms,
+    cards,
+    click,
+    fetch,
+    fetch_all,
+    scores,
+    total_score,
+)
 from tests.support import AppEnv, login
-
-ADMIN, SENDER = 42, 5
-MEMBERS = range(100, 110)
-
-type Dms = dict[int, list[str]]
-
-
-@pytest.fixture(autouse=True)
-def instant_cards(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(common, "CARD_INTERVAL", 0.0)
-
-
-@pytest.fixture
-def dms(monkeypatch: pytest.MonkeyPatch) -> Dms:
-    """记录 Bot 私聊发出的内容。"""
-    sent: Dms = {}
-
-    async def deliver(_self: Any, *, user_id: int, message: str, **_: Any) -> Any:
-        sent.setdefault(user_id, []).append(message)
-        return True, None
-
-    monkeypatch.setattr(NotificationService, "deliver_direct_dm", deliver)
-    return sent
-
-
-@pytest.fixture
-async def group(env: AppEnv) -> AppEnv:
-    """有一名管理员、一名发送者与十名成员的群。"""
-    env.app.state.admin_ids = {ADMIN}
-    await env.add_user(ADMIN, SENDER, *MEMBERS, score=100)
-    return env
 
 
 async def configure(env: AppEnv, **changes: Any) -> None:
@@ -109,35 +88,6 @@ async def close(env: AppEnv, user_id: int) -> Result:
         result = await RedPacketService(env.app, session).close(1, user_id)
     await env.settle()
     return result
-
-
-async def fetch(model: Any, key: Any = 1) -> Any:
-    async with async_session() as session:
-        return await session.get(model, key)
-
-
-async def fetch_all(model: Any) -> list[Any]:
-    async with async_session() as session:
-        return list(await session.scalars(select(model)))
-
-
-async def scores(*user_ids: int) -> list[int]:
-    return [(await fetch(TelegramUser, user_id)).score for user_id in user_ids]
-
-
-async def total_score() -> int:
-    async with async_session() as session:
-        return await session.scalar(select(func.sum(TelegramUser.score))) or 0
-
-
-def cards(env: AppEnv, name: str) -> list[tuple[str, Any]]:
-    """返回群里发送或编辑的内容与按钮。"""
-    index = 1 if name == "send_message" else 2
-    return [
-        (args[index], kwargs.get("buttons"))
-        for call, args, kwargs in env.telegram.calls
-        if call == name
-    ]
 
 
 def mute(monkeypatch: pytest.MonkeyPatch, env: AppEnv, **states: Any) -> None:
@@ -398,19 +348,6 @@ async def test_card_updates_are_merged(group: AppEnv, monkeypatch: pytest.Monkey
     updates = cards(group, "edit_message")
     assert len(updates) <= 4
     assert "已抢 10/10" in updates[-1][0]
-
-
-async def click(
-    handler: Callable[..., Awaitable[None]], env: AppEnv, user_id: int, item_id: int = 1
-) -> str:
-    event = SimpleNamespace(
-        sender_id=user_id,
-        pattern_match=SimpleNamespace(group=lambda _index: str(item_id).encode()),
-        answer=AsyncMock(),
-    )
-    await handler(env.app, event)
-    event.answer.assert_awaited_once()
-    return event.answer.await_args.args[0]
 
 
 async def test_group_buttons(group: AppEnv):

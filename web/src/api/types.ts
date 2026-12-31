@@ -56,6 +56,9 @@ export type LotteryWinner = Schemas['LotteryWinnerDto']
 export type GiveawayAudience = Lottery['audience']
 export type PrizeKind = Schemas['LotteryPrizeInput']['kind']
 export type PrizeStatus = LotteryWin['status']
+export type BlindBox = Schemas['BlindBoxDto']
+export type BoxPrize = Schemas['BoxPrizeDto']
+export type BoxPrizeKind = BoxPrize['kind']
 
 /** 该接口在后端返回未声明模型的字典，类型在此手工维护。 */
 export interface ArrResources {

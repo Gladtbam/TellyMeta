@@ -23,6 +23,7 @@ from services.games.common import (
     extract_message_topic_id,
     get_or_create_chat_drop_state,
 )
+from services.giveaways.blind_boxes import is_open as is_blind_box_open
 from services.group_filter import current_rules
 from services.score_service import (
     MessageTrackingState,
@@ -90,6 +91,10 @@ def _get_visible_help_lines_and_commands() -> tuple[list[str], set[str]]:
     if checkin_enabled:
         lines.append("/checkin - 签到")
         known_commands.add("checkin")
+    if is_blind_box_open():
+        price = ConfigRepository.get_blind_box_config().price
+        lines.append(f"/box - 花 {price} 积分开盲盒")
+        known_commands.add("box")
 
     lines.extend(
         [

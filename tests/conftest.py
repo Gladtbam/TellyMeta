@@ -51,8 +51,11 @@ from core import media_utils  # noqa: E402
 from core.database import async_engine, async_session  # noqa: E402
 from repositories.config_repo import ConfigRepository  # noqa: E402
 from services import notification_service, verification_service  # noqa: E402
+from services.giveaways import common  # noqa: E402
 from services.notification_renderer import NotificationRenderer  # noqa: E402
+from services.notification_service import NotificationService  # noqa: E402
 from tests.deployment import Deployment  # noqa: E402
+from tests.giveaways import ADMIN, MEMBERS, SENDER, Dms  # noqa: E402
 from tests.support import AppEnv, SentNotification, open_app_env  # noqa: E402
 
 
@@ -159,3 +162,30 @@ def new_deployment(
 @pytest.fixture
 def deployment(new_deployment: Callable[[], Deployment]) -> Deployment:
     return new_deployment()
+
+
+@pytest.fixture
+def instant_cards(monkeypatch: pytest.MonkeyPatch) -> None:
+    """更新群里的卡片时不等待。"""
+    monkeypatch.setattr(common, "CARD_INTERVAL", 0.0)
+
+
+@pytest.fixture
+def dms(monkeypatch: pytest.MonkeyPatch) -> Dms:
+    """记录 Bot 私聊发出的内容。"""
+    sent: Dms = {}
+
+    async def deliver(_self: Any, *, user_id: int, message: str, **_: Any) -> Any:
+        sent.setdefault(user_id, []).append(message)
+        return True, None
+
+    monkeypatch.setattr(NotificationService, "deliver_direct_dm", deliver)
+    return sent
+
+
+@pytest.fixture
+async def group(env: AppEnv, instant_cards: None) -> AppEnv:
+    """有一名管理员、一名发送者与十名成员的群。"""
+    env.app.state.admin_ids = {ADMIN}
+    await env.add_user(ADMIN, SENDER, *MEMBERS, score=100)
+    return env

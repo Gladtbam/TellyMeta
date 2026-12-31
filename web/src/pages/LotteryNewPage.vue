@@ -12,9 +12,7 @@ import TextField from '@/components/TextField.vue'
 import { showResult } from '@/lib/feedback'
 import { useForm } from '@/lib/form'
 import { hoursLaterInput } from '@/lib/format'
-import { AUDIENCES, maxLength, needsAccount, needsServer, PRIZE_KINDS } from '@/lib/giveaways'
-import { SERVER_TYPE_LABELS } from '@/lib/server'
-import { settings } from '@/stores/settings'
+import { AUDIENCES, maxLength, needsAccount, needsServer, PRIZE_KINDS, useCodeServers } from '@/lib/giveaways'
 
 const MAX_PRIZES = 10
 
@@ -27,16 +25,7 @@ interface PrizeForm {
 }
 
 const router = useRouter()
-const { servers } = settings
-void servers.load()
-const serverOptions = computed(() =>
-  (servers.data.value ?? [])
-    .filter(({ server_type: type, is_enabled }) => is_enabled && (type === 'emby' || type === 'jellyfin'))
-    .map(({ id, name, server_type }) => ({
-      value: id,
-      label: `${name}（${SERVER_TYPE_LABELS[server_type] ?? server_type}）`,
-    })),
-)
+const serverOptions = useCodeServers()
 const kindOptions = computed(() =>
   Object.entries(PRIZE_KINDS)
     .map(([value, { label }]) => ({ value: value as PrizeKind, label }))

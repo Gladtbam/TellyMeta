@@ -1,11 +1,13 @@
 from typing import Any, ClassVar, TypedDict
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.crontab import CrontabError, normalize_crontab
 from core.crypto import decrypt_secret, encrypt_secret
 from core.economy_policy import evaluate_points_discount
+from models.blind_boxes import DEFAULT_BLIND_BOX_CONFIG, BlindBoxConfigDto
 from models.giveaways import GiveawayConfigDto
 from models.orm import BotConfiguration
 
@@ -151,6 +153,8 @@ class ConfigRepository:
     KEY_RED_PACKET_MIN_SHARES = "giveaway:red_packet_min_shares"
     KEY_RED_PACKET_EXPIRE_HOURS = "giveaway:red_packet_expire_hours"
     KEY_GIVEAWAY_TOPIC_ID = "giveaway:topic_id"
+    # 盲盒的全部设置，JSON 格式
+    KEY_BLIND_BOX = "blind_box:config"
     MAX_WELCOME_KEEP_MINUTES = 1440
     KEY_ACCOUNT_DELETE_GRACE_DAYS = "policy:account_delete_grace_days"
     KEY_ACCOUNT_RENEW_ADVANCE_DAYS = "policy:account_renew_advance_days"
@@ -960,6 +964,16 @@ class ConfigRepository:
             red_packet_expire_hours=number(cls.KEY_RED_PACKET_EXPIRE_HOURS, 24),
             giveaway_topic_id=number(cls.KEY_GIVEAWAY_TOPIC_ID, 0),
         )
+
+    @classmethod
+    def get_blind_box_config(cls) -> BlindBoxConfigDto:
+        """从缓存读取盲盒的设置；没有设置过时返回默认值。"""
+        try:
+            return BlindBoxConfigDto.model_validate_json(
+                cls.cache.get(cls.KEY_BLIND_BOX, "")
+            )
+        except ValidationError:
+            return DEFAULT_BLIND_BOX_CONFIG
 
     @staticmethod
     def _parse_hhmm(raw: str | None, default: str) -> str:

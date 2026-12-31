@@ -1,4 +1,4 @@
-"""发放抽奖的奖品，保证同一份奖品不会发两次。"""
+"""奖品的名称与发放；抽奖的同一份奖品不会发两次。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local, utc_now
 from models.giveaways import CODE_PRIZES, PrizeCodeDto
-from models.orm import ActiveCode, PrizeKind, PrizeStatus, ScoreReason
+from models.orm import (
+    ActiveCode,
+    PrizeKind,
+    PrizeStatus,
+    ScoreReason,
+    ServerInstance,
+)
 from repositories.code_repo import CodeRepository
 from repositories.lottery_repo import LotteryRepository, Win
 from repositories.score_repo import ScoreRepository
@@ -23,9 +29,10 @@ from services.notification_service import NotificationService
 from services.reward_service import CommunityRewardService, GrantedReward
 
 INTERRUPTED = "发放中断，请先核对该成员的媒体账号，再决定是否重新发放"
-_UNAVAILABLE = "没有可以发放的媒体账号，或媒体服务器暂时异常"
+UNAVAILABLE = "没有可以发放的媒体账号，或媒体服务器暂时异常"
 _SERVER_GONE = "媒体服务器已停用或删除"
-_LOG_CONTEXT = "抽奖奖品恢复媒体账号"
+_CODE_NAMES = {PrizeKind.SIGNUP_CODE: "注册码", PrizeKind.RENEW_CODE: "续期码"}
+_CODE_TYPES = {PrizeKind.SIGNUP_CODE: "signup", PrizeKind.RENEW_CODE: "renew"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,10 +60,90 @@ class _Prize:
         )
 
 
-def describe_code(code: ActiveCode, server_name: str) -> str:
+def describe_prize(
+    kind: str, low: int, high: int | None = None, *, server_name: str = ""
+) -> str:
+    """返回奖品的名称。
+
+    Args:
+        kind: 奖品类型。
+        low: 积分数、延长的天数，或相对单份流量包的百分比。
+        high: 数量随机时的上限；缺省表示数量固定。
+        server_name: 激活码所属的媒体服务器。
+    """
+    if kind in CODE_PRIZES:
+        return f"{server_name} {_CODE_NAMES[PrizeKind(kind)]}"
+    scale = 100 if kind == PrizeKind.TRAFFIC else 1
+    amount = f"{low / scale:g}" if scale > 1 else str(low)
+    if high is not None and high != low:
+        amount += f"～{high / scale:g}" if scale > 1 else f"～{high}"
+    if kind == PrizeKind.EXTEND:
+        return f"延长有效期 {amount} 天"
+    if kind == PrizeKind.TRAFFIC:
+        return f"流量包 {amount} 份"
+    return f"{amount} 积分"
+
+
+async def create_code(session: AsyncSession, kind: str, server: ServerInstance) -> int:
+    """在当前事务中创建一个激活码，返回编号，由调用方提交。"""
+    code = await CodeRepository(session).add(
+        _CODE_TYPES[PrizeKind(kind)], server.code_expiry_days, server.id
+    )
+    return code.id
+
+
+async def grant_to_account(
+    app: FastAPI,
+    session: AsyncSession,
+    user_id: int,
+    kind: str,
+    amount: int,
+    *,
+    log_context: str,
+) -> GrantedReward | None:
+    """延长成员的媒体账号，或发放流量包；会自行提交事务。
+
+    Returns:
+        没有可以发放的账号，或媒体服务器异常而没有生效时返回 ``None``。
+    """
+    service = CommunityRewardService(app, session)
+    eligibility = await service.collect_eligibility(user_id)
+    if kind == PrizeKind.EXTEND:
+        return await service.grant_extend(
+            eligibility, extend_days=amount, log_context=log_context
+        )
+    return await service.grant_traffic_pack(
+        eligibility, traffic_pack_ratio=amount / 100, log_context=log_context
+    )
+
+
+async def _describe_code(session: AsyncSession, code: ActiveCode) -> str:
     """激活码的说明，不含激活码本身。"""
+    server = await ServerRepository(session).get_by_id(code.server_id)
     name = "注册码" if code.type == "signup" else "续期码"
-    return f"{server_name} {name}，有效期至 {format_local(code.expires_at, '%Y-%m-%d')}"
+    expires = format_local(code.expires_at, "%Y-%m-%d")
+    return f"{server.name if server else ''} {name}，有效期至 {expires}"
+
+
+async def read_code(session: AsyncSession, code_id: int | None) -> PrizeCodeDto | str:
+    """返回激活码；不能使用时返回原因。调用方需要先确认激活码属于本人。"""
+    code = await session.get(ActiveCode, code_id) if code_id else None
+    if code is None:
+        return "没有找到您的激活码。"
+    if code.used_at is not None:
+        return "这个激活码已经使用过了。"
+    if code.expires_at <= utc_now():
+        return "这个激活码已经过期。"
+    return PrizeCodeDto(code=code.code, message=await _describe_code(session, code))
+
+
+async def render_code(session: AsyncSession, code: ActiveCode, page: str) -> list[str]:
+    """私聊消息中的激活码；``page`` 是能再次查看的小程序页面。"""
+    return [
+        TelegramMessage.escape_markdown(await _describe_code(session, code)),
+        f"代码：`{code.code}`",
+        f"请妥善保管，也可以在小程序「{page}」中再次查看。",
+    ]
 
 
 class PrizeDelivery:
@@ -98,17 +185,8 @@ class PrizeDelivery:
     async def read_code(self, winner_id: int, user_id: int) -> PrizeCodeDto | str:
         """返回本人抽中的激活码；不能领取时返回原因。"""
         wins = await self.repo.list_wins(winner_id=winner_id, user_id=user_id)
-        code_id = wins[0].winner.active_code_id if wins else None
-        code = await self.session.get(ActiveCode, code_id) if code_id else None
-        if code is None:
-            return "没有找到您的激活码。"
-        if code.used_at is not None:
-            return "这个激活码已经使用过了。"
-        if code.expires_at <= utc_now():
-            return "这个激活码已经过期。"
-        server = await ServerRepository(self.session).get_by_id(code.server_id)
-        return PrizeCodeDto(
-            code=code.code, message=describe_code(code, server.name if server else "")
+        return await read_code(
+            self.session, wins[0].winner.active_code_id if wins else None
         )
 
     async def _deliver_points(
@@ -139,13 +217,9 @@ class PrizeDelivery:
             return await self._finish(
                 prize, PrizeStatus.FAILED, expected=expected, detail=_SERVER_GONE
             )
-        code = await CodeRepository(self.session).add(
-            "signup" if prize.kind == PrizeKind.SIGNUP_CODE else "renew",
-            server.code_expiry_days,
-            server.id,
-        )
+        code_id = await create_code(self.session, prize.kind, server)
         return await self._finish(
-            prize, PrizeStatus.DELIVERED, expected=expected, active_code_id=code.id
+            prize, PrizeStatus.DELIVERED, expected=expected, active_code_id=code_id
         )
 
     async def _deliver_to_account(
@@ -160,9 +234,16 @@ class PrizeDelivery:
         ) is None:
             return None
         granted: GrantedReward | None = None
-        failure = _UNAVAILABLE
+        failure = UNAVAILABLE
         try:
-            granted = await self._grant_to_account(prize)
+            granted = await grant_to_account(
+                self.app,
+                self.session,
+                prize.user_id,
+                prize.kind,
+                prize.amount,
+                log_context="抽奖奖品恢复媒体账号",
+            )
         except Exception as exc:  # pylint: disable=broad-exception-caught
             await self.session.rollback()
             logger.exception("发放抽奖奖品 {} 失败: {}", prize.winner_id, exc)
@@ -172,19 +253,6 @@ class PrizeDelivery:
             PrizeStatus.DELIVERED if granted else PrizeStatus.FAILED,
             expected=(PrizeStatus.DELIVERING,),
             detail=granted.summary_text if granted else failure,
-        )
-
-    async def _grant_to_account(self, prize: _Prize) -> GrantedReward | None:
-        service = CommunityRewardService(self.app, self.session)
-        eligibility = await service.collect_eligibility(prize.user_id)
-        if prize.kind == PrizeKind.EXTEND:
-            return await service.grant_extend(
-                eligibility, extend_days=prize.amount, log_context=_LOG_CONTEXT
-            )
-        return await service.grant_traffic_pack(
-            eligibility,
-            traffic_pack_ratio=prize.amount / 100,
-            log_context=_LOG_CONTEXT,
         )
 
     async def _finish(
@@ -228,13 +296,7 @@ class PrizeDelivery:
         elif winner.status == PrizeStatus.MANUAL:
             lines.append("请等待管理员联系您发放。")
         elif code is not None:
-            server = await ServerRepository(self.session).get_by_id(code.server_id)
-            description = describe_code(code, server.name if server else "")
-            lines += [
-                TelegramMessage.escape_markdown(description),
-                f"代码：`{code.code}`",
-                "请妥善保管，也可以在小程序「抽奖」中再次查看。",
-            ]
+            lines += await render_code(self.session, code, "抽奖")
         elif winner.detail:
             lines.append(TelegramMessage.escape_markdown(winner.detail))
         else:

@@ -57,6 +57,8 @@ class ScoreReason(StrEnum):
     RED_PACKET = "red_packet"
     RED_PACKET_SEND = "red_packet_send"
     LOTTERY = "lottery"
+    BLIND_BOX = "blind_box"
+    BLIND_BOX_PRIZE = "blind_box_prize"
 
 
 class RegistrationMode(StrEnum):
@@ -1135,6 +1137,28 @@ class PrizeStatus(StrEnum):
     FAILED = "failed"
 
 
+class BoxPrizeKind(StrEnum):
+    """盲盒的内容；与抽奖相同的奖品使用同样的值"""
+
+    POINTS = "points"
+    SIGNUP_CODE = "signup_code"
+    RENEW_CODE = "renew_code"
+    EXTEND = "extend"
+    TRAFFIC = "traffic"
+    EMPTY = "empty"
+    PENALTY = "penalty"
+
+
+class BoxStatus(StrEnum):
+    """盲盒的状态"""
+
+    WAITING = "waiting"  # 已在群里发出，还没打开
+    DELIVERING = "delivering"
+    OPENED = "opened"
+    FAILED = "failed"  # 发放中断，等待管理员核对
+    REFUNDED = "refunded"  # 没能发放，已退回积分
+
+
 class _GroupGiveaway:
     """红包与抽奖共有的字段：参加资格、状态与群里的卡片"""
 
@@ -1265,3 +1289,28 @@ class LotteryWinner(Base):
     )
 
     __table_args__ = (UniqueConstraint("lottery_id", "user_id"),)
+
+
+class BlindBox(Base):
+    """成员请求的盲盒与开出的内容；没有打开的到期后删除"""
+
+    __tablename__ = "blind_boxes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    price: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # 群里的卡片；清理后为空
+    message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    opened_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    # 以下内容在打开时写入
+    kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    label: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    amount: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    detail: Mapped[str] = mapped_column(String(256), default="", nullable=False)
+    active_code_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("active_codes.id", ondelete="SET NULL"), nullable=True
+    )

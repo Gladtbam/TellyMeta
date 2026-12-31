@@ -25,6 +25,7 @@ OWN_COMMANDS = frozenset(
     {
         "ban",
         "bind",
+        "box",
         "cancel",
         "change",
         "chat_id",

@@ -159,19 +159,7 @@ class CardUpdater:
                 return
             chat_id, message_id, card = rendered
             self._updated_at[key] = time.monotonic()
-            try:
-                await self.app.state.telethon_client.edit_message(
-                    chat_id,
-                    message_id,
-                    card.text,
-                    buttons=card.markup,
-                    clear_buttons=card.button is None,
-                    link_preview=False,
-                )
-            except errors.MessageNotModifiedError:
-                pass
-            except TELEGRAM_ERRORS as exc:
-                logger.warning("更新群卡片 {} 失败: {}", key, exc)
+            await edit_in_group(self.app, chat_id, message_id, card)
         if card.button is None and key not in self._waiting:
             self._locks.pop(key, None)
             self._updated_at.pop(key, None)
@@ -202,6 +190,33 @@ async def send_to_group(
         logger.warning("发送群消息失败: {}", exc)
         return None
     return message.id
+
+
+async def edit_in_group(
+    app: FastAPI, chat_id: int, message_id: int, card: Card
+) -> None:
+    """更新群消息；内容没有变化或更新失败时不影响调用方。"""
+    try:
+        await app.state.telethon_client.edit_message(
+            chat_id,
+            message_id,
+            card.text,
+            buttons=card.markup,
+            clear_buttons=card.button is None,
+            link_preview=False,
+        )
+    except errors.MessageNotModifiedError:
+        pass
+    except TELEGRAM_ERRORS as exc:
+        logger.warning("更新群消息 {} 失败: {}", message_id, exc)
+
+
+async def delete_from_group(app: FastAPI, chat_id: int, message_id: int) -> None:
+    """删除群消息；删除失败时不影响调用方。"""
+    try:
+        await app.state.telethon_client.delete_messages(chat_id, [message_id])
+    except TELEGRAM_ERRORS as exc:
+        logger.warning("删除群消息 {} 失败: {}", message_id, exc)
 
 
 def schedule_once(
