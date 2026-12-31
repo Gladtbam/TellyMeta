@@ -9,6 +9,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from routes.giveaways_api import router as giveaways_router
 from routes.join_api import router as join_router
 from routes.member_services_api import router as member_services_router
 from routes.miniapp_api import router as miniapp_router
@@ -23,6 +24,7 @@ def main() -> None:
     app.include_router(miniapp_router)
     app.include_router(join_router)
     app.include_router(member_services_router)
+    app.include_router(giveaways_router)
     app.include_router(trash_guides_router)
     Path(sys.argv[1]).write_text(
         json.dumps(app.openapi(), ensure_ascii=False, indent=2), encoding="utf-8"

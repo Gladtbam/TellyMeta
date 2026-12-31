@@ -75,6 +75,12 @@ export function localInputToTimestamp(value: string): string {
   return Number.isFinite(ms) && ms > 0 ? String(Math.floor(ms / 1000)) : '0'
 }
 
+/** 当前时间之后若干小时的整点，作为 `<input type="datetime-local">` 的默认值。 */
+export function hoursLaterInput(hours: number): string {
+  const seconds = Math.floor(Date.now() / 3_600_000 + hours) * 3600
+  return timestampToLocalInput(seconds)
+}
+
 /** 解析以逗号、空白或换行分隔的正整数列表。 */
 export function parseIdList(raw: string): number[] {
   return raw

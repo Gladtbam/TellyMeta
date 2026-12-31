@@ -175,6 +175,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/system/giveaways": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Update Giveaway Config Endpoint
+         * @description 更新红包与抽奖的设置
+         */
+        post: operations["update_giveaway_config_endpoint_api_settings_system_giveaways_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/join_guard": {
         parameters: {
             query?: never;
@@ -1830,6 +1850,194 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/miniapp/red_packets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Red Packets
+         * @description 查询能否发红包，以及正在进行和与本人有关的红包
+         */
+        get: operations["list_red_packets_api_miniapp_red_packets_get"];
+        put?: never;
+        /**
+         * Send Red Packet
+         * @description 发红包
+         */
+        post: operations["send_red_packet_api_miniapp_red_packets_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/red_packets/{packet_id}/close": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close Red Packet
+         * @description 提前结束红包，退回没抢完的积分
+         */
+        post: operations["close_red_packet_api_miniapp_red_packets__packet_id__close_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/lotteries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Lotteries
+         * @description 查询抽奖与本人的奖品
+         */
+        get: operations["list_lotteries_api_miniapp_lotteries_get"];
+        put?: never;
+        /**
+         * Create Lottery
+         * @description 发起抽奖
+         */
+        post: operations["create_lottery_api_miniapp_lotteries_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/lotteries/{lottery_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Lottery
+         * @description 查询抽奖详情与中奖名单
+         */
+        get: operations["get_lottery_api_miniapp_lotteries__lottery_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/lotteries/{lottery_id}/draw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Draw Lottery Now
+         * @description 立即开奖
+         */
+        post: operations["draw_lottery_now_api_miniapp_lotteries__lottery_id__draw_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/lotteries/{lottery_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Lottery
+         * @description 取消抽奖
+         */
+        post: operations["cancel_lottery_api_miniapp_lotteries__lottery_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/lottery_prizes/{winner_id}/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Prize Code
+         * @description 查看本人抽中的激活码
+         */
+        get: operations["read_prize_code_api_miniapp_lottery_prizes__winner_id__code_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/lottery_prizes/{winner_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retry Prize
+         * @description 重新发放失败的奖品
+         */
+        post: operations["retry_prize_api_miniapp_lottery_prizes__winner_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/lottery_prizes/{winner_id}/delivered": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Prize Delivered
+         * @description 标记为已由管理员发放
+         */
+        post: operations["mark_prize_delivered_api_miniapp_lottery_prizes__winner_id__delivered_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/trash_guides": {
         parameters: {
             query?: never;
@@ -2832,6 +3040,34 @@ export interface components {
             auto_renew: boolean;
         };
         /**
+         * GiveawayAudience
+         * @description 谁可以抢红包或参加抽奖
+         * @enum {string}
+         */
+        GiveawayAudience: "all" | "media";
+        /**
+         * GiveawayConfigDto
+         * @description 红包与抽奖的设置
+         */
+        GiveawayConfigDto: {
+            /** Red Packet Members Can Send */
+            red_packet_members_can_send: boolean;
+            /** Red Packet Daily Points */
+            red_packet_daily_points: number;
+            /** Red Packet Min Shares */
+            red_packet_min_shares: number;
+            /** Red Packet Expire Hours */
+            red_packet_expire_hours: number;
+            /** Giveaway Topic Id */
+            giveaway_topic_id: number;
+        };
+        /**
+         * GiveawayStatus
+         * @description 红包与抽奖的状态
+         * @enum {string}
+         */
+        GiveawayStatus: "active" | "drawing" | "finished" | "expired" | "cancelled";
+        /**
          * GroupFilterConfigUpdateDto
          * @description 主群指令与消息名单更新请求；指令以空白或逗号分隔，消息每行一条
          */
@@ -3076,6 +3312,195 @@ export interface components {
              * @default 1
              */
             ai_concurrency: number;
+        };
+        /**
+         * LotteriesResponse
+         * @description 抽奖页
+         */
+        LotteriesResponse: {
+            /** Is Admin */
+            is_admin: boolean;
+            /** Items */
+            items: components["schemas"]["LotteryDto"][];
+            /** Wins */
+            wins: components["schemas"]["LotteryWinDto"][];
+        };
+        /**
+         * LotteryCreateDto
+         * @description 发起抽奖
+         */
+        LotteryCreateDto: {
+            title: components["schemas"]["ShortText"];
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** @default all */
+            audience: components["schemas"]["GiveawayAudience"];
+            /**
+             * Draw At
+             * Format: date-time
+             */
+            draw_at: string;
+            /**
+             * Max Entrants
+             * @default 0
+             */
+            max_entrants: number;
+            /** Prizes */
+            prizes: components["schemas"]["LotteryPrizeInput"][];
+        };
+        /**
+         * LotteryCreatedResponse
+         * @description 发起抽奖的结果
+         */
+        LotteryCreatedResponse: {
+            /** Id */
+            id: number;
+            /** Message */
+            message: string;
+        };
+        /**
+         * LotteryDetailDto
+         * @description 抽奖详情
+         */
+        LotteryDetailDto: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+            audience: components["schemas"]["GiveawayAudience"];
+            status: components["schemas"]["GiveawayStatus"];
+            /**
+             * Draw At
+             * Format: date-time
+             */
+            draw_at: string;
+            /** Ended At */
+            ended_at: string | null;
+            /** Max Entrants */
+            max_entrants: number;
+            /** Entrant Count */
+            entrant_count: number;
+            /** Has Joined */
+            has_joined: boolean;
+            /** Message Url */
+            message_url: string | null;
+            /** Prizes */
+            prizes: components["schemas"]["LotteryPrizeDto"][];
+            /** Is Admin */
+            is_admin: boolean;
+            /** Winners */
+            winners: components["schemas"]["LotteryWinnerDto"][];
+        };
+        /**
+         * LotteryDto
+         * @description 一次抽奖
+         */
+        LotteryDto: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+            audience: components["schemas"]["GiveawayAudience"];
+            status: components["schemas"]["GiveawayStatus"];
+            /**
+             * Draw At
+             * Format: date-time
+             */
+            draw_at: string;
+            /** Ended At */
+            ended_at: string | null;
+            /** Max Entrants */
+            max_entrants: number;
+            /** Entrant Count */
+            entrant_count: number;
+            /** Has Joined */
+            has_joined: boolean;
+            /** Message Url */
+            message_url: string | null;
+            /** Prizes */
+            prizes: components["schemas"]["LotteryPrizeDto"][];
+        };
+        /**
+         * LotteryPrizeDto
+         * @description 奖品名称与份数
+         */
+        LotteryPrizeDto: {
+            /** Label */
+            label: string;
+            /** Quantity */
+            quantity: number;
+        };
+        /**
+         * LotteryPrizeInput
+         * @description 一种奖品
+         */
+        LotteryPrizeInput: {
+            kind: components["schemas"]["PrizeKind"];
+            /** Quantity */
+            quantity: number;
+            /**
+             * Amount
+             * @default 0
+             */
+            amount: number;
+            /** Server Id */
+            server_id?: number | null;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+        };
+        /**
+         * LotteryWinDto
+         * @description 本人的一份奖品
+         */
+        LotteryWinDto: {
+            /** Id */
+            id: number;
+            /** Lottery Id */
+            lottery_id: number;
+            /** Lottery Title */
+            lottery_title: string;
+            /** Prize Label */
+            prize_label: string;
+            status: components["schemas"]["PrizeStatus"];
+            /** Detail */
+            detail: string;
+            /** Has Code */
+            has_code: boolean;
+            /**
+             * Won At
+             * Format: date-time
+             */
+            won_at: string;
+        };
+        /**
+         * LotteryWinnerDto
+         * @description 一名中奖者；发放状态仅管理员可见
+         */
+        LotteryWinnerDto: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Prize Label */
+            prize_label: string;
+            /** Is Me */
+            is_me: boolean;
+            status?: components["schemas"]["PrizeStatus"] | null;
+            /**
+             * Detail
+             * @default
+             */
+            detail: string;
         };
         /**
          * MediaAccountDto
@@ -4191,6 +4616,134 @@ export interface components {
             request_expire_days: number;
         };
         /**
+         * PrizeCodeDto
+         * @description 中奖者领取的激活码
+         */
+        PrizeCodeDto: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
+        /**
+         * PrizeKind
+         * @description 抽奖的奖品类型
+         * @enum {string}
+         */
+        PrizeKind: "points" | "signup_code" | "renew_code" | "extend" | "traffic" | "custom";
+        /**
+         * PrizeStatus
+         * @description 奖品的发放状态
+         * @enum {string}
+         */
+        PrizeStatus: "pending" | "delivering" | "delivered" | "manual" | "failed";
+        /**
+         * RedPacketClaimDto
+         * @description 一名成员抢到的积分
+         */
+        RedPacketClaimDto: {
+            /** Name */
+            name: string;
+            /** Points */
+            points: number;
+            /** Is Me */
+            is_me: boolean;
+            /**
+             * Claimed At
+             * Format: date-time
+             */
+            claimed_at: string;
+        };
+        /**
+         * RedPacketCreateDto
+         * @description 发红包
+         */
+        RedPacketCreateDto: {
+            /** Total Points */
+            total_points: number;
+            /** Shares */
+            shares: number;
+            /**
+             * Is Random
+             * @default true
+             */
+            is_random: boolean;
+            /** @default all */
+            audience: components["schemas"]["GiveawayAudience"];
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /**
+             * Is System
+             * @default false
+             */
+            is_system: boolean;
+        };
+        /**
+         * RedPacketDto
+         * @description 一个红包及其领取情况
+         */
+        RedPacketDto: {
+            /** Id */
+            id: number;
+            /** Sender Name */
+            sender_name: string;
+            /** Is System */
+            is_system: boolean;
+            /** Is Random */
+            is_random: boolean;
+            audience: components["schemas"]["GiveawayAudience"];
+            /** Note */
+            note: string;
+            status: components["schemas"]["GiveawayStatus"];
+            /** Total Points */
+            total_points: number;
+            /** Shares */
+            shares: number;
+            /** Claimed Count */
+            claimed_count: number;
+            /** Claimed Points */
+            claimed_points: number;
+            /** Can Close */
+            can_close: boolean;
+            /** Message Url */
+            message_url: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Claims */
+            claims: components["schemas"]["RedPacketClaimDto"][];
+        };
+        /**
+         * RedPacketsResponse
+         * @description 红包页
+         */
+        RedPacketsResponse: {
+            /** Is Admin */
+            is_admin: boolean;
+            /** Refusal */
+            refusal: string;
+            /** Score */
+            score: number;
+            /** Daily Left */
+            daily_left: number | null;
+            /** Min Shares */
+            min_shares: number;
+            /** Expire Hours */
+            expire_hours: number;
+            /** Items */
+            items: components["schemas"]["RedPacketDto"][];
+        };
+        /**
          * RequestLibraryDto
          * @description 可求片的媒体库
          */
@@ -4265,7 +4818,7 @@ export interface components {
          * @description 积分变动原因；退回的积分沿用扣除时的原因，变动量为正
          * @enum {string}
          */
-        ScoreReason: "checkin" | "lucky_checkin" | "chat" | "game" | "admin" | "warning" | "register" | "renew" | "generate_code" | "traffic_pack" | "request" | "rename";
+        ScoreReason: "checkin" | "lucky_checkin" | "chat" | "game" | "admin" | "warning" | "register" | "renew" | "generate_code" | "traffic_pack" | "request" | "rename" | "red_packet" | "red_packet_send" | "lottery";
         /**
          * ScoreRecordDto
          * @description 一条积分明细
@@ -4878,6 +5431,7 @@ export interface components {
             servers: components["schemas"]["ServerStatusDto"][];
             announcement: components["schemas"]["AnnouncementDto"] | null;
         };
+        ShortText: string;
         SizeValue: number;
         /**
          * SubtitleConfigUpdateDto
@@ -5317,6 +5871,7 @@ export interface components {
              * @default 200
              */
             subtitle_daily_mb: number;
+            giveaways: components["schemas"]["GiveawayConfigDto"];
             /**
              * Account Delete Grace Days
              * @default 7
@@ -6088,6 +6643,16 @@ export interface components {
              * @default []
              */
             leaderboards: ("points" | "watch_time" | "checkin" | "games")[];
+            /**
+             * Show Red Packets
+             * @default false
+             */
+            show_red_packets: boolean;
+            /**
+             * Show Lotteries
+             * @default false
+             */
+            show_lotteries: boolean;
         };
         /**
          * UserLookupAccountDto
@@ -6526,6 +7091,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SubtitleConfigUpdateDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_giveaway_config_endpoint_api_settings_system_giveaways_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GiveawayConfigDto"];
             };
         };
         responses: {
@@ -9564,6 +10164,369 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserLookupResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_red_packets_api_miniapp_red_packets_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RedPacketsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    send_red_packet_api_miniapp_red_packets_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RedPacketCreateDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    close_red_packet_api_miniapp_red_packets__packet_id__close_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                packet_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_lotteries_api_miniapp_lotteries_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LotteriesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_lottery_api_miniapp_lotteries_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LotteryCreateDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LotteryCreatedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_lottery_api_miniapp_lotteries__lottery_id__get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                lottery_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LotteryDetailDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    draw_lottery_now_api_miniapp_lotteries__lottery_id__draw_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                lottery_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_lottery_api_miniapp_lotteries__lottery_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                lottery_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_prize_code_api_miniapp_lottery_prizes__winner_id__code_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                winner_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrizeCodeDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_prize_api_miniapp_lottery_prizes__winner_id__retry_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                winner_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_prize_delivered_api_miniapp_lottery_prizes__winner_id__delivered_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                winner_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
                 };
             };
             /** @description Validation Error */

@@ -19,6 +19,7 @@ from core.telegram_manager import TelethonClientWarper
 from core.time_utils import utc_now
 from core.url_utils import is_http_url, is_same_host
 from models.emby import MediaFolder
+from models.giveaways import GiveawayConfigDto
 from models.orm import ServerType
 from models.schemas import (
     AdminDto,
@@ -891,6 +892,22 @@ class SettingsServices:
             repo.KEY_SUBTITLE_DAILY_MB, str(payload.subtitle_daily_mb)
         )
         return Result(success=True, message="上传字幕的设置已保存并生效")
+
+    async def update_giveaway_config(self, payload: GiveawayConfigDto) -> Result:
+        """保存红包与抽奖的设置，对之后发出的红包和抽奖生效。"""
+        repo = self.config_repo
+        values = {
+            repo.KEY_RED_PACKET_MEMBERS_CAN_SEND: str(
+                payload.red_packet_members_can_send
+            ).lower(),
+            repo.KEY_RED_PACKET_DAILY_POINTS: str(payload.red_packet_daily_points),
+            repo.KEY_RED_PACKET_MIN_SHARES: str(payload.red_packet_min_shares),
+            repo.KEY_RED_PACKET_EXPIRE_HOURS: str(payload.red_packet_expire_hours),
+            repo.KEY_GIVEAWAY_TOPIC_ID: str(payload.giveaway_topic_id),
+        }
+        for key, value in values.items():
+            await repo.set_settings(key, value)
+        return Result(success=True, message="红包与抽奖的设置已保存并生效")
 
     async def update_leaderboard_config(
         self, payload: LeaderboardConfigUpdateDto

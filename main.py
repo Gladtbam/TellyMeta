@@ -6,6 +6,7 @@ from core.config import get_settings
 from core.errors import register_exception_handlers
 from core.log_setup import setup_logging
 from core.static_files import mount_miniapp
+from routes.giveaways_api import router as giveaways_router
 from routes.health import router as health_router
 from routes.join_api import router as join_router
 from routes.member_services_api import router as member_services_router
@@ -34,6 +35,7 @@ app.include_router(settings_router)
 app.include_router(miniapp_router)
 app.include_router(join_router)
 app.include_router(member_services_router)
+app.include_router(giveaways_router)
 app.include_router(trash_guides_router)
 
 mount_miniapp(app)

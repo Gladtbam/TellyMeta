@@ -13,6 +13,9 @@ const LABELS: Record<ScoreReason, string> = {
   traffic_pack: '兑换流量包',
   request: '求片',
   rename: '修改用户名',
+  red_packet: '抢红包',
+  red_packet_send: '发红包',
+  lottery: '抽奖奖品',
 }
 
 const SPENDING = new Set<ScoreReason>([
@@ -22,6 +25,7 @@ const SPENDING = new Set<ScoreReason>([
   'traffic_pack',
   'request',
   'rename',
+  'red_packet_send',
 ])
 
 /** 消费类原因的变动为正，表示操作未完成而退回积分。 */

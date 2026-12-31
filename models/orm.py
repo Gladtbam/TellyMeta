@@ -54,6 +54,9 @@ class ScoreReason(StrEnum):
     TRAFFIC_PACK = "traffic_pack"
     REQUEST = "request"
     RENAME = "rename"
+    RED_PACKET = "red_packet"
+    RED_PACKET_SEND = "red_packet_send"
+    LOTTERY = "lottery"
 
 
 class RegistrationMode(StrEnum):
@@ -1092,3 +1095,173 @@ class SubtitleUpload(Base):
     )
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     uploaded_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+
+
+class GiveawayStatus(StrEnum):
+    """红包与抽奖的状态"""
+
+    ACTIVE = "active"
+    DRAWING = "drawing"  # 抽奖：已停止参加，正在抽取
+    FINISHED = "finished"
+    EXPIRED = "expired"  # 红包：到期时没有抢完
+    CANCELLED = "cancelled"
+
+
+class GiveawayAudience(StrEnum):
+    """谁可以抢红包或参加抽奖"""
+
+    ALL = "all"  # 所有群成员
+    MEDIA = "media"  # 有可用媒体账号的群成员
+
+
+class PrizeKind(StrEnum):
+    """抽奖的奖品类型"""
+
+    POINTS = "points"
+    SIGNUP_CODE = "signup_code"
+    RENEW_CODE = "renew_code"
+    EXTEND = "extend"
+    TRAFFIC = "traffic"
+    CUSTOM = "custom"
+
+
+class PrizeStatus(StrEnum):
+    """奖品的发放状态"""
+
+    PENDING = "pending"
+    DELIVERING = "delivering"
+    DELIVERED = "delivered"
+    MANUAL = "manual"  # 等待管理员自行发放
+    FAILED = "failed"
+
+
+class _GroupGiveaway:
+    """红包与抽奖共有的字段：参加资格、状态与群里的卡片"""
+
+    audience: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), default=GiveawayStatus.ACTIVE, nullable=False, index=True
+    )
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    topic_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utc_now, nullable=False
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+
+# 离群会删除 telegram_users 记录，因此下列各表的用户 ID 都不设外键：
+# 退群再加入不能重复抢同一个红包，已经发出的红包也不会随发送者一起消失
+class RedPacket(_GroupGiveaway, Base):
+    """群红包；每一份的积分在发出时就已分好"""
+
+    __tablename__ = "red_packets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    sender_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    sender_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    # 由系统出积分；否则从发送者的余额扣除，没抢完的退回
+    is_system: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    is_random: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    note: Mapped[str] = mapped_column(String(64), nullable=False)
+    total_points: Mapped[int] = mapped_column(Integer, nullable=False)
+    shares: Mapped[int] = mapped_column(Integer, nullable=False)
+    amounts_json: Mapped[str] = mapped_column(Text, nullable=False)
+    claimed_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    claimed_points: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+
+
+class RedPacketClaim(Base):
+    """抢到的红包；主键保证每人每个红包只能抢一次"""
+
+    __tablename__ = "red_packet_claims"
+
+    packet_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("red_packets.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=False
+    )
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    points: Mapped[int] = mapped_column(Integer, nullable=False)
+    claimed_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+
+
+class Lottery(_GroupGiveaway, Base):
+    """群抽奖"""
+
+    __tablename__ = "lotteries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    creator_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    title: Mapped[str] = mapped_column(String(64), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    draw_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    # 满多少人立即开奖；0 表示只按时间开奖
+    max_entrants: Mapped[int] = mapped_column(Integer, nullable=False)
+    entrant_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class LotteryPrize(Base):
+    """抽奖的一种奖品"""
+
+    __tablename__ = "lottery_prizes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    lottery_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("lotteries.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    label: Mapped[str] = mapped_column(String(128), nullable=False)
+    # 积分数、延长的天数，或相对单份流量包的百分比
+    amount: Mapped[int] = mapped_column(Integer, nullable=False)
+    server_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("server_instances.id", ondelete="SET NULL"), nullable=True
+    )
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class LotteryEntry(Base):
+    """参加抽奖的成员"""
+
+    __tablename__ = "lottery_entries"
+
+    lottery_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("lotteries.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=False
+    )
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    joined_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+
+
+class LotteryWinner(Base):
+    """中奖记录与奖品的发放状态；每人每次抽奖最多中一份"""
+
+    __tablename__ = "lottery_winners"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    lottery_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("lotteries.id", ondelete="CASCADE"), nullable=False
+    )
+    prize_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("lottery_prizes.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    detail: Mapped[str] = mapped_column(String(256), default="", nullable=False)
+    active_code_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("active_codes.id", ondelete="SET NULL"), nullable=True
+    )
+    won_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utc_now, nullable=False
+    )
+
+    __table_args__ = (UniqueConstraint("lottery_id", "user_id"),)

@@ -96,6 +96,27 @@ export const router = createRouter({
       meta: { title: '榜单', parent: () => '/' },
     },
     {
+      path: '/red-packets',
+      component: () => import('@/pages/RedPacketsPage.vue'),
+      meta: { title: '红包', parent: () => '/' },
+    },
+    {
+      path: '/lotteries',
+      component: () => import('@/pages/LotteriesPage.vue'),
+      meta: { title: '抽奖', parent: () => '/' },
+    },
+    {
+      path: '/lotteries/new',
+      component: () => import('@/pages/LotteryNewPage.vue'),
+      meta: { title: '发起抽奖', parent: () => '/lotteries' },
+    },
+    {
+      path: '/lotteries/:lotteryId(\\d+)',
+      component: () => import('@/pages/LotteryPage.vue'),
+      props: (route) => ({ lotteryId: Number(route.params.lotteryId) }),
+      meta: { title: '抽奖详情', parent: () => '/lotteries' },
+    },
+    {
       path: '/sudoku/:roundId(\\d+)?',
       component: () => import('@/pages/SudokuPage.vue'),
       props: (route) => ({ roundId: route.params.roundId ? Number(route.params.roundId) : null }),
@@ -169,6 +190,7 @@ export const router = createRouter({
             ['leaderboards', '榜单', () => import('@/pages/settings/LeaderboardsPage.vue')],
             ['traffic', '流量采集与配额', () => import('@/pages/settings/TrafficPage.vue')],
             ['games', '聊天掉落与小游戏', () => import('@/pages/settings/GamesPage.vue')],
+            ['giveaways', '红包与抽奖', () => import('@/pages/settings/GiveawaysPage.vue')],
             ['mkv', 'MKV 字幕清理', () => import('@/pages/settings/MkvPage.vue')],
             ['llm', 'LLM 元数据翻译', () => import('@/pages/settings/LlmPage.vue')],
             ['metadata', '元数据 API', () => import('@/pages/settings/MetadataPage.vue')],

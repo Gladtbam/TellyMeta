@@ -23,6 +23,15 @@ class CodeRepository:
         Returns:
             ActiveCode: 返回创建的激活码对象
         """
+        new_code = await self.add(code_type, expires, server_id)
+        await self.session.commit()
+        await self.session.refresh(new_code)
+        return new_code
+
+    async def add(
+        self, code_type: str, expires: int | None, server_id: int
+    ) -> ActiveCode:
+        """在当前事务中创建激活码，由调用方提交；参数与 :meth:`create` 相同。"""
         raw = secrets.token_urlsafe(12)
         code = "-".join([raw[i : i + 4] for i in range(0, len(raw), 4)])
         if expires is None:
@@ -34,8 +43,7 @@ class CodeRepository:
             code=code, type=code_type, expires_at=expires_at, server_id=server_id
         )
         self.session.add(new_code)
-        await self.session.commit()
-        await self.session.refresh(new_code)
+        await self.session.flush()
         return new_code
 
     async def try_claim(self, code_str: str) -> ActiveCode | None:

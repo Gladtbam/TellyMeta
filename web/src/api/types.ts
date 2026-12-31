@@ -49,6 +49,14 @@ export type AdminMediaIssue = Schemas['AdminMediaIssueDto']
 export type MediaIssueKind = MediaIssue['kind']
 export type MediaDevice = Schemas['MediaDeviceDto']
 
+export type RedPacket = Schemas['RedPacketDto']
+export type Lottery = Schemas['LotteryDto']
+export type LotteryWin = Schemas['LotteryWinDto']
+export type LotteryWinner = Schemas['LotteryWinnerDto']
+export type GiveawayAudience = Lottery['audience']
+export type PrizeKind = Schemas['LotteryPrizeInput']['kind']
+export type PrizeStatus = LotteryWin['status']
+
 /** 该接口在后端返回未声明模型的字典，类型在此手工维护。 */
 export interface ArrResources {
   profiles: { id: number; name: string }[]

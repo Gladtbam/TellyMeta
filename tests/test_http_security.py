@@ -16,6 +16,7 @@ import main
 from core.database import async_session
 from core.static_files import mount_miniapp
 from models.orm import ServerInstance
+from routes.giveaways_api import router as giveaways_router
 from routes.member_services_api import router as member_services_router
 from routes.miniapp_api import router as miniapp_router
 from routes.request_guard import MAX_API_BODY_BYTES
@@ -38,6 +39,7 @@ SETTINGS_ENDPOINTS = list(endpoints(settings_router))
 MINIAPP_ENDPOINTS = [
     *endpoints(miniapp_router),
     *endpoints(member_services_router),
+    *endpoints(giveaways_router),
 ]
 
 

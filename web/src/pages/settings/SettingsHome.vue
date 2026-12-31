@@ -8,6 +8,7 @@ import {
   Database,
   Gamepad2,
   Gauge,
+  Gift,
   Languages,
   Megaphone,
   MessageSquareOff,
@@ -76,6 +77,9 @@ const gamesSummary = computed(() => {
   if (status.unavailable_reason && !status.effective_available) return `暂未生效：${status.unavailable_reason}`
   return `${status.playable_games?.length ?? 0} 种玩法可用`
 })
+const giveawaySummary = computed(() =>
+  system.value.giveaways.red_packet_members_can_send ? '成员可以发红包' : '只有管理员能发红包',
+)
 const mkvSummary = computed(() =>
   system.value.mkvtoolnix_available ? '删除不需要的内封字幕' : '未检测到 mkvtoolnix，无法使用',
 )
@@ -188,6 +192,7 @@ const onOff = (enabled: boolean) => (enabled ? '已开启' : '已关闭')
       :subtitle="system.enable_chat_drop_games ? gamesSummary : undefined"
       :value="onOff(system.enable_chat_drop_games)"
     />
+    <AppCell to="/settings/giveaways" :icon="Gift" title="红包与抽奖" :subtitle="giveawaySummary" />
   </AppSection>
 
   <AppSection title="媒体处理">

@@ -53,6 +53,7 @@ from models.schemas import (
     UserNotificationPreferencesUpdateDto,
 )
 from repositories.binding_repo import BindingRepository
+from repositories.lottery_repo import LotteryRepository
 from repositories.media_repo import MediaRepository
 from repositories.notification_repo import (
     NotificationInboxRepository,
@@ -77,6 +78,7 @@ from services.accounts.media_name import MEDIA_NAME_REQUIRED
 from services.accounts.moderation import AccountModeration
 from services.external_accounts import is_account_unavailable
 from services.game_service import GameService
+from services.giveaways.red_packets import RedPacketService
 from services.leaderboard_service import LeaderboardService
 from services.notification_renderer import SelfActionReceiptPayload
 from services.notification_service import (
@@ -312,6 +314,8 @@ def _build_user_info_dto(
     unread_notification_count: int = 0,
     has_unread_mandatory_notification: bool = False,
     leaderboards: Sequence[LeaderboardBoard] = (),
+    show_red_packets: bool = False,
+    show_lotteries: bool = False,
 ) -> UserInfoDto:
     """将 ``UserService.get_user_info_data`` 结果统一转换为 ``UserInfoDto``。
 
@@ -323,6 +327,8 @@ def _build_user_info_dto(
         username: 可选用户名（管理员查询视角使用）。
         full_name: 可选显示名称（管理员查询视角使用）。
         leaderboards: 当前用户可以查看的榜单。
+        show_red_packets: 是否显示红包入口。
+        show_lotteries: 是否显示抽奖入口。
 
     Returns:
         可直接序列化的 ``UserInfoDto`` 实例。
@@ -475,6 +481,8 @@ def _build_user_info_dto(
             AvailableServerDto(**item) for item in available_servers_data
         ],
         leaderboards=list(leaderboards),
+        show_red_packets=show_red_packets,
+        show_lotteries=show_lotteries,
     )
 
 
@@ -519,6 +527,10 @@ async def get_my_info(
                 if is_group_member
                 else ()
             ),
+            show_red_packets=is_group_member
+            and await RedPacketService(request.app, session).is_visible_to(user_id),
+            show_lotteries=is_group_member
+            and (is_admin or await LotteryRepository(session).has_any()),
         )
 
     except Exception as e:  # pylint: disable=broad-exception-caught

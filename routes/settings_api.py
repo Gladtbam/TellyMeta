@@ -45,6 +45,7 @@ from models.events import (
     get_event_spec,
     get_optional_events_for_category,
 )
+from models.giveaways import GiveawayConfigDto
 from models.orm import MEDIA_SERVER_TYPES, NotificationRoute, ServerInstance, ServerType
 from models.schemas import (
     MAX_CODE_EXPIRY_DAYS,
@@ -271,6 +272,7 @@ async def get_system_config(request: Request, session: AsyncSession = Depends(ge
         **repo.get_join_notice_config(),
         "subtitle_formats": repo.get_subtitle_formats(),
         **repo.get_subtitle_limits(),
+        "giveaways": repo.get_giveaway_config(),
         **policy_cfg,
         **ops_cfg,
         **watch_time_cfg,
@@ -440,6 +442,23 @@ async def update_subtitle_config_endpoint(
         payload
     )
     return {"success": True, "key": "subtitles", "message": result.message}
+
+
+@router.post(
+    "/system/giveaways",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=ToggleResponse,
+)
+async def update_giveaway_config_endpoint(
+    request: Request,
+    payload: GiveawayConfigDto,
+    session: AsyncSession = Depends(get_db),
+):
+    """更新红包与抽奖的设置"""
+    result = await SettingsServices(request.app, session).update_giveaway_config(
+        payload
+    )
+    return {"success": True, "key": "giveaways", "message": result.message}
 
 
 async def _read_join_guard(client: TelethonClientWarper) -> JoinGuardDto:

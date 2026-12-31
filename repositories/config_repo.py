@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.crontab import CrontabError, normalize_crontab
 from core.crypto import decrypt_secret, encrypt_secret
 from core.economy_policy import evaluate_points_discount
+from models.giveaways import GiveawayConfigDto
 from models.orm import BotConfiguration
 
 
@@ -144,6 +145,12 @@ class ConfigRepository:
     # 每人每天上传字幕的上限，0 表示不限
     KEY_SUBTITLE_DAILY_UPLOADS = "subtitle:daily_uploads"
     KEY_SUBTITLE_DAILY_MB = "subtitle:daily_mb"
+    # 红包与抽奖；成员发红包等于开放积分转让，因此默认关闭
+    KEY_RED_PACKET_MEMBERS_CAN_SEND = "giveaway:members_can_send_red_packets"
+    KEY_RED_PACKET_DAILY_POINTS = "giveaway:red_packet_daily_points"
+    KEY_RED_PACKET_MIN_SHARES = "giveaway:red_packet_min_shares"
+    KEY_RED_PACKET_EXPIRE_HOURS = "giveaway:red_packet_expire_hours"
+    KEY_GIVEAWAY_TOPIC_ID = "giveaway:topic_id"
     MAX_WELCOME_KEEP_MINUTES = 1440
     KEY_ACCOUNT_DELETE_GRACE_DAYS = "policy:account_delete_grace_days"
     KEY_ACCOUNT_RENEW_ADVANCE_DAYS = "policy:account_renew_advance_days"
@@ -332,6 +339,11 @@ class ConfigRepository:
             cls.KEY_SUBTITLE_FORMATS: ",".join(cls.SUBTITLE_FORMATS),
             cls.KEY_SUBTITLE_DAILY_UPLOADS: "20",
             cls.KEY_SUBTITLE_DAILY_MB: "200",
+            cls.KEY_RED_PACKET_MEMBERS_CAN_SEND: "false",
+            cls.KEY_RED_PACKET_DAILY_POINTS: "100",
+            cls.KEY_RED_PACKET_MIN_SHARES: "3",
+            cls.KEY_RED_PACKET_EXPIRE_HOURS: "24",
+            cls.KEY_GIVEAWAY_TOPIC_ID: "0",
             cls.KEY_ACCOUNT_DELETE_GRACE_DAYS: "7",
             cls.KEY_ACCOUNT_RENEW_ADVANCE_DAYS: "7",
             cls.KEY_REQUEST_EXPIRE_DAYS: "7",
@@ -932,6 +944,22 @@ class ConfigRepository:
                 cls.cache.get(cls.KEY_SUBTITLE_DAILY_MB), 200
             ),
         }
+
+    @classmethod
+    def get_giveaway_config(cls) -> GiveawayConfigDto:
+        """从缓存读取红包与抽奖的设置。"""
+
+        def number(key: str, default: int) -> int:
+            return cls._parse_int(cls.cache.get(key), default)
+
+        members_can_send = cls.cache.get(cls.KEY_RED_PACKET_MEMBERS_CAN_SEND, "false")
+        return GiveawayConfigDto(
+            red_packet_members_can_send=members_can_send == "true",
+            red_packet_daily_points=number(cls.KEY_RED_PACKET_DAILY_POINTS, 100),
+            red_packet_min_shares=number(cls.KEY_RED_PACKET_MIN_SHARES, 3),
+            red_packet_expire_hours=number(cls.KEY_RED_PACKET_EXPIRE_HOURS, 24),
+            giveaway_topic_id=number(cls.KEY_GIVEAWAY_TOPIC_ID, 0),
+        )
 
     @staticmethod
     def _parse_hhmm(raw: str | None, default: str) -> str:

@@ -101,6 +101,14 @@ class JoinGuard(NamedTuple):
     is_assigned: bool
 
 
+def is_muted(result: Any) -> bool:
+    """成员是否被禁止在群里发言。"""
+    member = getattr(result, "participant", None)
+    return isinstance(member, ChannelParticipantBanned) and bool(
+        member.banned_rights.send_messages
+    )
+
+
 class TelethonClientWarper:
     _handlers: ClassVar[list[tuple[Callable, EventBuilder]]] = []
 
@@ -361,13 +369,13 @@ class TelethonClientWarper:
     async def get_mute_source(self, user_id: int) -> Literal["bot", "admin"] | None:
         """返回成员当前的禁言来自 Bot 还是其他管理员；未被禁言时返回 ``None``。"""
         result = await self.get_participant(user_id)
-        member = getattr(result, "participant", None)
-        if (
-            not isinstance(member, ChannelParticipantBanned)
-            or not member.banned_rights.send_messages
-        ):
+        if result is None or not is_muted(result):
             return None
-        return "bot" if member.kicked_by == await self.get_own_id() else "admin"
+        return (
+            "bot"
+            if result.participant.kicked_by == await self.get_own_id()
+            else "admin"
+        )
 
     async def get_own_id(self) -> int | None:
         """返回 Bot 自身的用户 ID。"""
@@ -504,6 +512,7 @@ class TelethonClientWarper:
         clear_buttons: bool = False,
         parse_mode: str | None = "markdown",
         file: Any = None,
+        link_preview: bool = True,
     ) -> Message:
         """编辑指定聊天中的消息内容。
 
@@ -515,6 +524,7 @@ class TelethonClientWarper:
             clear_buttons: 为 ``True`` 时不携带 ``reply_markup``（传 ``None``），清空原消息附带的内联按钮。
             parse_mode: 文本解析模式，默认启用 ``"markdown"`` 以支持用户提及链接。
             file: 可选的新媒体文件（用于猜片等场景原地替换图片）。
+            link_preview: 是否显示正文中链接的预览。
         """
         await self._wait_until_online()
         if clear_buttons:
@@ -531,6 +541,7 @@ class TelethonClientWarper:
             edit_kwargs: dict[str, Any] = {
                 "buttons": effective_buttons,
                 "parse_mode": parse_mode,
+                "link_preview": link_preview,
             }
             if file is not None:
                 edit_kwargs["file"] = file

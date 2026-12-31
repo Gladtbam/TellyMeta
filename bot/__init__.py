@@ -1,8 +1,9 @@
-from . import admin, games, media, membership, moderation, system, user
+from . import admin, games, giveaways, media, membership, moderation, system, user
 
 __all__ = [
     "admin",
     "games",
+    "giveaways",
     "media",
     "membership",
     "moderation",

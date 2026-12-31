@@ -33,6 +33,7 @@ from jobs.announcements import (
     recover_registration_announcements_and_schedules,
 )
 from jobs.games import recover_active_game_rounds
+from jobs.giveaways import recover_giveaways
 from jobs.registry import SCHEDULER_JOBS_REGISTRY
 from jobs.watch_time import recover_active_emby_heartbeats
 from repositories.config_repo import ConfigRepository
@@ -130,6 +131,8 @@ async def _recover_runtime_state(app: FastAPI) -> None:
     await _release_interrupted_requests(app)
     # 启动安全收口重启前遗留进行中的限时小游戏局
     await recover_active_game_rounds(app, session_factory=async_session)
+    # 恢复尚未结束的红包与抽奖，并处理停机期间到期的部分
+    await recover_giveaways(app)
 
     # 根据全局流量总开关按需绑定 Nginx UDP 日志监听并启动周期刷盘协程
     try:

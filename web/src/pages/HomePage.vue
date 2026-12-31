@@ -3,6 +3,7 @@ import {
   Bell,
   CircleAlert,
   ClipboardList,
+  Gift,
   LayoutDashboard,
   Megaphone,
   MessageSquareWarning,
@@ -11,6 +12,7 @@ import {
   Trophy,
   UserRound,
   UserSearch,
+  WalletCards,
 } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -185,6 +187,8 @@ function redeem(mediaName?: string) {
         </AppCell>
         <AppCell v-if="visible?.points" to="/scores" :icon="ReceiptText" title="积分明细" />
         <AppCell v-if="user.leaderboards?.length" to="/leaderboards" :icon="Trophy" title="榜单" />
+        <AppCell v-if="user.show_red_packets" to="/red-packets" :icon="WalletCards" title="红包" />
+        <AppCell v-if="user.show_lotteries" to="/lotteries" :icon="Gift" title="抽奖" />
         <AppCell v-if="user.is_admin" to="/overview" :icon="LayoutDashboard" title="运营概览" />
         <AppCell v-if="user.is_admin" to="/users" :icon="UserSearch" title="查找用户" />
       </AppSection>

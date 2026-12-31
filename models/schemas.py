@@ -27,6 +27,7 @@ from models.events import (
     NotificationTargetType,
     get_optional_events_for_category,
 )
+from models.giveaways import GiveawayConfigDto
 from models.orm import RegistrationMode, ScoreReason
 from models.user_policy import DefaultUserPolicySpec
 
@@ -394,6 +395,7 @@ class SystemConfigResponse(BaseModel):
     subtitle_formats: list[SubtitleFormat] = []
     subtitle_daily_uploads: int = 20
     subtitle_daily_mb: int = 200
+    giveaways: GiveawayConfigDto
     account_delete_grace_days: int = 7
     account_renew_advance_days: int = 7
     request_expire_days: int = 7
@@ -1125,6 +1127,8 @@ class UserInfoDto(BaseModel):
     media_accounts: list[MediaAccountDto]
     available_servers: list[AvailableServerDto] = []
     leaderboards: list[LeaderboardBoard] = []
+    show_red_packets: bool = False
+    show_lotteries: bool = False
 
 
 class TrafficPackRedeemDto(BaseModel):
