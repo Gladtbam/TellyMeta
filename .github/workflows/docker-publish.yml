@@ -92,6 +92,8 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # 默认会给每个版本标签都加上 latest，三种镜像会互相覆盖；latest 只由下面的 raw 规则产生
+          flavor: latest=false
           tags: |
             type=schedule,suffix=${{ matrix.suffix }}
             type=ref,event=branch,suffix=${{ matrix.suffix }}
