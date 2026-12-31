@@ -13,8 +13,9 @@ import SwitchCell from '@/components/SwitchCell.vue'
 import TextField from '@/components/TextField.vue'
 import { useAction } from '@/lib/action'
 import { confirmDialog, showResult } from '@/lib/feedback'
+import { maxLength } from '@/lib/fieldError'
 import { findInvalidControl } from '@/lib/form'
-import { AUDIENCES, maxLength } from '@/lib/giveaways'
+import { AUDIENCES } from '@/lib/giveaways'
 import { createResource } from '@/lib/resource'
 
 const { data: page, error, loading, load } = createResource(() => call('get', '/api/miniapp/red_packets'))
@@ -67,6 +68,7 @@ const submit = () =>
     if (total_points === null || shares === null || !isSplittable.value) return
     try {
       const result = await call('post', '/api/miniapp/red_packets', {
+        idempotent: true,
         body: { ...rest, total_points, shares, is_random: split === 'random' },
       })
       open.value = false

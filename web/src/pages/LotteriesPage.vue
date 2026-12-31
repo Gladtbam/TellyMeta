@@ -7,7 +7,7 @@ import AppSection from '@/components/AppSection.vue'
 import StateView from '@/components/StateView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useAction } from '@/lib/action'
-import { showDialog } from '@/lib/feedback'
+import { showPrizeCode } from '@/lib/credentials'
 import { formatShortDateTime } from '@/lib/format'
 import { LOTTERY_STATUS, PRIZE_STATUS } from '@/lib/giveaways'
 import { createResource } from '@/lib/resource'
@@ -30,10 +30,10 @@ function describe(lottery: Lottery): string {
 const { busy, run } = useAction()
 const showCode = (win: LotteryWin) =>
   run(`code-${win.id}`, async () => {
-    const { code, message } = await call('get', '/api/miniapp/lottery_prizes/{winner_id}/code', {
+    const prize = await call('get', '/api/miniapp/lottery_prizes/{winner_id}/code', {
       path: { winner_id: win.id },
     })
-    await showDialog(`${code}\n\n${message}`, { title: win.prize_label, copyText: code })
+    await showPrizeCode(win.prize_label, prize)
   })
 </script>
 

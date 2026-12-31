@@ -11,9 +11,9 @@ import SegmentedTabs from '@/components/SegmentedTabs.vue'
 import StateView from '@/components/StateView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useAction } from '@/lib/action'
-import { showResult } from '@/lib/feedback'
+import { confirmDialog, showResult } from '@/lib/feedback'
 import { createResource } from '@/lib/resource'
-import { activeDiscount, findAccount, me } from '@/stores/me'
+import { activeDiscount, findAccount, me, refreshPrices } from '@/stores/me'
 
 const props = defineProps<{ serverId: number }>()
 const path = { server_id: props.serverId }
@@ -23,6 +23,7 @@ if (!me.data.value) void me.load()
 const account = computed(() => findAccount(props.serverId))
 const cost = computed(() => account.value?.request_points_cost ?? 0)
 const costHint = computed(() => {
+  if (!account.value) return me.loading.value ? '正在读取求片费用…' : '暂时读取不到求片费用，提交时会重新读取。'
   if (cost.value <= 0) return '每次求片免费，提交后由管理员审核。'
   const base = account.value?.base_request_points_cost ?? cost.value
   const discount =
@@ -92,6 +93,16 @@ const submit = () =>
   run('submit', async () => {
     const item = selected.value
     if (!item) return
+    const shown = account.value ? cost.value : null
+    await refreshPrices()
+    if (cost.value !== shown && cost.value > 0) {
+      const confirmed = await confirmDialog({
+        title: '确认求片费用',
+        message: `本次求片需要预留 ${cost.value} 积分。`,
+        confirmText: '提交求片',
+      })
+      if (!confirmed) return
+    }
     const result = await call('post', '/api/miniapp/tools/{server_id}/request/submit', {
       path,
       body: { library_name: library.value, media_id: item.media_id },

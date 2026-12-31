@@ -17,11 +17,11 @@ from models.schemas import (
 from repositories import leaderboard_repo as stats
 from repositories.config_repo import ConfigRepository
 from repositories.leaderboard_repo import LeaderboardRepository, Totals
+from services.group_members import resolve_tg_display_names
 from services.notification_renderer import (
     WatchTimeLeaderboardEntry,
     WatchTimeLeaderboardPayload,
 )
-from services.notification_service import resolve_tg_display_names
 
 PAGE_SIZE = 20
 REPORT_SIZE = 10
@@ -63,18 +63,18 @@ class LeaderboardService:
     async def available_boards(self) -> list[LeaderboardBoard]:
         """小程序中开放的榜单；对应功能关闭时不展示其榜单。"""
         config = self.config_repo
-        if not await config.is_leaderboards_enabled():
+        if not config.is_leaderboards_enabled():
             return []
         boards: list[tuple[LeaderboardBoard, bool]] = [
-            ("points", await config.is_points_enabled()),
-            ("watch_time", await config.is_watch_time_leaderboard_enabled()),
+            ("points", config.is_points_enabled()),
+            ("watch_time", config.is_watch_time_leaderboard_enabled()),
             (
                 "checkin",
-                await config.is_points_feature_enabled(
+                config.is_points_feature_enabled(
                     ConfigRepository.KEY_ENABLE_POINTS_CHECKIN
                 ),
             ),
-            ("games", await config.is_chat_drop_games_enabled()),
+            ("games", config.is_chat_drop_games_enabled()),
         ]
         return [board for board, enabled in boards if enabled]
 
@@ -132,7 +132,7 @@ class LeaderboardService:
 
     async def build_watch_time_report(self) -> WatchTimeLeaderboardPayload | None:
         """生成截至昨天的最近 7 天观看时长榜；未开启或没有数据时返回 ``None``。"""
-        if not await self.config_repo.is_watch_time_leaderboard_enabled():
+        if not self.config_repo.is_watch_time_leaderboard_enabled():
             return None
         end = local_today() - timedelta(days=1)
         start = end - timedelta(days=REPORT_DAYS - 1)
@@ -142,7 +142,7 @@ class LeaderboardService:
         if not top:
             return None
         names = await resolve_tg_display_names(self.app, [row.user_id for row in top])
-        page_open = await self.config_repo.is_leaderboards_enabled()
+        page_open = self.config_repo.is_leaderboards_enabled()
         return WatchTimeLeaderboardPayload(
             start=start,
             end=end,

@@ -42,7 +42,11 @@ from services.backup_service import check_copy_dir
 from services.games.common import ChatDropState
 from services.job_schedule import get_ops_triggers
 from services.request_service import RequestService
-from services.score_service import MessageTrackingState
+from services.score_service import (
+    MessageTrackingState,
+    restore_message_counts,
+    save_message_counts,
+)
 from services.server_clients import (
     init_client_maps,
     register_server_client,
@@ -51,6 +55,7 @@ from services.server_clients import (
 from services.settings_service import SettingsServices
 from services.traffic_service import sync_traffic_listener
 from services.verification_audit import get_rejection_digest
+from services.verification_service import recover_verifications
 from workers.mkv_worker import mkv_merge_task
 
 
@@ -82,6 +87,7 @@ async def _load_persisted_config(app: FastAPI) -> None:
             session, app.state.telethon_client
         )
         await ConfigRepository.load_all_to_cache(session)
+        await restore_message_counts(session, app.state.message_tracker)
         settings_service = SettingsServices(app, session)
         await settings_service.reload_ai_client()
         await settings_service.reload_metadata_clients()
@@ -118,27 +124,31 @@ async def _release_interrupted_requests(app: FastAPI) -> None:
         logger.exception("清理中断的求片审批失败: {}", exc)
 
 
-async def _recover_runtime_state(app: FastAPI) -> None:
-    """恢复停机期间中断的心跳、账号生命周期、公告、小游戏与流量监听。"""
-    # 若重启前存在未收尾的 Emby 活跃播放会话，恢复其内存心跳并由对账逻辑兜底结算
-    await recover_active_emby_heartbeats(app)
-    # 启动恢复校准全部媒体账号的生命周期单次调度节点与停机遗漏状态
-    await recover_and_calibrate_account_lifecycles(app)
-    # 启动恢复 Emby/Jellyfin 限时开放注册自动关闭调度与主群置顶公告状态
-    await recover_registration_announcements_and_schedules(app)
-    # 启动恢复积分限时折扣定时启停调度与主群置顶公告状态
-    await recover_points_discount_announcement_and_schedules(app)
-    await _release_interrupted_requests(app)
-    # 启动安全收口重启前遗留进行中的限时小游戏局
-    await recover_active_game_rounds(app, session_factory=async_session)
-    # 恢复尚未结束的红包与抽奖，并处理停机期间到期的部分
-    await recover_giveaways(app)
-
-    # 根据全局流量总开关按需绑定 Nginx UDP 日志监听并启动周期刷盘协程
+async def _run_step(name: str, step: Awaitable[object]) -> None:
+    """执行启动或停机的单个步骤；失败只记录日志，不影响其余步骤。"""
     try:
-        await sync_traffic_listener(app)
-    except (OSError, ValueError) as exc:
-        logger.error("启动 Nginx 流量 UDP 监听失败（已降级跳过）: {}", exc)
+        await step
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.exception("{}失败: {}", name, exc)
+
+
+async def _recover_runtime_state(app: FastAPI) -> None:
+    """恢复停机期间中断的工作；某一项的数据有问题时，其余功能仍要能使用。"""
+    await _run_step("恢复入群验证", recover_verifications(app))
+    # 重启前未收尾的 Emby 播放会话由对账逻辑兜底结算
+    await _run_step("恢复播放心跳", recover_active_emby_heartbeats(app))
+    await _run_step("校准账号到期任务", recover_and_calibrate_account_lifecycles(app))
+    await _run_step(
+        "恢复开放注册公告", recover_registration_announcements_and_schedules(app)
+    )
+    await _run_step(
+        "恢复限时折扣公告", recover_points_discount_announcement_and_schedules(app)
+    )
+    await _run_step("退回中断的求片", _release_interrupted_requests(app))
+    await _run_step("收尾未结束的小游戏", recover_active_game_rounds(app))
+    await _run_step("恢复红包与抽奖", recover_giveaways(app))
+    # 按流量总开关启动 Nginx 日志监听
+    await _run_step("启动流量监听", sync_traffic_listener(app))
 
 
 async def _cancel_task(task: asyncio.Task | None) -> None:
@@ -150,21 +160,20 @@ async def _cancel_task(task: asyncio.Task | None) -> None:
         await task
 
 
-async def _shutdown_step(name: str, step: Awaitable[object]) -> None:
-    """执行单个收尾步骤；失败只记录日志，保证后续资源仍被释放。"""
-    try:
-        await step
-    except Exception as exc:  # pylint: disable=broad-exception-caught
-        logger.error("关闭 {} 时出错: {}", name, exc)
+async def _save_message_counts(app: FastAPI) -> None:
+    async with async_session() as session:
+        await save_message_counts(session, app.state.message_tracker)
 
 
 async def _shutdown(app: FastAPI) -> None:
     """按依赖顺序释放运行期资源。"""
     state = app.state
+    # 之后关闭的调度器等都由事件处理器使用，因此最先停止接收
+    state.telethon_client.stop_receiving()
     if (traffic_service := getattr(state, "traffic_service", None)) is not None:
-        await _shutdown_step("流量监听", traffic_service.stop_listener())
-    await _shutdown_step("MKV 工作协程", _cancel_task(state.mkv_worker))
-    await _shutdown_step("后台任务", cancel_background_tasks())
+        await _run_step("关闭流量监听", traffic_service.stop_listener())
+    await _run_step("关闭 MKV 工作协程", _cancel_task(state.mkv_worker))
+    await _run_step("关闭后台任务", cancel_background_tasks())
 
     if state.scheduler.running:
         state.scheduler.shutdown(wait=True)
@@ -172,22 +181,23 @@ async def _shutdown(app: FastAPI) -> None:
 
     for attr in ("ai_client", "tmdb_client", "tvdb_client"):
         if (client := getattr(state, attr, None)) is not None:
-            await _shutdown_step(attr, client.close())
-    await _shutdown_step("服务器客户端", release_all_server_clients(app))
+            await _run_step(f"关闭 {attr}", client.close())
+    await _run_step("关闭服务器客户端", release_all_server_clients(app))
 
-    await _shutdown_step("入群拒审通知", get_rejection_digest(app).flush())
+    await _run_step("发送入群拒审通知", get_rejection_digest(app).flush())
     # 先排空并停止异步通知队列，再断开 Telethon 与释放数据库引擎
     # Docker 默认 10 秒后强制终止，须留出时间让未送达的通知转存到站内收件箱
     runtime = getattr(state, "notification_runtime", None)
     if runtime is not None:
-        await _shutdown_step("通知队列", runtime.stop(drain_timeout=5.0))
+        await _run_step("关闭通知队列", runtime.stop(drain_timeout=5.0))
 
     # 先停止自动重连，否则断开后会被重新连接
-    await _shutdown_step("Telethon 工作协程", _cancel_task(state.telethon_worker))
-    await _shutdown_step("Telethon 连接", state.telethon_client.disconnect())
+    await _run_step("关闭 Telethon 工作协程", _cancel_task(state.telethon_worker))
+    await _run_step("关闭 Telethon 连接", state.telethon_client.disconnect())
 
+    await _run_step("保存发言计数", _save_message_counts(app))
     if state.db_engine:
-        await _shutdown_step("数据库引擎", state.db_engine.dispose())
+        await _run_step("关闭数据库引擎", state.db_engine.dispose())
 
 
 @asynccontextmanager
@@ -214,6 +224,7 @@ async def lifespan(app: FastAPI):
     await _load_persisted_config(app)
     _start_scheduler(app)
     await _recover_runtime_state(app)
+    app.state.telethon_client.start_receiving()
 
     yield
 

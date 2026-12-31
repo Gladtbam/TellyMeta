@@ -1,8 +1,9 @@
 import asyncio
 import contextlib
+import hmac
 import io
 from datetime import datetime, timedelta
-from random import randint, sample
+from random import Random
 from typing import Any, NamedTuple
 
 from apscheduler.jobstores.base import JobLookupError
@@ -10,7 +11,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 from loguru import logger
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import Button, errors
 from telethon.tl.types import InlineButtonTypeWebView, KeyboardInlineButton
 
@@ -26,10 +27,10 @@ from repositories.media_repo import MediaRepository
 from repositories.server_repo import ServerRepository
 from repositories.verification_repo import VerificationMessages, VerificationRepository
 from services.captcha import generate_captcha
+from services.group_members import display_name_or_id
 from services.join_notice import JoinNotice, get_join_page_url
 from services.notification_renderer import VerificationRejectAuditPayload
 from services.result import Result
-from services.score_service import resolve_telegram_display_name
 from services.user_service import UserService
 from services.verification_audit import get_rejection_digest
 
@@ -37,6 +38,8 @@ settings = get_settings()
 KICK_TASK_SEMAPHORE = asyncio.Semaphore(3)  # 限制同时踢人任务的数量
 _CAPTCHA_SEMAPHORE = asyncio.Semaphore(5)  # 大量账号同时申请入群时，限制并发发送
 _RETRY_SECONDS = 600
+# 缺少权限等需要管理员处理的问题，不必频繁重试
+_BLOCKED_RETRY_SECONDS = 3600
 # 稍后重试可能成功的 Telegram 故障
 _TRANSIENT_ERRORS = (
     errors.FloodError,
@@ -66,14 +69,37 @@ def _was_just_admitted(user_id: int) -> bool:
     return admitted_at is not None and utc_now() - admitted_at <= _ADMISSION_MEMORY
 
 
+def _build_options(user_id: int, answer: str) -> list[str]:
+    """生成四个选项，同一道题的选项与顺序固定不变。
+
+    每次打开都重新随机的话，不看图片，取几次选项的交集就能得出答案。代码是公开的，
+    因此随机种子必须包含只有本程序知道的内容。
+    """
+    seed = hmac.digest(
+        settings.telegram_bot_token.encode(), f"{user_id}:{answer}".encode(), "sha256"
+    )
+    rng = Random(seed)
+    correct = int(answer)
+    nearby = [
+        number
+        for number in range(max(0, correct - 10), correct + 11)
+        if number != correct
+    ]
+    options = [correct, *rng.sample(nearby, 3)]
+    rng.shuffle(options)
+    return [str(option) for option in options]
+
+
 class Rejection(NamedTuple):
     """未通过验证者的处理结果。"""
 
-    # 因 Telegram 暂时性故障未能移出、已安排重试时为 ``False``
+    # 未能移出、已安排重试时为 ``False``
     is_removed: bool
     is_banned: bool = False
     # 封禁前还能失败的次数，不限次数时为 ``None``
     attempts_left: int | None = None
+    # 需要管理员处理的失败原因
+    error: str = ""
 
     def advice(self, *, is_join_request: bool) -> str:
         """告诉用户接下来可以怎么做。"""
@@ -185,6 +211,36 @@ def _format_cleaned_accounts_summary(
     return ""
 
 
+def _kick_job_id(user_id: int) -> str:
+    return f"kick_{user_id}"
+
+
+def _schedule_kick(
+    scheduler: AsyncIOScheduler, user_id: int, delay: timedelta, is_ban: bool = False
+) -> None:
+    """登记移出任务，取代该成员原有的任务；任务会保存，程序重启后仍会执行。"""
+    scheduler.add_job(
+        kick_unverified_user,
+        "date",
+        run_date=utc_now() + delay,
+        args=[user_id, is_ban],
+        id=_kick_job_id(user_id),
+        replace_existing=True,
+        misfire_grace_time=None,
+    )
+
+
+def _explain_removal_error(error: Exception) -> str:
+    """说明需要管理员处理的原因；暂时性故障不需要处理。"""
+    if isinstance(error, _TRANSIENT_ERRORS):
+        return ""
+    if isinstance(error, errors.ChatAdminRequiredError):
+        return "Bot 没有「封禁用户」权限"
+    if isinstance(error, errors.UserAdminInvalidError):
+        return "对方是群组管理员"
+    return str(error)
+
+
 class VerificationService:
     def __init__(self, app: FastAPI, session: AsyncSession) -> None:
         self.client: TelethonClientWarper = app.state.telethon_client
@@ -206,7 +262,12 @@ class VerificationService:
             logger.info("用户 {} 刚通过入群申请的验证，无需再次验证。", user_id)
             return Result(success=False, message="")
         url = f"https://t.me/{settings.telegram_bot_name.lstrip('@')}"
-        user_name = await self.client.get_user_name(user_id)
+        try:
+            user_name = await self.client.get_user_name(user_id)
+        except (errors.RPCError, ConnectionError, ValueError) as exc:
+            # 查不到昵称时仍须禁言并验证，否则成员可以直接发言
+            logger.warning("查询新成员 {} 的昵称失败: {}", user_id, exc)
+            user_name = str(user_id)
         if not user_name:
             logger.info("非法用户名用户 {} 试图加入群组，拒绝验证。", user_id)
             notice_id = await self.client.kick_participant(user_id)
@@ -216,7 +277,7 @@ class VerificationService:
             # 通过验证会解除全部限制，已被管理员禁言的成员不能借重新入群恢复发言
             logger.info("用户 {} 已被管理员禁言，重新入群后保持禁言。", user_id)
             return Result(success=False, message="")
-        policy_cfg = await self.config_repo.get_policy_config()
+        policy_cfg = self.config_repo.get_policy_config()
         timeout_minutes = policy_cfg["verification_timeout_minutes"]
         task = "阅读入群须知、完成人机验证" if JoinNotice.load() else "完成人机验证"
         welcome_message = TelegramMessage.render_markdown(t"""\
@@ -251,17 +312,9 @@ class VerificationService:
         self, user_id: int, timeout_minutes: int, messages: VerificationMessages
     ) -> VerificationMessages | None:
         """登记待验证记录与超时任务，返回被取代的上一次验证。"""
-        job = self.scheduler.add_job(
-            kick_unverified_user,
-            "date",
-            run_date=utc_now() + timedelta(minutes=timeout_minutes),
-            args=[user_id],
-            id=f"kick_{user_id}",
-            replace_existing=True,
-            misfire_grace_time=None,
-        )
+        _schedule_kick(self.scheduler, user_id, timedelta(minutes=timeout_minutes))
         stale = await self.verification_repo.delete(user_id)
-        await self.verification_repo.create(user_id, job.id, messages)
+        await self.verification_repo.create(user_id, _kick_job_id(user_id), messages)
         return stale
 
     async def start_join_request(
@@ -291,7 +344,7 @@ class VerificationService:
                 )
             return
 
-        policy_cfg = await self.config_repo.get_policy_config()
+        policy_cfg = self.config_repo.get_policy_config()
         stale = await self._open_challenge(
             user_id,
             policy_cfg["verification_timeout_minutes"],
@@ -366,7 +419,7 @@ class VerificationService:
 
     async def _attempts_left(self, user_id: int) -> int | None:
         """计入本次失败后，封禁前还能失败的次数；不限次数时返回 ``None``。"""
-        policy_cfg = await self.config_repo.get_policy_config()
+        policy_cfg = self.config_repo.get_policy_config()
         limit = policy_cfg["verification_max_failures"]
         if limit == 0:
             return None
@@ -439,6 +492,17 @@ class VerificationService:
         if messages is not None:
             await self.remove_traces(user_id, messages, notice_id)
 
+    async def accept_by_admin(self, user_id: int) -> None:
+        """管理员已在 Telegram 中解除成员的临时禁言，不再要求其完成验证。"""
+        if not await self.verification_repo.is_unverified_member(user_id):
+            return
+        messages = await self.verification_repo.delete(user_id)
+        with contextlib.suppress(JobLookupError):
+            self.scheduler.remove_job(_kick_job_id(user_id))
+        if messages is not None:
+            logger.info("管理员已解除用户 {} 的禁言，不再要求验证。", user_id)
+            await self._remove_prompts(user_id, messages)
+
     async def close_join_request(self, user_id: int) -> None:
         """申请者未作答就已入群或被封禁时，结束其验证。"""
         challenge = await self.verification_repo.get(user_id)
@@ -498,7 +562,7 @@ class VerificationService:
 
     async def _keep_welcome(self, message_id: int) -> None:
         """按设置的时长保留欢迎消息。"""
-        policy_cfg = await self.config_repo.get_policy_config()
+        policy_cfg = self.config_repo.get_policy_config()
         if keep_minutes := policy_cfg["welcome_message_keep_minutes"]:
             _schedule_welcome_removal(
                 self.scheduler, message_id, timedelta(minutes=keep_minutes)
@@ -513,10 +577,7 @@ class VerificationService:
         Returns:
             渲染后的 Markdown 欢迎文案（包含成员可点击提及链接）。
         """
-        user_name: str | bool | None = None
-        with contextlib.suppress(errors.RPCError, ValueError):
-            user_name = await self.client.get_user_name(user_id)
-        display_name = str(user_name) if user_name else str(user_id)
+        display_name = await display_name_or_id(self.client, user_id)
         return TelegramMessage.render_markdown(t"""\
             🎉 欢迎新成员 [{display_name}](tg://user?id={user_id}) 加入本群！
 
@@ -528,23 +589,16 @@ class VerificationService:
     ) -> tuple[list[str], io.BytesIO]:
         """生成验证码，返回打乱顺序的选项与图片。"""
         user_id = challenge.id
-        if challenge.captcha_answer is None:
-            correct_answer, image_data = generate_captcha()
-            await self.verification_repo.update_answer(user_id, correct_answer)
-        else:
+        answer, image_data = challenge.captcha_answer, None
+        if answer is None:
+            drawn, image_data = generate_captcha()
+            answer = await self.verification_repo.set_answer(user_id, drawn)
+            if answer != drawn:
+                image_data = None
+        if image_data is None:
             # 重复点击开始时答案不变，否则点选上一张图片的正确答案会被移出群组
-            correct_answer, image_data = generate_captcha(int(challenge.captcha_answer))
-
-        options = {int(correct_answer)}
-        while len(options) < 4:
-            offset = randint(-10, 10)
-            if offset == 0:
-                continue
-            options.add(int(correct_answer) + offset)
-
-        return [str(option) for option in sample(list(options), len(options))], (
-            image_data
-        )
+            _, image_data = generate_captcha(int(answer))
+        return _build_options(user_id, answer), image_data
 
     async def get_chat_title(self) -> str:
         """返回主群名称，暂时读取不到时返回“群组”。"""
@@ -559,7 +613,7 @@ class VerificationService:
         if not challenge:
             return None
 
-        policy_cfg = await self.config_repo.get_policy_config()
+        policy_cfg = self.config_repo.get_policy_config()
         timeout_minutes = policy_cfg["verification_timeout_minutes"]
         image_data: io.BytesIO | None = None
         keyboard: list[list[Any]]
@@ -685,7 +739,7 @@ class VerificationService:
         Returns:
             以纯文本描述的操作结果，用于按钮的弹出提示。
         """
-        user_name = await self.client.get_user_name(user_id) or user_id
+        user_name = await display_name_or_id(self.client, user_id)
         challenge = await self.verification_repo.get(user_id)
         if not challenge:
             await self._remove_from_group(prompt_id)
@@ -700,13 +754,33 @@ class VerificationService:
             self.scheduler.remove_job(challenge.scheduler_job_id)
         rejection = await reject_unverified_user(user_id, reject_reason, is_ban=is_ban)
         if not rejection.is_removed:
+            cause = f"：{rejection.error}。" if rejection.error else "，"
             return Result(
                 success=False,
-                message=f"暂时无法移出 {user_name}，稍后会自动重试。",
+                message=f"无法移出 {user_name}{cause}稍后会自动重试。",
             )
 
         action = "移出群组并封禁" if is_ban else "移出群组"
         return Result(success=True, message=f"已将 {user_name} {action}。")
+
+
+async def recover_verifications(app: FastAPI) -> None:
+    """为没有超时任务的待验证记录重新计时。
+
+    停机瞬间登记的任务，以及从备份恢复后的数据库，都可能只有记录而没有任务；不补上的话，
+    成员会一直处于禁言状态。
+    """
+    async with async_session() as session:
+        service = VerificationService(app, session)
+        timeout = service.config_repo.get_policy_config()[
+            "verification_timeout_minutes"
+        ]
+        for challenge in await service.verification_repo.list_all():
+            if app.state.scheduler.get_job(challenge.scheduler_job_id) is None:
+                logger.warning("用户 {} 的验证没有超时任务，已重新计时。", challenge.id)
+                _schedule_kick(
+                    app.state.scheduler, challenge.id, timedelta(minutes=timeout)
+                )
 
 
 async def kick_unverified_user(user_id: int, is_ban: bool = False) -> bool:
@@ -727,11 +801,10 @@ async def reject_unverified_user(
     """
     app = get_current_app()
 
-    session_factory: async_sessionmaker[AsyncSession] = async_session
     client: TelethonClientWarper = app.state.telethon_client
-    display_name = await resolve_telegram_display_name(client, user_id)
+    display_name = await display_name_or_id(client, user_id)
 
-    async with KICK_TASK_SEMAPHORE, session_factory() as session:
+    async with KICK_TASK_SEMAPHORE, async_session() as session:
         service = VerificationService(app, session)
         # 以删除待验证记录作为执行凭据：等待期间用户可能已通过验证，此时不得再移出或删号
         messages = await service.verification_repo.delete(user_id)
@@ -770,24 +843,26 @@ async def reject_unverified_user(
                 notice_id = await client.kick_and_ban_participant(user_id)
             else:
                 notice_id = await client.kick_participant(user_id)
-        except _TRANSIENT_ERRORS as e:
-            # 暂时性故障：保留验证记录并稍后重试，否则成员会一直处于禁言状态
-            delay = max(_RETRY_SECONDS, getattr(e, "seconds", 0))
-            logger.warning("移出未验证用户 {} 失败，{} 秒后重试: {}", user_id, delay, e)
-            app.state.scheduler.add_job(
-                kick_unverified_user,
-                "date",
-                run_date=utc_now() + timedelta(seconds=delay),
-                args=[user_id, is_ban],
-                id=f"kick_{user_id}",
-                replace_existing=True,
-                misfire_grace_time=None,
-            )
-            await service.verification_repo.create(user_id, f"kick_{user_id}", messages)
-            return Rejection(False)
-        except (errors.RPCError, ValueError) as e:
-            logger.warning("移出未验证用户 {} 失败: {}", user_id, e)
-            is_failure, is_banned, attempts_left = False, is_ban, None
+        except errors.UserNotParticipantError:
+            logger.info("用户 {} 已不在群内。", user_id)
+        except (errors.RPCError, ConnectionError, ValueError) as e:
+            is_transient = isinstance(e, _TRANSIENT_ERRORS)
+            if is_join_request and not is_transient:
+                # 申请仍留给管理员审批，用户可以重新申请
+                logger.warning("拒绝用户 {} 的入群申请失败: {}", user_id, e)
+                is_failure, is_banned, attempts_left = False, is_ban, None
+            else:
+                # 成员仍在群内：保留验证记录并重试，不能清理账号或谎报已移出
+                delay = _RETRY_SECONDS if is_transient else _BLOCKED_RETRY_SECONDS
+                delay = max(delay, getattr(e, "seconds", 0))
+                logger.error("移出用户 {} 失败，{} 秒后重试: {}", user_id, delay, e)
+                _schedule_kick(
+                    app.state.scheduler, user_id, timedelta(seconds=delay), is_ban
+                )
+                await service.verification_repo.create(
+                    user_id, _kick_job_id(user_id), messages
+                )
+                return Rejection(False, error=_explain_removal_error(e))
 
         if is_banned:
             # 管理员日后解封时重新计数

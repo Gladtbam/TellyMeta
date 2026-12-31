@@ -15,6 +15,7 @@ from clients.jellyfin_client import JellyfinClient
 from core.database import async_session
 from core.log_setup import setup_logging
 from core.time_utils import utc_now
+from repositories import settings_schema as schema
 from repositories.config_repo import ConfigRepository
 from services.notification_renderer import (
     ExternalServerErrorPayload,
@@ -32,7 +33,7 @@ POLICY = {
     "account_renew_advance_days": 7,
     "request_expire_days": 7,
 }
-OPS = ConfigRepository.SCHEDULE_DEFAULTS
+OPS = schema.SCHEDULES
 BAD_SETTINGS = [
     ("llm", {"ai_api_key": "k", "ai_base_url": "http://[::1/v1"}),
     ("llm", {"ai_api_key": "k", "ai_base_url": "https://api.open\nai.com/v1"}),
@@ -78,6 +79,19 @@ async def test_harmful_settings_are_refused(
     assert await current() == before
 
 
+@pytest.mark.parametrize("value", ["NaN", "1e999"])
+async def test_numbers_must_be_finite(api: httpx2.AsyncClient, value: str):
+    """这两种写法都能通过 JSON 解析，保存后会让计价与翻译出错。"""
+    headers = login(1) | {"Content-Type": "application/json"}
+    for page, name in (("llm", "ai_temperature"), ("points", "points_discount_rate")):
+        response = await api.post(
+            f"/api/settings/system/{page}",
+            content=f'{{"{name}": {value}}}',
+            headers=headers,
+        )
+        assert response.status_code == 422, response.text
+
+
 async def test_startup_survives_harmful_saved_settings(
     live_env: AppEnv, monkeypatch: pytest.MonkeyPatch
 ):
@@ -85,12 +99,12 @@ async def test_startup_survives_harmful_saved_settings(
     await save(
         {
             ConfigRepository.KEY_ENABLE_LLM_TRANSLATE: "true",
-            ConfigRepository.KEY_AI_API_KEY: "k",
-            ConfigRepository.KEY_AI_BASE_URL: "http://[::1/v1",
-            ConfigRepository.KEY_TRAFFIC_UDP_HOST: "0..0.0.0",
-            ConfigRepository.KEY_SCHEDULE_REQUEST_EXPIRE_HOURS: str(10**11),
-            ConfigRepository.schedule_key("schedule_backup_db"): "99",
-            ConfigRepository.KEY_ACCOUNT_DELETE_GRACE_DAYS: str(10**7),
+            "system:ai_api_key": "k",
+            "system:ai_base_url": "http://[::1/v1",
+            "traffic:udp_host": "0..0.0.0",
+            "ops:schedule_request_expire_hours": str(10**11),
+            "ops:schedule_backup_db": "99",
+            "policy:account_delete_grace_days": str(10**7),
         }
     )
     server_id, media = await live_env.add_media_server("emby")
@@ -240,3 +254,110 @@ def test_webhook_token_is_not_logged(capsys: pytest.CaptureFixture[str]):
         with capsys.disabled():
             setup_logging()
     assert "SECRET" not in output and "/webapp/" in output
+
+
+# 已经发布的设置键名。改名或删除会让服务器上保存过的设置悄悄变回默认值，
+# 确实要改时必须同时用数据库升级脚本迁移旧数据，再更新这里。
+PUBLISHED_KEYS = {
+    "blind_box": """
+        config
+    """,
+    "community": """
+        announcement message_counts
+    """,
+    "game": """
+        allow_admin_participate allowed_topic_ids bomb_duration_seconds
+        bomb_enabled bomb_max_number bomb_participation_reward bomb_weight
+        chest_duration_seconds chest_enabled chest_slots chest_weight
+        cooldown_minutes daily_award_limit max_messages min_active_users
+        min_messages quiz_duration_seconds quiz_enabled quiz_max_attempts
+        quiz_server_ids quiz_weight reward_code_renew_enabled
+        reward_code_renew_weight reward_code_signup_enabled
+        reward_code_signup_weight reward_extend_days reward_extend_enabled
+        reward_extend_weight reward_points_enabled reward_points_max
+        reward_points_min reward_points_weight reward_traffic_enabled
+        reward_traffic_ratio reward_traffic_weight sudoku_difficulty
+        sudoku_duration_seconds sudoku_enabled sudoku_max_winners
+        sudoku_min_solve_seconds sudoku_weight trigger_probability
+    """,
+    "giveaway": """
+        members_can_send_red_packets red_packet_daily_points
+        red_packet_expire_hours red_packet_min_shares topic_id
+    """,
+    "join_notice": """
+        answer enabled min_seconds question text url wrong_answers
+    """,
+    "leaderboard": """
+        enable enable_watch_time
+    """,
+    "moderation": """
+        blocked_keywords blocked_messages command_blacklist
+        command_filter_mode command_whitelist unscored_messages
+    """,
+    "ops": """
+        db_backup_retention_days schedule_backup_db schedule_ban_expired
+        schedule_cleanup_cache schedule_cleanup_inactive
+        schedule_delete_banned schedule_nsfw_retry_minutes
+        schedule_request_expire_hours schedule_settle_scores
+        schedule_watch_time_leaderboard_time
+        schedule_watch_time_leaderboard_weekday
+    """,
+    "points": """
+        checkin_consecutive_bonus checkin_lucky_interval checkin_max
+        checkin_min discount_apply_generate_code discount_apply_register
+        discount_apply_rename discount_apply_renew discount_apply_request
+        discount_apply_traffic_pack discount_enabled discount_end_at
+        discount_pin_announcement discount_pin_chat_id
+        discount_pin_message_id discount_pin_notify discount_rate
+        discount_start_at enable_chat enable_checkin enable_generate_code
+        enable_register enable_rename enable_renew enable_request
+        enable_spam enable_traffic_pack enable_warn message_daily_cap
+        renew_fixed renew_max renew_min renew_mode spam_threshold
+    """,
+    "policy": """
+        account_delete_grace_days account_renew_advance_days
+        request_expire_days verification_max_failures
+        verification_timeout_minutes welcome_message_keep_minutes
+    """,
+    "subtitle": """
+        daily_mb daily_uploads formats
+    """,
+    "system": """
+        ai_api_key ai_base_url ai_concurrency ai_model ai_rpd ai_rpm
+        ai_temperature ai_tpm enable_chat_drop_games
+        enable_cleanup_inactive_users enable_llm_translate
+        enable_mkv_process enable_points enable_verification
+        mkv_exclude_keywords pending_nsfw_revokes secret_purge_pending
+        tmdb_api_key trash_guides_unsupported tvdb_api_key
+    """,
+    "traffic": """
+        enable flush_interval_seconds udp_host udp_port
+    """,
+    "watch_time": """
+        daily_cap_seconds disconnect_grace_seconds enable
+        heartbeat_interval_seconds
+    """,
+}
+
+
+def test_published_setting_keys_never_change():
+    defined = {
+        setting.key
+        for group in vars(schema).values()
+        if isinstance(group, dict)
+        for setting in group.values()
+        if isinstance(setting, schema.Setting)
+    }
+    defined |= {schema.schedule_key(name) for name in schema.SCHEDULES}
+    defined |= {
+        value
+        for name, value in vars(ConfigRepository).items()
+        if name.startswith("KEY_") and isinstance(value, str)
+    }
+    published = {
+        f"{prefix}:{name}"
+        for prefix, names in PUBLISHED_KEYS.items()
+        for name in names.split()
+    }
+    assert published <= defined, "这些设置的键名不见了"
+    assert defined <= published, "新增了设置，请把键名登记到 PUBLISHED_KEYS"

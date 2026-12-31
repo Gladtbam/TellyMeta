@@ -93,8 +93,8 @@ async def test_rename_costs_points(member: Member, kind: str):
 
 async def test_default_price_follows_the_renewal_price(member: Member):
     ConfigRepository.cache |= {
-        ConfigRepository.KEY_POINTS_RENEW_MODE: "fixed",
-        ConfigRepository.KEY_POINTS_RENEW_FIXED: "200",
+        "points:renew_mode": "fixed",
+        "points:renew_fixed": "200",
     }
     server_id = await member.env.add_server(server_type="emby", name="默认")
     async with async_session() as session:
@@ -111,19 +111,19 @@ async def test_default_price_follows_the_renewal_price(member: Member):
 async def test_discount_applies_to_ratio_prices_only(member: Member):
     now = int(utc_now().timestamp())
     ConfigRepository.cache |= {
-        ConfigRepository.KEY_POINTS_RENEW_MODE: "fixed",
-        ConfigRepository.KEY_POINTS_RENEW_FIXED: "200",
-        ConfigRepository.KEY_POINTS_DISCOUNT_ENABLED: "true",
-        ConfigRepository.KEY_POINTS_DISCOUNT_RATE: "0.5",
-        ConfigRepository.KEY_POINTS_DISCOUNT_END_AT: str(now + 3600),
-        ConfigRepository.KEY_POINTS_DISCOUNT_APPLY_RENAME: "true",
+        "points:renew_mode": "fixed",
+        "points:renew_fixed": "200",
+        "points:discount_enabled": "true",
+        "points:discount_rate": "0.5",
+        "points:discount_end_at": str(now + 3600),
+        "points:discount_apply_rename": "true",
     }
     await member.join(rename_points_mode="ratio", rename_points_ratio=0.2)
     assert await member.offer() == (True, 20, 40, False)
     assert (await member.rename("nine"))[0]
     assert await member.records() == [("rename", -20, 80, "影院")]
 
-    ConfigRepository.cache[ConfigRepository.KEY_POINTS_DISCOUNT_APPLY_RENAME] = "false"
+    ConfigRepository.cache["points:discount_apply_rename"] = "false"
     assert await member.offer() == (True, 40, 40, False)
 
 

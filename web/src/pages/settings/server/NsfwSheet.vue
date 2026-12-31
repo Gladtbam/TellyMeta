@@ -18,8 +18,9 @@ watch(open, (isOpen) => {
 })
 
 async function toggle(libraryId: string, next: boolean) {
-  await call('post', '/api/settings/servers/{server_id}/nsfw_libraries/{lib_id}/toggle', {
+  await call('post', '/api/settings/servers/{server_id}/nsfw_libraries/{lib_id}', {
     path: { server_id: props.serverId, lib_id: libraryId },
+    body: { is_nsfw: next },
   })
   const library = data.value?.find((item) => item.id === libraryId)
   if (library) library.is_nsfw = next

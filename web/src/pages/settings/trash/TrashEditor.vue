@@ -40,6 +40,8 @@ const state = reactive(
   }),
 )
 
+defineExpose({ isDirty: computed(() => state.dirty) })
+
 const REMOVED = '已从指南移除，请重新选择'
 
 // --- 质量配置 ---

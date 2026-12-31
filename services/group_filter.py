@@ -133,7 +133,7 @@ class GroupFilterRules:
 
         Args:
             text: 消息文字，或图片与视频的说明。
-            links: 隐藏在文字下的链接。
+            links: 正文以外显示的内容，例如隐藏的链接、投票选项与按钮。
             has_media: 消息是否带有图片等附件；带附件时不算整条消息只有这些字。
             own_commands: 本 Bot 的指令，不受白名单限制。
             bot_name: 本 Bot 的用户名。

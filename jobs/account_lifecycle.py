@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from core.database import async_session
 from core.time_utils import utc_now
+from jobs.session import job_session
 from services.account_service import AccountService
 from services.notification_renderer import (
     LifecycleRetryAlertPayload,
@@ -75,53 +75,43 @@ async def _execute_account_lifecycle_job(
     """
     app = get_current_app()
 
-    async with async_session() as session:
-        try:
-            account_service = AccountService(app, session)
-            outcome = await runner(account_service)
-            if (
-                retry_func is not None
-                and retry_job_id is not None
-                and outcome == retry_outcome
-            ):
-                _schedule_transient_retry(
-                    getattr(app.state, "scheduler", None),
-                    retry_func,
-                    retry_job_id,
-                    user_id,
-                    server_id,
-                )
-                srv = await account_service.server_repo.get_by_id(server_id)
-                mu = await account_service.media_repo.get_by_id(user_id, server_id)
-                server_name = srv.name if srv is not None else f"Server-{server_id}"
-                media_name = mu.media_name if mu is not None else str(user_id)
-                await emit_notification_safely(
-                    app,
-                    LifecycleRetryAlertPayload(
-                        server_name=server_name,
-                        media_name=media_name,
-                        user_id=user_id,
-                        job_kind=action_label,
-                        retry_count=1,
-                        error_message=(
-                            f"外部媒体服务器暂不可用，已安排延迟重试（任务 ID: {retry_job_id}）"
-                        ),
-                    ),
-                    server_id=server_id,
-                    source_key=f"lifecycle_retry:{server_id}:{user_id}:{action_label}",
-                    session=session,
-                )
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            logger.exception(
-                "执行{}单次任务失败: user_id={}, server_id={}, err={}",
-                action_label,
+    async with job_session(
+        f"为用户 {user_id} 在服务器 {server_id} 执行{action_label}"
+    ) as session:
+        account_service = AccountService(app, session)
+        outcome = await runner(account_service)
+        if (
+            retry_func is not None
+            and retry_job_id is not None
+            and outcome == retry_outcome
+        ):
+            _schedule_transient_retry(
+                getattr(app.state, "scheduler", None),
+                retry_func,
+                retry_job_id,
                 user_id,
                 server_id,
-                exc,
             )
-            await session.rollback()
-        finally:
-            await session.close()
+            srv = await account_service.server_repo.get_by_id(server_id)
+            mu = await account_service.media_repo.get_by_id(user_id, server_id)
+            server_name = srv.name if srv is not None else f"Server-{server_id}"
+            media_name = mu.media_name if mu is not None else str(user_id)
+            await emit_notification_safely(
+                app,
+                LifecycleRetryAlertPayload(
+                    server_name=server_name,
+                    media_name=media_name,
+                    user_id=user_id,
+                    job_kind=action_label,
+                    retry_count=1,
+                    error_message=(
+                        f"外部媒体服务器暂不可用，已安排延迟重试（任务 ID: {retry_job_id}）"
+                    ),
+                ),
+                server_id=server_id,
+                source_key=f"lifecycle_retry:{server_id}:{user_id}:{action_label}",
+                session=session,
+            )
 
 
 async def run_account_traffic_reset(user_id: int, server_id: int) -> None:
@@ -241,57 +231,47 @@ async def recover_and_calibrate_account_lifecycles(app: FastAPI) -> dict[str, in
         包含各类校准计数统计的字典；发生异常时返回空字典。
     """
 
-    async with async_session() as session:
-        try:
-            account_service = AccountService(app, session)
-            summary = await account_service.calibrate_account_lifecycles()
-            logger.info("媒体账号生命周期调度校准完成: {}", summary)
-            # 含回填与孤立任务清理在内的任意实际变更均发一次启动校准摘要
-            if any(
-                summary.get(k, 0) > 0
-                for k in (
-                    "resets",
-                    "unsuspended",
-                    "auto_renewed",
-                    "banned",
-                    "deleted",
-                    "backfilled_anchors",
-                    "backfilled_delete_at",
-                    "orphan_jobs_removed",
-                )
-            ):
-                details: list[str] = []
-                if summary.get("auto_renewed", 0) > 0:
-                    details.append(f"补跑到期自动续期: {summary['auto_renewed']}")
-                if summary.get("unsuspended", 0) > 0:
-                    details.append(f"补跑解除超流停用: {summary['unsuspended']}")
-                if summary.get("orphan_jobs_removed", 0) > 0:
-                    details.append(
-                        f"清理孤立调度任务: {summary['orphan_jobs_removed']}"
-                    )
-                total_accounts = summary.get("calibrated", 0) + summary.get(
-                    "deleted", 0
-                )
-                await emit_notification_safely(
-                    app,
-                    StartupCalibrationSummaryPayload(
-                        total_accounts=total_accounts,
-                        backfilled_count=(
-                            summary.get("backfilled_anchors", 0)
-                            + summary.get("backfilled_delete_at", 0)
-                        ),
-                        reset_count=summary.get("resets", 0),
-                        banned_count=summary.get("banned", 0),
-                        deleted_count=summary.get("deleted", 0),
-                        rescheduled_count=summary.get("calibrated", 0),
-                        details=details,
+    async with job_session("恢复媒体账号的定时任务") as session:
+        account_service = AccountService(app, session)
+        summary = await account_service.calibrate_account_lifecycles()
+        logger.info("媒体账号生命周期调度校准完成: {}", summary)
+        # 含回填与孤立任务清理在内的任意实际变更均发一次启动校准摘要
+        if any(
+            summary.get(k, 0) > 0
+            for k in (
+                "resets",
+                "unsuspended",
+                "auto_renewed",
+                "banned",
+                "deleted",
+                "backfilled_anchors",
+                "backfilled_delete_at",
+                "orphan_jobs_removed",
+            )
+        ):
+            details: list[str] = []
+            if summary.get("auto_renewed", 0) > 0:
+                details.append(f"补跑到期自动续期: {summary['auto_renewed']}")
+            if summary.get("unsuspended", 0) > 0:
+                details.append(f"补跑解除超流停用: {summary['unsuspended']}")
+            if summary.get("orphan_jobs_removed", 0) > 0:
+                details.append(f"清理孤立调度任务: {summary['orphan_jobs_removed']}")
+            total_accounts = summary.get("calibrated", 0) + summary.get("deleted", 0)
+            await emit_notification_safely(
+                app,
+                StartupCalibrationSummaryPayload(
+                    total_accounts=total_accounts,
+                    backfilled_count=(
+                        summary.get("backfilled_anchors", 0)
+                        + summary.get("backfilled_delete_at", 0)
                     ),
-                    session=session,
-                )
-            return summary
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            logger.exception("启动恢复校准媒体账号生命周期调度失败: {}", exc)
-            await session.rollback()
-            return {}
-        finally:
-            await session.close()
+                    reset_count=summary.get("resets", 0),
+                    banned_count=summary.get("banned", 0),
+                    deleted_count=summary.get("deleted", 0),
+                    rescheduled_count=summary.get("calibrated", 0),
+                    details=details,
+                ),
+                session=session,
+            )
+        return summary
+    return {}

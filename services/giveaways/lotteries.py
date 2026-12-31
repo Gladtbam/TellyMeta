@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Sequence
 from datetime import timedelta
 from secrets import SystemRandom
@@ -13,6 +14,7 @@ from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import async_session
+from core.job_store import schedule_once
 from core.task_utils import create_background_task
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local, utc_now
@@ -46,17 +48,15 @@ from services.giveaways.common import (
     Card,
     build_message_url,
     find_audience_refusal,
-    find_member_refusal,
     get_card_updater,
     get_member_name,
-    get_member_state,
     has_usable_account,
-    schedule_once,
     send_to_group,
     target_chat,
     target_topic,
 )
 from services.giveaways.prizes import INTERRUPTED, PrizeDelivery, describe_prize
+from services.group_members import find_member_refusal, get_member_state
 from services.notification_service import NotificationService
 from services.result import Result
 from services.reward_service import CommunityRewardService
@@ -160,7 +160,7 @@ class LotteryService:
         label = item.name if is_custom else describe_prize(item.kind, item.amount)
         match item.kind:
             case PrizeKind.POINTS:
-                if not ConfigRepository.is_points_enabled_from_cache():
+                if not ConfigRepository.is_points_enabled():
                     return "积分功能已关闭，不能用积分作奖品。"
             case PrizeKind.SIGNUP_CODE | PrizeKind.RENEW_CODE:
                 server = await ServerRepository(self.session).get_by_id(
@@ -175,7 +175,7 @@ class LotteryService:
                 server_id = server.id
                 label = describe_prize(item.kind, 0, server_name=server.name)
             case PrizeKind.TRAFFIC:
-                if not await ConfigRepository(self.session).is_traffic_enabled():
+                if not ConfigRepository.is_traffic_enabled():
                     return "流量统计已关闭，不能用流量包作奖品。"
         return LotteryPrize(
             kind=item.kind,
@@ -263,8 +263,24 @@ class LotteryService:
         """发放还没有发放的奖品，并把需要人工处理的告诉发起者。"""
         wins = await self.repo.list_wins(lottery_id=lottery_id)
         for winner_id in [win.winner.id for win in wins]:
-            await self.delivery.deliver(winner_id, expected=(PrizeStatus.PENDING,))
+            await self._deliver_pending(winner_id)
         await self._report_to_creator(lottery_id)
+
+    async def _deliver_pending(self, winner_id: int) -> None:
+        """发放一份奖品；出错时标为失败，不影响其他中奖者。"""
+        try:
+            await self.delivery.deliver(winner_id, expected=(PrizeStatus.PENDING,))
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            await self.session.rollback()
+            logger.exception("发放抽奖奖品 {} 失败: {}", winner_id, exc)
+            # 已经发放、只是通知失败的，状态不再是等待发放，不受影响
+            await self.repo.update_winner(
+                winner_id,
+                PrizeStatus.FAILED,
+                expected=(PrizeStatus.PENDING,),
+                detail="发放时出错，奖品没有发出，可以重新发放。",
+            )
+            await self.session.commit()
 
     async def _pick_winners(self, lottery_id: int, audience: str) -> None:
         """随机排列参加者，按奖品的顺序依次取符合条件的人。"""
@@ -357,7 +373,7 @@ class LotteryService:
         )
 
     async def _report_to_creator(self, lottery_id: int) -> None:
-        """有奖品需要人工处理时，私聊告诉发起抽奖的管理员。"""
+        """有奖品需要人工处理或没有抽出时，私聊告诉发起抽奖的管理员。"""
         lottery = await self.repo.get(lottery_id)
         wins = await self.repo.list_wins(lottery_id=lottery_id)
         if lottery is None:
@@ -377,9 +393,20 @@ class LotteryService:
                 lines.append(
                     f"{_mention(win.winner.name, win.winner.user_id)}：{label}"
                 )
+        if len(lines) > 1:
+            lines += ["", "请到小程序「抽奖」中处理。"]
+        won = Counter(win.prize.id for win in wins)
+        # 没有人参加时，群里的卡片已经写明
+        unclaimed = lottery.entrant_count and [
+            f"{TelegramMessage.escape_markdown(prize.label)} × {left}"
+            for prize in await self.repo.list_prizes([lottery_id])
+            if (left := prize.quantity - won[prize.id]) > 0
+        ]
+        if unclaimed:
+            lines += ["", "以下奖品没有抽出，因为没有更多符合领取条件的人："]
+            lines += unclaimed
         if len(lines) == 1:
             return
-        lines += ["", "请到小程序「抽奖」中处理。"]
         await self.session.commit()
         await NotificationService(self.app).deliver_direct_dm(
             user_id=lottery.creator_id,
@@ -412,9 +439,11 @@ class LotteryService:
 
     async def recover(self) -> None:
         """启动时重新登记开奖任务，并继续处理停机时没有完成的开奖与发放。"""
-        if count := await self.repo.fail_interrupted(INTERRUPTED):
+        interrupted = await self.repo.fail_interrupted(INTERRUPTED)
+        if interrupted:
             logger.warning(
-                "有 {} 份抽奖奖品在上次停机时发放到一半，请管理员核对", count
+                "有 {} 份抽奖奖品在上次停机时发放到一半，请管理员核对",
+                len(interrupted),
             )
         for lottery in await self.repo.list_open():
             if lottery.message_id is None and lottery.status == GiveawayStatus.ACTIVE:
@@ -426,8 +455,12 @@ class LotteryService:
             else:
                 self._schedule_draw(lottery)
                 self.refresh_card(lottery.id)
-        if undelivered := await self.repo.list_undelivered():
-            create_background_task(_resume_delivery(self.app, undelivered))
+        # 正在开奖的会在开奖后一并处理
+        resumed = {*interrupted, *await self.repo.list_undelivered()} - {
+            lottery.id for lottery in await self.repo.list_open()
+        }
+        if resumed:
+            create_background_task(_resume_delivery(self.app, sorted(resumed)))
 
     async def get_page(self, user_id: int, *, is_admin: bool) -> LotteriesResponse:
         """返回抽奖列表与本人的奖品。"""

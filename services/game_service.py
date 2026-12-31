@@ -165,7 +165,7 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
         settings = get_settings()
         chat_id = int(settings.telegram_chat_id)
         async with self.drop_state.round_lock:
-            cfg = await self.config_repo.get_chat_drop_games_config()
+            cfg = self.config_repo.get_chat_drop_games_config()
             if not cfg["enable_chat_drop_games"]:
                 return False, "聊天掉落与限时小游戏功能未开启。", None
 
@@ -315,7 +315,7 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
             self.drop_state.has_active_round = False
 
         # 热路径直接读取缓存配置，模块关闭或常规聊天累计阶段绝不查库
-        cfg = ConfigRepository.get_chat_drop_games_config_from_cache()
+        cfg = ConfigRepository.get_chat_drop_games_config()
         if not cfg["enable_chat_drop_games"]:
             return None
 

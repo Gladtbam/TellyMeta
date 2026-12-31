@@ -24,23 +24,20 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import BigInteger, Connection, Integer, literal_column, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
-from alembic import command
 from core.database import (
     DATA_DIR,
     DATABASE_URL,
     is_sqlite_url,
     normalize_async_database_url,
 )
+from core.schema import alembic_config, upgrade_schema
 from core.table_copy import copy_all_tables, open_engine
 from models.orm import Base
-
-ROOT_DIR = Path(__file__).resolve().parent.parent
 
 
 def resolve_database_url(raw: str | None, default_url: str) -> str:
@@ -64,18 +61,6 @@ def mask_database_url(url: str) -> str:
         return url
 
 
-def _alembic_config(url: str) -> Config:
-    config = Config(str(ROOT_DIR / "alembic.ini"))
-    config.set_main_option("script_location", str(ROOT_DIR / "alembic"))
-    config.attributes["sqlalchemy.url"] = url
-    return config
-
-
-def upgrade_schema(url: str) -> None:
-    """将数据库的表结构升级到当前程序的版本"""
-    command.upgrade(_alembic_config(url), "head")
-
-
 @contextmanager
 def current_schema(source_url: str) -> Iterator[str]:
     """源库是旧版本的 SQLite（如升级前的备份）时，改用升级后的临时副本，不改动原文件"""
@@ -83,7 +68,7 @@ def current_schema(source_url: str) -> Iterator[str]:
     if not is_sqlite_url(source_url) or not database or not Path(database).is_file():
         yield source_url
         return
-    head = ScriptDirectory.from_config(_alembic_config(source_url)).get_current_head()
+    head = ScriptDirectory.from_config(alembic_config(source_url)).get_current_head()
     with closing(sqlite3.connect(database)) as source:
         row = source.execute("SELECT version_num FROM alembic_version").fetchone()
         if row and row[0] == head:

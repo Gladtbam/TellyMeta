@@ -133,8 +133,8 @@ class AccountRename(AccountBase):
             server,
             await self.telegram_repo.get_renew_score(scope="rename"),
             has_free_rename=account.free_rename,
-            points_enabled=await self.config_repo.is_points_enabled(),
-            points_rename_enabled=await self.config_repo.is_points_feature_enabled(
+            points_enabled=self.config_repo.is_points_enabled(),
+            points_rename_enabled=self.config_repo.is_points_feature_enabled(
                 ConfigRepository.KEY_ENABLE_POINTS_RENAME
             ),
         )

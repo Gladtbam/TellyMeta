@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useId } from 'vue'
+import { onBeforeUnmount, useId } from 'vue'
 import { useFieldError } from '@/lib/fieldError'
 
 const props = withDefaults(
@@ -26,7 +26,13 @@ function onInput(event: Event) {
   clearError()
   const value = (event.target as HTMLInputElement).valueAsNumber
   model.value = Number.isNaN(value) ? null : value
+  if (model.value !== null) lastValue = model.value
 }
+// 清空后又被隐藏时不会再提示「请填写此项」，恢复之前的值以免无法保存
+let lastValue = model.value
+onBeforeUnmount(() => {
+  if (model.value === null && !props.optional) model.value = lastValue
+})
 
 const allowsNegative = props.min === undefined || props.min < 0
 const inputMode = allowsNegative ? undefined : props.step === 1 ? 'numeric' : 'decimal'

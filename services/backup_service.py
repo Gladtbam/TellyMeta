@@ -197,7 +197,7 @@ async def backup_database(*, manual: bool = False) -> Path:
         raise BackupError(str(exc) or type(exc).__name__) from exc
     logger.info("数据库备份成功: {}", target)
 
-    days = ConfigRepository.get_ops_config_from_cache()["db_backup_retention_days"]
+    days = ConfigRepository.get_ops_config()["db_backup_retention_days"]
     if not manual:
         # 先于复制执行：额外目录长期不可用时，旧备份不能在数据库所在磁盘上越积越多
         await asyncio.to_thread(_remove_expired, BACKUP_DIR, days)

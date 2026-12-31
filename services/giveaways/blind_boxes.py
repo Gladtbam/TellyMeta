@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 from random import SystemRandom
 from typing import NamedTuple
@@ -12,10 +12,12 @@ from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import async_session
+from core.job_store import schedule_once
 from core.task_utils import create_background_task
 from core.telegram_message import TelegramMessage
 from core.time_utils import local_day_start_utc, utc_now
 from models.blind_boxes import (
+    BLANKS,
     BlindBoxDto,
     BlindBoxesResponse,
     BlindBoxFailureDto,
@@ -41,7 +43,6 @@ from services.giveaways.common import (
     delete_from_group,
     edit_in_group,
     get_member_name,
-    schedule_once,
     send_to_group,
     target_chat,
 )
@@ -97,7 +98,7 @@ def is_open() -> bool:
     """盲盒是否开放；关闭积分功能后同样不能开。"""
     return (
         ConfigRepository.get_blind_box_config().enabled
-        and ConfigRepository.is_points_enabled_from_cache()
+        and ConfigRepository.is_points_enabled()
     )
 
 
@@ -109,6 +110,13 @@ def _describe(
         return "空盒"
     name = describe_prize(kind, low, high, server_name=server.name if server else "")
     return (f"扣 {name}" if kind == BoxPrizeKind.PENALTY else name)[:128]
+
+
+def _can_win(options: Iterable[_Option]) -> bool:
+    """成员是否有机会得到奖品；只剩空盒与扣分时不能让人花积分打开。"""
+    return any(
+        not option.unavailable and option.prize.kind not in BLANKS for option in options
+    )
 
 
 def draw(options: Sequence[_Option]) -> _Draw:
@@ -155,7 +163,7 @@ class BlindBoxService:
         now = utc_now()
         if await self.repo.has_waiting(user_id, now - _OPEN_WITHIN):
             return "您还有一个没打开的盲盒，请先打开它。"
-        if all(option.unavailable for option in await self._list_options(user_id)):
+        if not _can_win(await self._list_options(user_id)):
             return _NO_PRIZES
         box = BlindBox(
             user_id=user_id,
@@ -194,13 +202,16 @@ class BlindBoxService:
             return Result(False, "这是别人的盲盒，发送 /box 请求自己的。")
         if not is_open():
             return Result(False, "盲盒已经关闭。")
-        options = [
-            option
-            for option in await self._list_options(user_id)
-            if not option.unavailable
-        ]
-        if not options:
+        price = ConfigRepository.get_blind_box_config().price
+        if box.price != price:
+            # 内容总是按最新的设置，因此不能再用旧的价格
+            if await self.repo.discard(box_id) and box.message_id is not None:
+                await delete_from_group(self.app, box.chat_id, box.message_id)
+            return Result(False, f"盲盒价格已改为 {price} 积分，请重新发送 /box。")
+        options = await self._list_options(user_id)
+        if not _can_win(options):
             return Result(False, _NO_PRIZES)
+        options = [option for option in options if not option.unavailable]
         # 结束读取时打开的事务，否则 SQLite 不能接着写入
         await self.session.commit()
         if refusal := await self._settle(box, draw(options)):
@@ -363,11 +374,14 @@ class BlindBoxService:
                 "有 {} 份盲盒奖品在上次停机时发放到一半，请管理员核对", count
             )
             create_background_task(self._alert_admins(count, source="restart"))
+        opened = []
         for box in await self.repo.list_unfinished(utc_now() - _CLEAN_SINCE):
             if box.status == BoxStatus.WAITING:
                 self._schedule_clean(box.id, box.created_at + _OPEN_WITHIN)
             else:
-                await self._show(box)  # 停机前可能还没来得及更新卡片
+                opened.append(box.id)
+        if opened:  # 停机前可能还没来得及更新卡片
+            create_background_task(_show_again(self.app, opened))
 
     async def is_visible_to(self, user_id: int) -> bool:
         """是否在小程序首页显示盲盒入口；关闭后仍能查看打开过的盲盒。"""
@@ -463,7 +477,7 @@ class BlindBoxService:
             server.id: server
             for server in await ServerRepository(self.session).get_all_enabled()
         }
-        has_traffic = await ConfigRepository(self.session).is_traffic_enabled()
+        has_traffic = ConfigRepository.is_traffic_enabled()
         eligibility = None
         if any(prize.kind in ACCOUNT_PRIZES for prize in prizes):
             eligibility = await CommunityRewardService(
@@ -498,7 +512,12 @@ class BlindBoxService:
         keep = ConfigRepository.get_blind_box_config().keep_minutes
         if keep and box.opened_at is not None:
             self._schedule_clean(box.id, box.opened_at + timedelta(minutes=keep))
-        await edit_in_group(self.app, box.chat_id, box.message_id, self._render(box))
+        is_shown = await edit_in_group(
+            self.app, box.chat_id, box.message_id, self._render(box)
+        )
+        if is_shown and not keep and box.status != BoxStatus.FAILED:
+            # 卡片一直保留，之后不再更新；不清除的话每次启动都要重新编辑一遍
+            await self.repo.set_message(box.id, None)
 
     async def _send_code(self, box: BlindBox) -> None:
         """私聊发送激活码；送达不了时改为站内通知，其中不含激活码。"""
@@ -554,3 +573,11 @@ class BlindBoxService:
         title = TelegramMessage.render_markdown(t"🎁 **{name}** 打开了盲盒")
         outcome = TelegramMessage.escape_markdown(_describe_outcome(box))
         return Card(f"{title}\n\n{outcome}")
+
+
+async def _show_again(app: FastAPI, box_ids: Sequence[int]) -> None:
+    async with async_session() as session:
+        service = BlindBoxService(app, session)
+        for box_id in box_ids:
+            if box := await service.repo.get(box_id):
+                await service._show(box)

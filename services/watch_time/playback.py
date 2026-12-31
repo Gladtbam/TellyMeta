@@ -28,6 +28,29 @@ from services.watch_time.metering import (
     classify_step_validity,
 )
 
+# 停止后这么多秒内收到的同一次播放的进度，视为网络延迟造成的乱序
+_LATE_REPORT_SECONDS = 30
+
+
+def _is_late_report(
+    sess: MediaPlaybackSession | None,
+    user_id: int,
+    event: NormalizedPlaybackEvent,
+    now: datetime,
+) -> bool:
+    """判断是否为停止之后才送达的旧进度。
+
+    若据此重新开始计时，再也不会有停止事件来结束它，会多算一段宽限时间。
+    """
+    if sess is None or sess.ended_at is None or sess.is_active:
+        return False
+    same_play = event.play_session_id in (None, sess.play_session_id)
+    return (
+        same_play
+        and (sess.user_id, sess.item_id) == (user_id, event.item_id)
+        and now - sess.ended_at < timedelta(seconds=_LATE_REPORT_SECONDS)
+    )
+
 
 class PlaybackEvents(WatchTimeLedger):
     """按播放、暂停、进度与停止事件推进会话。"""
@@ -56,7 +79,7 @@ class PlaybackEvents(WatchTimeLedger):
         server_id = server.id
         if not server.is_enabled or not server.enable_watch_time:
             return 0
-        if not await self.config_repo.is_watch_time_enabled():
+        if not self.config_repo.is_watch_time_enabled():
             return 0
 
         media_user = await self.repo.find_media_user(server_id, event.media_user_id)
@@ -91,7 +114,7 @@ class PlaybackEvents(WatchTimeLedger):
                 fresh_server is None
                 or not fresh_server.is_enabled
                 or not fresh_server.enable_watch_time
-                or not await self.config_repo.is_watch_time_enabled()
+                or not self.config_repo.is_watch_time_enabled()
             ):
                 if commit and self.session.in_transaction():
                     await self.session.commit()
@@ -196,35 +219,8 @@ class PlaybackEvents(WatchTimeLedger):
         now: datetime,
     ) -> int:
         """在持锁上下文中按标准动作类型分发并执行会话状态迁移"""
-        if event.action == PlaybackAction.START:
-            return await self._handle_start_event(
-                server_id=server_id,
-                media_user=media_user,
-                sess=sess,
-                event=event,
-                policy=policy,
-                now=now,
-            )
         if event.action == PlaybackAction.PAUSE:
             return await self._handle_pause_event(
-                media_user=media_user,
-                sess=sess,
-                event=event,
-                policy=policy,
-                now=now,
-            )
-        if event.action == PlaybackAction.UNPAUSE:
-            return await self._handle_unpause_event(
-                server_id=server_id,
-                media_user=media_user,
-                sess=sess,
-                event=event,
-                policy=policy,
-                now=now,
-            )
-        if event.action == PlaybackAction.PROGRESS:
-            return await self._handle_progress_event(
-                server_id=server_id,
                 media_user=media_user,
                 sess=sess,
                 event=event,
@@ -239,31 +235,51 @@ class PlaybackEvents(WatchTimeLedger):
                 policy=policy,
                 now=now,
             )
-        return 0
+        if event.action not in (
+            PlaybackAction.START,
+            PlaybackAction.UNPAUSE,
+            PlaybackAction.PROGRESS,
+        ):
+            return 0
 
-    async def _handle_start_event(
-        self,
-        *,
-        server_id: int,
-        media_user: MediaUser,
-        sess: MediaPlaybackSession | None,
-        event: NormalizedPlaybackEvent,
-        policy: WatchTimePolicy,
-        now: datetime,
-    ) -> int:
-        """处理 ``START`` 事件，同一客户端未发 Stop 直接切集时先按宽限结算旧条目尾段"""
-        return await self._rollover_session_item(
-            server_id=server_id,
-            media_user=media_user,
-            sess=sess,
-            session_key=event.session_key,
-            play_session_id=event.play_session_id,
-            item_id=event.item_id,
-            is_paused=event.is_paused,
-            position_ticks=event.position_ticks,
-            grace_seconds=policy.grace_seconds,
-            daily_cap_seconds=policy.daily_cap_seconds,
-            now=now,
+        is_paused = event.is_paused and event.action != PlaybackAction.UNPAUSE
+        starting = event.action == PlaybackAction.START
+        resumable = sess and sess.is_active and sess.user_id == media_user.id
+        if not starting and not resumable:
+            if _is_late_report(sess, media_user.id, event, now):
+                return 0
+            # 服务重启、漏收 Start 或共享设备切换账号：以当前账号重新开始，不继承旧锚点
+            self._init_or_reactivate_session(
+                server_id=server_id,
+                user_id=media_user.id,
+                sess=sess,
+                session_key=event.session_key,
+                play_session_id=event.play_session_id,
+                item_id=event.item_id,
+                is_paused=is_paused,
+                position_ticks=event.position_ticks,
+                now=now,
+            )
+            return 0
+        if starting or sess is None or sess.item_id != event.item_id:
+            # 同一客户端未发 Stop 直接切集时，先按宽限结算旧条目尾段
+            return await self._rollover_session_item(
+                server_id=server_id,
+                media_user=media_user,
+                sess=sess,
+                session_key=event.session_key,
+                play_session_id=event.play_session_id,
+                item_id=event.item_id,
+                is_paused=is_paused,
+                position_ticks=event.position_ticks,
+                grace_seconds=policy.grace_seconds,
+                daily_cap_seconds=policy.daily_cap_seconds,
+                now=now,
+            )
+        if event.action == PlaybackAction.UNPAUSE:
+            return self._handle_unpause_event(sess=sess, event=event, now=now)
+        return await self._handle_progress_event(
+            media_user=media_user, sess=sess, event=event, policy=policy, now=now
         )
 
     async def _handle_pause_event(
@@ -302,45 +318,11 @@ class PlaybackEvents(WatchTimeLedger):
         sess.last_effective_at = now
         return added
 
-    async def _handle_unpause_event(
-        self,
-        *,
-        server_id: int,
-        media_user: MediaUser,
-        sess: MediaPlaybackSession | None,
-        event: NormalizedPlaybackEvent,
-        policy: WatchTimePolicy,
-        now: datetime,
+    @staticmethod
+    def _handle_unpause_event(
+        *, sess: MediaPlaybackSession, event: NormalizedPlaybackEvent, now: datetime
     ) -> int:
-        """处理 ``UNPAUSE`` 事件，支持重启/漏收 Start 场景重建、切集结算与抖动过滤"""
-        if sess is None or not sess.is_active or sess.user_id != media_user.id:
-            # 若服务重启、漏收 Start 或同设备切换账号后首次收到 Unpause，重建当前账号活跃快照避免跨账号串账
-            self._init_or_reactivate_session(
-                server_id=server_id,
-                user_id=media_user.id,
-                sess=sess,
-                session_key=event.session_key,
-                play_session_id=event.play_session_id,
-                item_id=event.item_id,
-                is_paused=False,
-                position_ticks=event.position_ticks,
-                now=now,
-            )
-            return 0
-        if sess.item_id != event.item_id:
-            return await self._rollover_session_item(
-                server_id=server_id,
-                media_user=media_user,
-                sess=sess,
-                session_key=event.session_key,
-                play_session_id=event.play_session_id,
-                item_id=event.item_id,
-                is_paused=False,
-                position_ticks=event.position_ticks,
-                grace_seconds=policy.grace_seconds,
-                daily_cap_seconds=policy.daily_cap_seconds,
-                now=now,
-            )
+        """处理同一条目的 ``UNPAUSE`` 事件：恢复播放，并过滤冗余事件造成的跳变"""
         if sess.is_paused:
             # 从暂停恢复播放：暂停区间绝对不计入有效时长
             sess.is_paused = False
@@ -371,42 +353,13 @@ class PlaybackEvents(WatchTimeLedger):
     async def _handle_progress_event(
         self,
         *,
-        server_id: int,
         media_user: MediaUser,
-        sess: MediaPlaybackSession | None,
+        sess: MediaPlaybackSession,
         event: NormalizedPlaybackEvent,
         policy: WatchTimePolicy,
         now: datetime,
     ) -> int:
-        """处理 ``PROGRESS`` 事件，兼顾漏 Start 重建、同会话切集结算与卡顿等待"""
-        if sess is None or not sess.is_active or sess.user_id != media_user.id:
-            # 若共享设备切换为其他账号直接上报 Progress，必须重新绑定为新账号起点，禁止继承旧账号锚点
-            self._init_or_reactivate_session(
-                server_id=server_id,
-                user_id=media_user.id,
-                sess=sess,
-                session_key=event.session_key,
-                play_session_id=event.play_session_id,
-                item_id=event.item_id,
-                is_paused=event.is_paused,
-                position_ticks=event.position_ticks,
-                now=now,
-            )
-            return 0
-        if sess.item_id != event.item_id:
-            return await self._rollover_session_item(
-                server_id=server_id,
-                media_user=media_user,
-                sess=sess,
-                session_key=event.session_key,
-                play_session_id=event.play_session_id,
-                item_id=event.item_id,
-                is_paused=event.is_paused,
-                position_ticks=event.position_ticks,
-                grace_seconds=policy.grace_seconds,
-                daily_cap_seconds=policy.daily_cap_seconds,
-                now=now,
-            )
+        """处理同一条目的 ``PROGRESS`` 事件，兼顾卡顿等待"""
         if sess.is_paused:
             if not event.is_paused:
                 sess.is_paused = False

@@ -12,8 +12,7 @@ from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.economy_policy import LuckyRewardCategory
-from core.telegram_message import TelegramMessage
-from core.time_utils import format_local, local_day_start_utc, utc_now
+from core.time_utils import local_day_start_utc, utc_now
 from models.orm import (
     ActiveCode,
     GameAwardClaimStatus,
@@ -37,6 +36,7 @@ from services.reward_service import (
     CommunityRewardService,
     GrantedReward,
     RewardOption,
+    render_code_message,
 )
 
 # 激活码私聊发送失败后的限时补领窗口（小时）
@@ -198,7 +198,7 @@ class GameRewards:
         """读取游戏局开局时的配置快照，缺失时回退查询当前系统配置。"""
         cfg = parse_json_dict(round_obj.config_snapshot_json)
         if not cfg:
-            cfg = await self.config_repo.get_chat_drop_games_config()
+            cfg = self.config_repo.get_chat_drop_games_config()
         return cfg
 
     def _is_admin_blocked(self, user_id: int, cfg: dict[str, Any]) -> bool:
@@ -235,10 +235,10 @@ class GameRewards:
         self, cfg: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         """计算模块、各玩法与四类奖池基于 ADR-0004 和 WebApp 配置的实时有效可用状态。"""
-        resolved_cfg = cfg or await self.config_repo.get_chat_drop_games_config()
+        resolved_cfg = cfg or self.config_repo.get_chat_drop_games_config()
         master_enabled = bool(resolved_cfg["enable_chat_drop_games"])
-        points_master = await self.config_repo.is_points_enabled()
-        traffic_master = await self.config_repo.is_traffic_enabled()
+        points_master = self.config_repo.is_points_enabled()
+        traffic_master = self.config_repo.is_traffic_enabled()
         webapp_ready = is_sudoku_webapp_configured()
 
         standard_options = self.build_reward_options(resolved_cfg, tier="standard")
@@ -285,15 +285,9 @@ class GameRewards:
         expires_at: datetime,
     ) -> tuple[bool, str | None]:
         """统一通过私聊直发激活码明文并显式跳过站内收件箱兜底（严守 ADR-0005）。"""
-        code_name = "注册码" if code_type == "signup" else "续期码"
-        exp_str = format_local(expires_at, "%Y-%m-%d")
-        dm_text = TelegramMessage.render_markdown(t"""\
-            🎁 **{title}·{code_name}！**
-            服务器: {server_name}
-            类型: {code_name}
-            代码: `{code_value}`
-            有效期至: {exp_str}
-            请妥善保管！""")
+        dm_text = render_code_message(
+            title, server_name, code_type, code_value, expires_at
+        )
         client = getattr(getattr(self.app, "state", None), "telethon_client", None)
         return await NotificationService(self.app).deliver_direct_dm(
             user_id=user_id,

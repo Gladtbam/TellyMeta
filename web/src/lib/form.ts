@@ -6,7 +6,10 @@ import { setClosingConfirmation } from './telegram'
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
 
 /** 设置表单：跟踪未保存的修改，离开页面或关闭小程序前提醒。 */
-export function useForm<T extends object>(initial: T, submit: (form: T) => Promise<void>) {
+export function useForm<T extends object>(
+  initial: T,
+  submit: (form: T, saved: T) => Promise<void>,
+) {
   const form = reactive(clone(initial)) as T
   const baseline = ref(clone(initial)) as { value: T }
   const saving = ref(false)
@@ -24,7 +27,7 @@ export function useForm<T extends object>(initial: T, submit: (form: T) => Promi
     saving.value = true
     const snapshot = clone(form)
     try {
-      await submit(snapshot)
+      await submit(snapshot, clone(baseline.value))
       baseline.value = snapshot
       return true
     } catch (e) {
@@ -48,6 +51,15 @@ export function useForm<T extends object>(initial: T, submit: (form: T) => Promi
   })
 
   return reactive({ form, dirty, saving, reset, save })
+}
+
+/** 以最新内容为准，只套用用户改过的字段，避免用打开页面时的旧值覆盖别人刚保存的修改。 */
+export function mergeChanges<T extends object>(form: T, saved: T, latest: T): T {
+  const merged = { ...latest }
+  for (const key of Object.keys(form) as (keyof T)[]) {
+    if (JSON.stringify(form[key]) !== JSON.stringify(saved[key])) merged[key] = form[key]
+  }
+  return merged
 }
 
 /** 校验容器内的全部控件；不通过时聚焦第一个出错项并返回该元素。 */

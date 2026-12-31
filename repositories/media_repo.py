@@ -75,21 +75,6 @@ class MediaRepository:
         result = await self.session.execute(stmt)
         return result.scalars().all()
 
-    async def get_by_media_id(
-        self, media_id: str, server_id: int | None = None
-    ) -> MediaUser | None:
-        """通过MediaUser ID获取 MediaUser 用户
-        Args:
-           media_id (str): Media 用户的Media ID
-        Returns:
-           MediaUser | None: 如果找到用户则返回用户对象，否则返回None
-        """
-        stmt = select(MediaUser).where(MediaUser.media_id == media_id)
-        if server_id is not None:
-            stmt = stmt.where(MediaUser.server_id == server_id)
-        result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
-
     async def find_by_media_user(
         self, server_id: int, media_user_id: str
     ) -> MediaUser | None:
@@ -297,8 +282,8 @@ class MediaRepository:
         Returns:
             待自动续期复核的媒体账号列表
         """
-        watch_open = ConfigRepository.is_watch_time_enabled_from_cache()
-        points_open = ConfigRepository.is_points_feature_enabled_from_cache(
+        watch_open = ConfigRepository.is_watch_time_enabled()
+        points_open = ConfigRepository.is_points_feature_enabled(
             ConfigRepository.KEY_ENABLE_POINTS_RENEW
         )
         if not watch_open and not points_open:
@@ -335,7 +320,7 @@ class MediaRepository:
         if delete_at is not None:
             media_user.delete_at = delete_at
         else:
-            grace_days = (await ConfigRepository(self.session).get_policy_config())[
+            grace_days = ConfigRepository.get_policy_config()[
                 "account_delete_grace_days"
             ]
             media_user.delete_at = max(media_user.expires_at, utc_now()) + timedelta(
@@ -369,9 +354,7 @@ class MediaRepository:
         users = result.scalars().all()
         if not users:
             return 0
-        grace_days = (await ConfigRepository(self.session).get_policy_config())[
-            "account_delete_grace_days"
-        ]
+        grace_days = ConfigRepository.get_policy_config()["account_delete_grace_days"]
         for user in users:
             user.delete_at = current_now + timedelta(days=grace_days)
         await self.session.commit()

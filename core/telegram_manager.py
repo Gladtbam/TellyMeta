@@ -101,9 +101,15 @@ class JoinGuard(NamedTuple):
     is_assigned: bool
 
 
-def is_muted(result: Any) -> bool:
+def is_in_chat(member: Any) -> bool:
+    """成员记录是否表示仍在群内；曾被限制或封禁的人离群后，Telegram 仍会保留其记录。"""
+    if isinstance(member, ChannelParticipantBanned):
+        return not (member.left or member.banned_rights.view_messages)
+    return member is not None and not isinstance(member, ChannelParticipantLeft)
+
+
+def is_muted(member: Any) -> bool:
     """成员是否被禁止在群里发言。"""
-    member = getattr(result, "participant", None)
     return isinstance(member, ChannelParticipantBanned) and bool(
         member.banned_rights.send_messages
     )
@@ -152,6 +158,8 @@ class TelethonClientWarper:
         self._cached_chat_title: str | None = None
         # 已连接且登录成功；断线后由 keep_connected 清除
         self._online = asyncio.Event()
+        # 连接成功到程序准备好之间也会收到事件，须等配置与调度器就绪后再处理
+        self._ready = asyncio.Event()
         self._register_handlers()
 
     @staticmethod
@@ -174,11 +182,23 @@ class TelethonClientWarper:
     def _register_handlers(self) -> None:
         """注册所有处理器"""
         for func, event_builder in self._handlers:
-            handler_with_app = partial(func, self.app)
-            self.client.add_event_handler(handler_with_app, event_builder)
+            self.client.add_event_handler(partial(self._handle, func), event_builder)
             logger.info(
                 "Registered handler: {} for event: {}", func.__name__, event_builder
             )
+
+    async def _handle(self, func: Callable, event: Any) -> None:
+        await self._ready.wait()
+        await func(self.app, event)
+
+    def start_receiving(self) -> None:
+        """开始处理事件，包括启动期间已经收到的。"""
+        self._ready.set()
+
+    def stop_receiving(self) -> None:
+        """不再接收新事件；停机时须在关闭调度器之前调用，否则新登记的任务会丢失。"""
+        for callback, event_builder in self.client.list_event_handlers():
+            self.client.remove_event_handler(callback, event_builder)
 
     async def connect(self) -> None:
         """连接并登录 Telegram；仅供启动流程与 ``keep_connected`` 调用。"""
@@ -358,18 +378,12 @@ class TelethonClientWarper:
         except UserNotParticipantError:
             logger.warning("用户 {} 不是频道/群组 {} 的成员。", user_id, self.chat_id)
             return None
-        # 曾被限制或封禁的用户离群后，Telegram 仍会返回带 left 标记的记录而非抛出异常
-        member = getattr(result, "participant", None)
-        if isinstance(member, ChannelParticipantLeft) or (
-            isinstance(member, ChannelParticipantBanned) and member.left
-        ):
-            return None
-        return result
+        return result if is_in_chat(result.participant) else None
 
     async def get_mute_source(self, user_id: int) -> Literal["bot", "admin"] | None:
         """返回成员当前的禁言来自 Bot 还是其他管理员；未被禁言时返回 ``None``。"""
         result = await self.get_participant(user_id)
-        if result is None or not is_muted(result):
+        if result is None or not is_muted(result.participant):
             return None
         return (
             "bot"

@@ -84,9 +84,8 @@ class AccountService(AccountRegistration, AccountRename, AccountLifecycle):
                 return Result(False, "无效的码类型，请联系管理员。")
         except Exception as e:  # pylint: disable=broad-exception-caught
             logger.error(
-                "激活码兑换异常，释放占用: code_id={}, code={}, user_id={}, err={}",
+                "激活码兑换异常，释放占用: code_id={}, user_id={}, err={}",
                 claimed_id,
-                code_str,
                 user_id,
                 e,
             )
@@ -119,9 +118,8 @@ class AccountService(AccountRegistration, AccountRename, AccountLifecycle):
             )
 
         logger.info(
-            "激活码兑换成功: code_id={}, code={}, type={}, server_id={}, user_id={}, used_at={}",
+            "激活码兑换成功: code_id={}, type={}, server_id={}, user_id={}, used_at={}",
             claimed_id,
-            code_str,
             code_type,
             code_server_id,
             user_id,
@@ -157,7 +155,7 @@ class AccountService(AccountRegistration, AccountRename, AccountLifecycle):
             score = 0
         else:
             # 仅非管理员消耗积分生成激活码时校验总开关与“积分生成激活码”子开关；管理员零消费制码不受阻断
-            allowed, reason = await self.config_repo.check_points_feature(
+            allowed, reason = self.config_repo.check_points_feature(
                 ConfigRepository.KEY_ENABLE_POINTS_GENERATE_CODE
             )
             if not allowed:
@@ -339,9 +337,11 @@ class AccountService(AccountRegistration, AccountRename, AccountLifecycle):
         )
 
     async def delete_account(self, user_id: int, server_id: int) -> Result:
-        """删除账户
+        """成员自行删除账号，或解除绑定的服务器管理员账号。
+
         Args:
             user_id (int): 用户的 Telegram ID
+            server_id (int): 目标媒体服务器 ID
         """
         async with get_account_lock(user_id, server_id):
             await self.media_repo.end_clean_read_tx()
@@ -353,6 +353,11 @@ class AccountService(AccountRegistration, AccountRename, AccountLifecycle):
                 return Result(
                     False, "该管理员账号的密码已因安全锁定被更换，请先重置密码再解绑。"
                 )
+            # 否则删除后重新注册，就能绕过停用
+            if media_user.is_admin_suspended:
+                return Result(False, "账号已被管理员停用，不能自行删除，请联系管理员。")
+            if media_user.is_traffic_suspended:
+                return Result(False, "账号因流量超额停用，恢复流量额度后才能删除。")
 
             client = self.media_clients.get(server_id)
             if client is None and not media_user.is_admin_bound:

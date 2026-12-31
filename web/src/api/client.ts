@@ -58,6 +58,12 @@ function buildUrl(template: string, path: object = {}, query: object = {}): stri
 }
 
 /**
+ * 已发出但还没收到明确结果的操作：连接中断时服务器可能已经执行，
+ * 用户再次点击时沿用原来的标识，服务器会返回第一次的结果而不是再执行一遍。
+ */
+const pendingKeys = new Map<string, string>()
+
+/**
  * 调用后端接口。路径、参数、请求体与返回值的类型均来自后端 OpenAPI 描述，
  * 接口变更后重新执行 `npm run gen:api` 即可在编译期发现不匹配的调用。
  */
@@ -75,20 +81,25 @@ export async function call<M extends Method, P extends PathsWith<M>>(
   }
   const headers: Record<string, string> = { 'X-Telegram-Init-Data': tg?.initData ?? '' }
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
-  if (opts.idempotent) headers['X-Idempotency-Key'] = createIdempotencyKey()
+  const url = buildUrl(path, opts.path, opts.query)
+  const body = opts.body === undefined ? undefined : JSON.stringify(opts.body)
+  const operation = `${method} ${url} ${body}`
+  if (opts.idempotent) {
+    const key = pendingKeys.get(operation) ?? createIdempotencyKey()
+    pendingKeys.set(operation, key)
+    headers['X-Idempotency-Key'] = key
+  }
 
   let response: Response
   try {
-    response = await fetch(buildUrl(path, opts.path, opts.query), {
-      method: method.toUpperCase(),
-      headers,
-      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-    })
+    response = await fetch(url, { method: method.toUpperCase(), headers, body })
   } catch {
     throw new ApiError('网络连接失败，请稍后重试', 0)
   }
 
   const data = await response.json().catch(() => null)
+  // 网关超时等 5xx 不代表操作没有执行
+  if (data && response.status < 500) pendingKeys.delete(operation)
   if (!response.ok) {
     throw new ApiError(data?.message || data?.detail || `请求失败（${response.status}）`, response.status)
   }

@@ -30,7 +30,7 @@ const discount = computed(() => (activeDiscount.value?.apply_register ? activeDi
 const blocker = computed(() => {
   if (!props.server) return ''
   if (!props.server.can_register) return props.server.reason || '当前未开放注册'
-  if (!props.user.is_group_member) return '请先加入群组后再注册'
+  if (!props.user.is_group_member) return '请先加入群组并完成入群验证'
   return ''
 })
 
@@ -44,7 +44,7 @@ function signup() {
   void run('signup', async () => {
     const result = await call('post', '/api/miniapp/signup/{server_id}', {
       path: { server_id: server.server_id },
-      query: { media_name: name.value, verification_input: verification.value.trim() || undefined },
+      body: { media_name: name.value, verification_input: verification.value.trim() },
       idempotent: true,
     })
     open.value = false
@@ -101,12 +101,3 @@ function signup() {
     </template>
   </BottomSheet>
 </template>
-
-<style scoped>
-.tos {
-  padding: 14px var(--cell-x);
-  color: var(--muted);
-  font-size: 0.875rem;
-  line-height: 1.6;
-}
-</style>

@@ -134,7 +134,7 @@ async def translate_media_item(server_id: int, item_id: str, attempt: int = 0) -
     if not ai_client:
         logger.info("LLM 翻译未启用或未配置，跳过翻译任务: {}", item_id)
         return
-    if not await is_server_feature_enabled(app, server_id, "enable_llm_translate"):
+    if not await is_server_feature_enabled(server_id, "enable_llm_translate"):
         logger.info(
             "服务器 [{}] 未启用或已关闭 LLM 翻译子开关，跳过翻译任务: {}",
             server_id,

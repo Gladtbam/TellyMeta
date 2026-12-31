@@ -34,6 +34,7 @@ from repositories.media_repo import MediaRepository
 from repositories.request_repo import RequestRepository
 from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
+from services.group_members import resolve_tg_display_name, resolve_tg_username
 from services.notification_renderer import (
     EffectiveEconomyContext,
     NotificationPayload,
@@ -47,12 +48,7 @@ from services.notification_renderer import (
     RequestSubmitPayload,
     render_request_topic_card_status,
 )
-from services.notification_service import (
-    NotificationService,
-    emit_notification_safely,
-    resolve_tg_display_name,
-    resolve_tg_username,
-)
+from services.notification_service import NotificationService, emit_notification_safely
 from services.result import Result
 
 settings = get_settings()
@@ -61,6 +57,7 @@ _DUPLICATE_REQUEST_MESSAGE = (
     "这部影片已有人求，正在等待审核。重新搜索后点「我也想看」，入库时会一起通知您。"
 )
 _OVERVIEW_MAX_LENGTH = 500
+_ARR_ERRORS = (HTTPError, ValueError, KeyError, TypeError)
 _MAX_CANCELS_PER_HOUR = 5
 
 
@@ -238,7 +235,7 @@ class RequestService:
                 title, overview = await self._fetch_movie_metadata(
                     item, title, overview
                 )
-        except (HTTPError, ValueError, KeyError, TypeError) as e:
+        except _ARR_ERRORS as e:
             logger.debug(t"元数据增强失败，降级使用原始数据: {e}")
 
         return title, overview, poster_url
@@ -345,7 +342,7 @@ class RequestService:
         fixed_cost = max(0, int(request_cost))
         points_allowed, points_reason = (True, "")
         if fixed_cost > 0:
-            points_allowed, points_reason = await self.config_repo.check_points_feature(
+            points_allowed, points_reason = self.config_repo.check_points_feature(
                 ConfigRepository.KEY_ENABLE_POINTS_REQUEST
             )
         req_ok, _, req_err_msg = evaluate_request_access(
@@ -370,17 +367,17 @@ class RequestService:
             return Result(False, "您刚才撤销求片过于频繁，请一小时后再提交。")
 
         prefix = "tvdb" if isinstance(client, SonarrClient) else "tmdb"
-        selected_media = None
-        async for item in client.lookup(f"{prefix}:{media_id}"):
-            if item:
-                selected_media = item
-                break
+        try:
+            selected_media = await self._lookup_arr_item(client, prefix, media_id)
+        except _ARR_ERRORS as exc:
+            logger.warning("提交求片时查询影片失败: {}", exc)
+            return Result(False, "暂时无法连接下载服务，请稍后再试。")
 
-        if not selected_media:
+        if selected_media is None:
             return Result(False, "获取媒体信息失败")
 
         # 同一目标 Arr 实例已有该媒体时直接拒绝，不预留积分
-        if getattr(selected_media, "id", None):
+        if selected_media.id:
             return Result(
                 False,
                 "目标媒体库对应的 Arr 实例已存在该媒体，无需重复申请。",
@@ -585,18 +582,19 @@ class RequestService:
         schedule_pending_card_refresh(self.app, request_id)
         return Result(True, "已取消，入库后不再通知您。")
 
-    async def _add_media_to_arr(
-        self, media_server_id: int, library_name: str, media_id: int
-    ) -> tuple[bool, str]:
+    async def _add_media_to_arr(self, req: MediaRequest) -> tuple[bool, str]:
         """向目标 Arr 实例添加媒体，返回 (是否成功, 媒体标题或可展示的失败原因)"""
         client, binding = await self._get_client_by_library(
-            media_server_id, library_name
+            req.media_server_id, req.library_name
         )
 
         if not client or not binding:
-            return False, f"媒体库 {library_name} 配置无效或服务未连接。"
+            return False, f"媒体库 {req.library_name} 配置无效或服务未连接。"
+        if binding.arr_id != req.arr_id:
+            # 同一编号在 TMDB 与 TVDB 中是不同的影片，不能交给另一台服务器
+            return False, f"媒体库 {req.library_name} 已改用其他下载服务，请重新求片。"
 
-        prefix = "tvdb" if isinstance(client, SonarrClient) else "tmdb"
+        media_id, prefix = req.media_id, req.media_type
 
         try:
             target_item = await self._lookup_arr_item(client, prefix, media_id)
@@ -622,7 +620,7 @@ class RequestService:
                 if result:
                     return True, getattr(result, "title", str(media_id))
                 error = "添加失败，接口未返回确认数据。"
-            except (HTTPError, ValueError, KeyError, TypeError) as e:
+            except _ARR_ERRORS as e:
                 logger.warning("向 Arr 添加媒体失败: {}", e)
                 error = _describe_arr_error(e)
 
@@ -636,7 +634,7 @@ class RequestService:
                 if current is not None:
                     return True, current.title or str(media_id)
             return False, error
-        except (HTTPError, ValueError, KeyError, TypeError) as e:
+        except _ARR_ERRORS as e:
             logger.warning("向 Arr 添加媒体失败: {}", e)
             return False, _describe_arr_error(e)
 
@@ -649,24 +647,6 @@ class RequestService:
             if item:
                 return item
         return None
-
-    async def handle_approval(
-        self,
-        media_server_id: int,
-        library_name: str,
-        media_id: int,
-        approver_name: str = "管理员",
-    ) -> Result:
-        """兼容旧版无 request_id 回调的直接审批方法"""
-        ok, msg = await self._add_media_to_arr(media_server_id, library_name, media_id)
-        if ok:
-            return Result(
-                True,
-                TelegramMessage.render_markdown(
-                    t"✅ 已批准并添加 **{msg}** (操作人: {approver_name})"
-                ),
-            )
-        return Result(False, msg)
 
     async def _resolve_media_server_and_economy(
         self, media_server_id: int
@@ -841,13 +821,18 @@ class RequestService:
         )
         return expired
 
-    async def _fail_processing_request(
-        self, request_id: int, reason: str, approver_name: str | None = None
+    async def _fail_request(
+        self,
+        request_id: int,
+        reason: str,
+        approver_name: str | None = None,
+        *,
+        from_status: str = "processing",
     ) -> MediaRequest | None:
-        """将审批中的求片标记为失败、退回积分并通知申请人。"""
+        """将尚未处理完的求片标记为失败、退回积分并通知申请人。"""
         failed = await self.request_repo.atomic_transition(
             request_id,
-            from_status="processing",
+            from_status=from_status,
             to_status="failed",
             cost_status="released",
             approver_name=approver_name,
@@ -856,7 +841,7 @@ class RequestService:
         if failed is None:
             return None
         logger.warning(
-            "Arr 添加失败: request_id={}, user_id={}, released_cost={}, reason={}",
+            "求片失败: request_id={}, user_id={}, released_cost={}, reason={}",
             request_id,
             failed.user_id,
             failed.reserved_cost,
@@ -876,11 +861,21 @@ class RequestService:
         """启动时关闭上次进程退出时仍在审批中的求片，退回其预留积分。"""
         released = 0
         for request_id in await self.request_repo.get_interrupted_ids():
-            if await self._fail_processing_request(
+            if await self._fail_request(
                 request_id, "服务重启导致审批中断，请重新提交求片"
             ):
                 released += 1
         return released
+
+    async def close_for_server(self, server_id: int) -> None:
+        """删除服务器之前调用：关闭与它有关、尚未处理完的求片，退回积分并通知。
+
+        求片记录会随服务器一并删除，不先关闭的话预留的积分就无法退回。
+        """
+        for request_id, status in await self.request_repo.list_unsettled(server_id):
+            await self._fail_request(
+                request_id, "这个媒体库使用的服务器已被移除", from_status=status
+            )
 
     @staticmethod
     def _valid_days(req: MediaRequest) -> int:
@@ -930,9 +925,7 @@ class RequestService:
             return Result(False, "该求片请求已被处理或已失效，不能重复操作。")
         title = claimed.title
 
-        ok, msg = await self._add_media_to_arr(
-            claimed.media_server_id, claimed.library_name, claimed.media_id
-        )
+        ok, msg = await self._add_media_to_arr(claimed)
         if ok:
             approved_req = await self.request_repo.atomic_transition(
                 request_id,
@@ -977,7 +970,7 @@ class RequestService:
                 ),
             )
 
-        failed = await self._fail_processing_request(request_id, msg, approver_name)
+        failed = await self._fail_request(request_id, msg, approver_name)
         reserved_cost = failed.reserved_cost if failed is not None else 0
         if reserved_cost > 0:
             return Result(
@@ -1211,7 +1204,7 @@ class RequestService:
         cost = await self.get_request_cost(server=server)
         points_allowed, points_reason = (True, "")
         if cost > 0:
-            points_allowed, points_reason = await self.config_repo.check_points_feature(
+            points_allowed, points_reason = self.config_repo.check_points_feature(
                 ConfigRepository.KEY_ENABLE_POINTS_REQUEST
             )
         ok, code, msg = evaluate_request_access(

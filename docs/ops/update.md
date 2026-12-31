@@ -6,18 +6,27 @@
 
 ### 更新
 
-先停止服务并备份整个数据目录：
+停止服务并备份整个数据目录，再更新。以下命令需要整段执行，任何一步失败都不会继续：
 
 ```bash
-docker compose down
-cp -a data data.bak
-docker compose pull
+docker compose down &&
+cp -a data "data.bak-$(date +%Y%m%d-%H%M%S)" &&
+docker compose pull &&
 docker compose up -d
 ```
 
+每次更新都会留下一份 `data.bak-日期-时间`，确认新版本运行正常后可以删除较早的备份。
+
 ### 回退
 
-1. 执行 `docker compose down`，把当前的 `data` 目录移到别处，再将 `data.bak` 复制为 `data`。
+1. 停止服务，把当前的 `data` 目录改名，再将更新前的备份复制为 `data`。请把 `data.bak-日期-时间` 换成实际的目录名：
+
+   ```bash
+   docker compose down &&
+   mv data "data.failed-$(date +%Y%m%d-%H%M%S)" &&
+   cp -a data.bak-日期-时间 data
+   ```
+
 2. 将 `docker-compose.yaml` 中的 `latest` 改为之前版本的 [固定标签](/guide/docker#镜像标签)。
 3. 执行 `docker compose up -d`。更新之后产生的数据不会保留。
 

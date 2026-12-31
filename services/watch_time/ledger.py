@@ -93,7 +93,7 @@ class WatchTimeLedger:
         Args:
             server_type: 目标媒体服务器类型。
         """
-        wt_cfg = await self.config_repo.get_watch_time_config()
+        wt_cfg = self.config_repo.get_watch_time_config()
         grace = wt_cfg["watch_time_disconnect_grace_seconds"]
         interval = wt_cfg["watch_time_heartbeat_interval_seconds"]
         return WatchTimePolicy(
@@ -630,7 +630,7 @@ class WatchTimeLedger:
                 )
                 if added > 0 and mu is not None and commit and target_app is not None:
                     srv = await self.repo.reload_server(server_id)
-                    global_on = await self.config_repo.is_watch_time_enabled()
+                    global_on = self.config_repo.is_watch_time_enabled()
                     milestone_payload = self._build_milestone_if_crossed(
                         srv,
                         mu,

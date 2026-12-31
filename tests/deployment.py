@@ -181,10 +181,10 @@ async def _read() -> dict[str, Any]:
             "servers": [[s.api_key, s.webhook_token] for s in servers],
             "found_by_token": [server and server.id for server in found],
             "found_by_hash": by_hash is not None,
-            "ai_key": ConfigRepository.cache[ConfigRepository.KEY_AI_API_KEY],
-            "tmdb_key": ConfigRepository.cache[ConfigRepository.KEY_TMDB_API_KEY],
-            "tvdb_key": ConfigRepository.cache[ConfigRepository.KEY_TVDB_API_KEY],
-            "ai_model": ConfigRepository.cache[ConfigRepository.KEY_AI_MODEL],
+            "ai_key": ConfigRepository.cache["system:ai_api_key"],
+            "tmdb_key": ConfigRepository.cache["system:tmdb_api_key"],
+            "tvdb_key": ConfigRepository.cache["system:tvdb_api_key"],
+            "ai_model": ConfigRepository.cache["system:ai_model"],
         }
 
 

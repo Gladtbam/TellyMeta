@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
-import type { ResponseOf } from '@/api/client'
+import { call, type ResponseOf } from '@/api/client'
 import type { GamesConfig } from '@/api/types'
 import AppForm from '@/components/AppForm.vue'
 import AppSection from '@/components/AppSection.vue'
@@ -10,8 +10,8 @@ import SelectField from '@/components/SelectField.vue'
 import SwitchCell from '@/components/SwitchCell.vue'
 import TextField from '@/components/TextField.vue'
 import { showResult } from '@/lib/feedback'
-import { useForm } from '@/lib/form'
-import { formatPercent, parseIdList } from '@/lib/format'
+import { mergeChanges, useForm } from '@/lib/form'
+import { checkIdList, formatPercent, parseIdList } from '@/lib/format'
 import { serverKind } from '@/lib/server'
 import { settings } from '@/stores/settings'
 
@@ -31,7 +31,9 @@ function toForm(config: Config) {
   }
 }
 
-const state = useForm(toForm(props.config), async ({ topics, quizServers, ...form }) => {
+const state = useForm(toForm(props.config), async (edited, saved) => {
+  const latest = toForm(await call('get', '/api/settings/system/games'))
+  const { topics, quizServers, ...form } = mergeChanges(edited, saved, latest)
   const message = await props.submit({
     ...form,
     allowed_topic_ids: parseIdList(topics),
@@ -142,6 +144,7 @@ const rewardNote = computed(() => {
         label="只在这些话题掉落"
         note="填写话题 ID，用逗号分隔。留空表示不限，在触发的话题里掉落。"
         placeholder="不限"
+        :validate="checkIdList"
       />
     </AppSection>
 

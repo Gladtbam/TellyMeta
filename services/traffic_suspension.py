@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from services.external_accounts import (
     ExternalDisableSyncResult,
-    compute_external_disabled_state,
+    must_stay_disabled,
     sync_external_disabled_state,
 )
 from services.job_schedule import clear_traffic_unsuspend_job
@@ -79,12 +79,7 @@ async def release_traffic_suspension_locked(
         return SuspensionRelease(SuspensionStatus.NOT_SUSPENDED)
 
     external: ExternalDisableSyncResult | None = None
-    if not compute_external_disabled_state(
-        is_banned=bool(account.is_banned),
-        is_traffic_suspended=False,
-        is_security_locked=account.is_security_locked,
-        is_admin_suspended=bool(account.is_admin_suspended),
-    ):
+    if not must_stay_disabled(account, lifting="is_traffic_suspended"):
         if server is None or not server.is_enabled:
             # 已停用或已下线服务器不再保留运行期客户端，跳过外部通信以避免产生无效告警
             return SuspensionRelease(SuspensionStatus.SERVER_DISABLED)

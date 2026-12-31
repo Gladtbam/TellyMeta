@@ -53,6 +53,7 @@ async def test_startup_loads_servers_and_shutdown_releases_them(
         assert app.state.admin_ids == {42}, "首次启动时群组创建者成为管理员"
         assert app.state.scheduler.running
         assert app.state.scheduler.get_jobs()
+        assert app.state.telethon_client.receiving
 
         digest = get_rejection_digest(app)
         async with async_session() as session:
@@ -64,6 +65,47 @@ async def test_startup_loads_servers_and_shutdown_releases_them(
     assert all(client._client.is_closed for client in clients)
     assert not app.state.scheduler.running
     assert not app.state.telethon_client.connected
+    assert not app.state.telethon_client.receiving
+
+
+@pytest.mark.usefixtures("live_env")
+async def test_chat_counts_survive_restart(monkeypatch: pytest.MonkeyPatch):
+    """更新服务器不会清空上次结算以来的发言；再次重启也不会重复计入。"""
+    monkeypatch.setattr(bootstrap.lifespan, "TelethonClientWarper", FakeTelegram)
+    seen: list[dict[int, int]] = []
+    for spoken in (3, 2, 0):
+        app = FastAPI()
+        async with bootstrap.lifespan.lifespan(app):
+            counts = app.state.message_tracker.message_counts
+            seen.append(dict(counts))
+            if spoken:
+                counts[7] = counts.get(7, 0) + spoken
+            else:
+                counts.clear()  # 已结算
+    assert seen == [{}, {7: 3}, {7: 5}]
+    app = FastAPI()
+    async with bootstrap.lifespan.lifespan(app):
+        assert not app.state.message_tracker.message_counts
+
+
+@pytest.mark.usefixtures("live_env")
+async def test_broken_recovery_does_not_stop_startup(monkeypatch: pytest.MonkeyPatch):
+    """某一项功能的数据有问题时，程序仍要能启动，后面的恢复步骤也要执行。"""
+    monkeypatch.setattr(bootstrap.lifespan, "TelethonClientWarper", FakeTelegram)
+    recovered: list[str] = []
+
+    async def fail(_: FastAPI) -> None:
+        raise RuntimeError("坏数据")
+
+    async def recover(_: FastAPI) -> None:
+        recovered.append("giveaways")
+
+    monkeypatch.setattr(bootstrap.lifespan, "recover_active_game_rounds", fail)
+    monkeypatch.setattr(bootstrap.lifespan, "recover_giveaways", recover)
+    app = FastAPI()
+    async with bootstrap.lifespan.lifespan(app):
+        assert recovered == ["giveaways"]
+        assert app.state.telethon_client.receiving
 
 
 async def test_health_reports_broken_parts(

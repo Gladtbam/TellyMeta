@@ -17,13 +17,14 @@ from core.job_store import create_scheduler
 from core.time_utils import get_configured_timezone
 from jobs.registry import SCHEDULER_JOBS_REGISTRY
 from models.schemas import OpsConfigUpdateDto
+from repositories import settings_schema as schema
 from repositories.config_repo import ConfigRepository
 from services.job_schedule import CRONTAB_JOBS
 from tests.support import AppEnv, FakeTelegram, login
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 NOW = datetime(2026, 12, 30, 12, 1, tzinfo=SHANGHAI)  # 周三
-SCHEDULES = ConfigRepository.SCHEDULE_DEFAULTS
+SCHEDULES = schema.SCHEDULES
 OPS = "/api/settings/system/ops"
 CRONTAB = "/api/settings/system/crontab"
 

@@ -58,4 +58,4 @@ uv run python -m scripts.reset_secrets --yes
 ## 迁移数据库与退回旧版本
 
 * `scripts.migrate_db` 需要在相同的 `encryption_key` 下运行。
-* 退回不支持加密的旧版本时，旧版本无法读取密文。请先停止服务，在当前版本中执行 `uv run alembic downgrade c6d7e8f9a0b1` 解密并还原表结构，再切换版本。
+* 退回不支持加密的旧版本时，旧版本无法读取密文。请先停止服务，在当前版本中执行 `uv run alembic downgrade c6d7e8f9a0b1` 解密并还原表结构，再切换版本。使用 Docker 时改为 `docker compose run --rm tellymeta alembic downgrade c6d7e8f9a0b1`。

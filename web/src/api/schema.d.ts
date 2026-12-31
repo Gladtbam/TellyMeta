@@ -275,9 +275,7 @@ export interface paths {
          *     副作用：持久化配置并刷新缓存，同时热更新运行中 Emby 心跳任务触发周期。
          *
          *     Args:
-         *         request: FastAPI 请求对象，用于访问运行期应用状态与调度器。
          *         payload: 播放时长策略配置更新载荷。
-         *         session: 异步数据库会话。
          *
          *     Returns:
          *         包含成功状态、配置键 ``watch_time_config`` 与提示文案的字典。
@@ -305,9 +303,7 @@ export interface paths {
          *     副作用：保存配置后按新参数热重载或绑定 ``TrafficService`` UDP 监听套接字。
          *
          *     Args:
-         *         request: FastAPI 请求对象，用于访问应用状态中的流量采集服务。
          *         payload: 流量监听及流量包单价配置更新载荷。
-         *         session: 异步数据库会话。
          *
          *     Returns:
          *         包含成功状态、配置键 ``traffic_config`` 与提示文案的字典。
@@ -468,12 +464,12 @@ export interface paths {
         };
         /**
          * Get Notification Routes
-         * @description 获取全局通知路由矩阵、各服务器独立通知路由及生效解析视图。
+         * @description 获取全局通知路由、各服务器的独立路由与实际生效的结果
          */
         get: operations["get_notification_routes_api_settings_notification_routes_get"];
         /**
          * Upsert Notification Route
-         * @description 新增或更新全局默认通知路由或单服覆盖通知路由。
+         * @description 新增或更新全局或单台服务器的通知路由
          */
         put: operations["upsert_notification_route_api_settings_notification_routes_put"];
         post?: never;
@@ -495,7 +491,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Server Notification Route
-         * @description 删除指定服务器的通知覆盖路由，并清理对应遗留话题字段使其真正恢复继承全局默认规则。
+         * @description 删除服务器的独立路由，恢复为全局设置或关闭
          */
         delete: operations["delete_server_notification_route_api_settings_notification_routes_server__server_id___category__delete"];
         options?: never;
@@ -514,7 +510,7 @@ export interface paths {
         put?: never;
         /**
          * Test Notification Route
-         * @description 发送 ``SYSTEM_TEST`` 实测通知，验证已保存路由或候选目标参数是否通畅。
+         * @description 发送测试消息，确认已保存或正在填写的目标能够送达
          */
         post: operations["test_notification_route_api_settings_notifications_test_post"];
         delete?: never;
@@ -532,7 +528,7 @@ export interface paths {
         };
         /**
          * Get Settings Ops Logs
-         * @description 分页查询近 30 天系统运维告警记录，支持事件类型、级别与服务器筛选。
+         * @description 分页查询近 30 天的运维告警记录，可按事件、级别与服务器筛选
          */
         get: operations["get_settings_ops_logs_api_settings_notifications_ops_logs_get"];
         put?: never;
@@ -713,7 +709,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/settings/servers/{server_id}/nsfw_libraries/{lib_id}/toggle": {
+    "/api/settings/servers/{server_id}/nsfw_libraries/{lib_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -723,10 +719,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Toggle Nsfw Lib
-         * @description 切换NSFW库状态
+         * Set Nsfw Library
+         * @description 设置媒体库是否为 NSFW
          */
-        post: operations["toggle_nsfw_lib_api_settings_servers__server_id__nsfw_libraries__lib_id__toggle_post"];
+        post: operations["set_nsfw_library_api_settings_servers__server_id__nsfw_libraries__lib_id__post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -846,7 +842,7 @@ export interface paths {
         };
         /**
          * Get My Info
-         * @description 获取当前 MiniApp 用户信息
+         * @description 获取当前用户的资料与首页入口
          */
         get: operations["get_my_info_api_miniapp_me_get"];
         put?: never;
@@ -889,26 +885,6 @@ export interface paths {
          * @description 获取当前成员近 30 天站内兜底收件箱、未读汇总、个人提醒偏好及管理员运维告警。
          */
         get: operations["get_my_notifications_api_miniapp_notifications_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/miniapp/notifications/ops_logs": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Miniapp Ops Logs
-         * @description 管理员在 Mini App 内分页查询近 30 天运维告警记录。
-         */
-        get: operations["get_miniapp_ops_logs_api_miniapp_notifications_ops_logs_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -970,7 +946,7 @@ export interface paths {
         };
         /**
          * Get Target User Info For Admin
-         * @description 管理员获取指定用户信息
+         * @description 管理员查看指定用户的资料
          */
         get: operations["get_target_user_info_for_admin_api_miniapp_admin_user__target_user_id__get"];
         put?: never;
@@ -1258,7 +1234,7 @@ export interface paths {
          *         request: FastAPI 请求对象。
          *         server_id: 目标媒体服务器 ID。
          *         payload: 兑换份数负载（缺省兑换 1 包）。
-         *         x_idempotency_key: 可选幂等请求键，防止网络重传导致重复扣分。
+         *         key: 客户端为本次兑换生成的标识，防止重试时重复扣分。
          *         user_id: 已校验归属权的当前 Telegram 用户 ID。
          *         session: 异步数据库会话。
          *
@@ -1313,7 +1289,7 @@ export interface paths {
         put?: never;
         /**
          * Generate Account Code
-         * @description 生成邀请码（注册码/续期码）
+         * @description 生成激活码（注册码/续期码）
          */
         post: operations["generate_account_code_api_miniapp_accounts__server_id__generate_code_post"];
         delete?: never;
@@ -4103,13 +4079,13 @@ export interface components {
             status: string;
             request?: components["schemas"]["OpenRequestDto"] | null;
         };
+        MediaNameInput: string;
         /**
          * MediaNameUpdateDto
          * @description 修改媒体账号用户名的请求体
          */
         MediaNameUpdateDto: {
-            /** Media Name */
-            media_name: string;
+            media_name: components["schemas"]["MediaNameInput"];
         };
         /**
          * MetadataConfigUpdateDto
@@ -4144,8 +4120,6 @@ export interface components {
              * @default false
              */
             is_admin: boolean;
-            /** Ops Logs */
-            ops_logs?: components["schemas"]["OpsAlertLogDto"][];
         };
         /**
          * MkvConfigUpdateDto
@@ -4444,6 +4418,14 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /** Is Nsfw */
+            is_nsfw: boolean;
+        };
+        /**
+         * NsfwLibraryUpdateDto
+         * @description 设置媒体库是否为 NSFW
+         */
+        NsfwLibraryUpdateDto: {
             /** Is Nsfw */
             is_nsfw: boolean;
         };
@@ -4962,6 +4944,16 @@ export interface components {
             expire_hours: number;
             /** Items */
             items: components["schemas"]["RedPacketDto"][];
+        };
+        /**
+         * RedeemCodeDto
+         * @description 使用激活码的请求体；兑换注册码时须附带用户名
+         */
+        RedeemCodeDto: {
+            /** Code */
+            code: string;
+            /** @default  */
+            media_name: components["schemas"]["MediaNameInput"];
         };
         /**
          * RequestLibraryDto
@@ -5652,6 +5644,19 @@ export interface components {
             announcement: components["schemas"]["AnnouncementDto"] | null;
         };
         ShortText: string;
+        /**
+         * SignupDto
+         * @description 注册媒体账号的请求体
+         */
+        SignupDto: {
+            /** @default  */
+            media_name: components["schemas"]["MediaNameInput"];
+            /**
+             * Verification Input
+             * @default
+             */
+            verification_input: string;
+        };
         SizeValue: number;
         /**
          * SubtitleConfigUpdateDto
@@ -8391,7 +8396,7 @@ export interface operations {
             };
         };
     };
-    toggle_nsfw_lib_api_settings_servers__server_id__nsfw_libraries__lib_id__toggle_post: {
+    set_nsfw_library_api_settings_servers__server_id__nsfw_libraries__lib_id__post: {
         parameters: {
             query?: never;
             header: {
@@ -8403,7 +8408,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NsfwLibraryUpdateDto"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -8715,43 +8724,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MiniAppNotificationsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_miniapp_ops_logs_api_miniapp_notifications_ops_logs_get: {
-        parameters: {
-            query?: {
-                limit?: number;
-                offset?: number;
-                event_type?: string | null;
-                severity?: string | null;
-                server_id?: number | null;
-            };
-            header: {
-                "x-telegram-init-data": string;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OpsAlertLogsPageResponse"];
                 };
             };
             /** @description Validation Error */
@@ -9146,10 +9118,7 @@ export interface operations {
     };
     redeem_code_api_miniapp_redeem_code_post: {
         parameters: {
-            query: {
-                code: string;
-                media_name?: string;
-            };
+            query?: never;
             header: {
                 "X-Idempotency-Key"?: string | null;
                 "x-telegram-init-data": string;
@@ -9157,7 +9126,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RedeemCodeDto"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -9181,10 +9154,7 @@ export interface operations {
     };
     signup_account_api_miniapp_signup__server_id__post: {
         parameters: {
-            query?: {
-                media_name?: string;
-                verification_input?: string;
-            };
+            query?: never;
             header: {
                 "X-Idempotency-Key"?: string | null;
                 "x-telegram-init-data": string;
@@ -9194,7 +9164,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignupDto"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -9253,6 +9227,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
+                "X-Idempotency-Key"?: string | null;
                 "x-telegram-init-data": string;
             };
             path: {
@@ -9324,6 +9299,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
+                "X-Idempotency-Key"?: string | null;
                 "x-telegram-init-data": string;
             };
             path: {
@@ -10473,6 +10449,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
+                "X-Idempotency-Key"?: string | null;
                 "x-telegram-init-data": string;
             };
             path?: never;
@@ -10572,6 +10549,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
+                "X-Idempotency-Key"?: string | null;
                 "x-telegram-init-data": string;
             };
             path?: never;

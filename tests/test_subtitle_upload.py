@@ -598,3 +598,46 @@ async def test_upload_help_lists_the_allowed_formats(uploader: Uploader):
 async def test_invalid_format_settings_are_rejected(uploader: Uploader, formats: Any):
     response = await uploader.save_settings(subtitle_formats=formats)
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("name", "method", "app"),
+    [
+        ("tvdb-1.zip", "get_series_by_tvdb", "Sonarr"),
+        ("tvdb-1.zip", "get_episode_by_series_id", "Sonarr"),
+        ("tmdb-1.zip", "get_movie_by_tmdb", "Radarr"),
+    ],
+)
+async def test_offline_library_is_explained(
+    uploader: Uploader,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    method: str,
+    app: str,
+):
+    """连不上时不能说成“找不到影片”，也不能把内网地址发给成员。"""
+
+    async def refuse(*_: Any) -> None:
+        raise httpx2.ConnectError("refused http://10.0.0.8:8989")
+
+    monkeypatch.setattr(uploader, method, refuse)
+    reply = await uploader.send(make_zip(("S01E01.ass", ASS)), name=name)
+    assert f"暂时无法连接 {app}" in reply
+
+
+async def test_unexpected_error_is_not_shown(
+    uploader: Uploader, monkeypatch: pytest.MonkeyPatch
+):
+    async def fail(*_: Any, **__: Any) -> None:
+        raise RuntimeError("http://10.0.0.8 /srv/media")
+
+    monkeypatch.setattr(
+        "services.subtitle_service.SubtitleService.handle_file_upload", fail
+    )
+    await uploader.send(make_zip(("S01E01.ass", ASS)))
+    [(_, args, kwargs)] = [
+        call for call in uploader.env.telegram.calls if call[0] == "send_message"
+    ]
+    notice = str((args, kwargs))
+    assert "处理过程中发生错误" in notice
+    assert "10.0.0.8" not in notice

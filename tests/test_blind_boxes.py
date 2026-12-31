@@ -33,11 +33,13 @@ from models.orm import (
     TelegramUser,
 )
 from repositories.config_repo import ConfigRepository
+from repositories.settings_schema import GAMES
 from services.giveaways import blind_boxes
 from services.giveaways.blind_boxes import BlindBoxService, draw
 from services.giveaways.prizes import INTERRUPTED, UNAVAILABLE
 from services.result import Result
 from services.reward_service import CommunityRewardService
+from services.server_service import ServerService
 from services.settings_service import SettingsServices
 from tests.deployment import Deployment
 from tests.giveaways import (
@@ -213,12 +215,19 @@ async def test_not_enough_points(group: AppEnv):
     assert (await fetch(BlindBox)).status == BoxStatus.WAITING
 
 
-async def test_price_is_fixed_when_requested(group: AppEnv):
+async def test_changed_price_requires_a_new_request(group: AppEnv):
+    """内容总是按最新的设置，因此提高价格后不能再按卡片上的旧价格打开。"""
     await configure(group, POINTS, price=20)
     assert await request(group) is None
     await configure(group, POINTS, price=90)
-    assert (await open_box(group)).success
-    assert await scores(100) == [110]
+    refused = await open_box(group)
+    assert "已改为 90 积分" in refused.message
+    assert await scores(100) == [100]
+    assert await fetch_all(BlindBox) == []
+    assert deleted(group) == [1]
+    assert await request(group) is None
+    assert (await open_box(group, 1)).success
+    assert await scores(100) == [40]
 
 
 async def test_daily_limit(group: AppEnv):
@@ -379,9 +388,18 @@ async def test_odds_shown_match_what_can_be_won(
 
 
 async def test_nothing_to_win(group: AppEnv):
-    await configure(group, EXTEND)
-    assert "没有您能开出的奖品" in await request(group)
+    penalty = {"kind": "penalty", "min_amount": 1, "max_amount": 1}
+    for prizes in ((EXTEND,), (EXTEND, EMPTY, penalty)):
+        await configure(group, *prizes)
+        assert "没有您能开出的奖品" in await request(group)
     assert await fetch_all(BlindBox) == []
+
+    # 请求之后才失去媒体账号的，同样不能只剩下空盒还扣积分
+    await configure(group, POINTS, EMPTY)
+    assert await request(group) is None
+    await configure(group, EXTEND, EMPTY)
+    assert "没有您能开出的奖品" in (await open_box(group)).message
+    assert await scores(100) == [100]
 
 
 @pytest.mark.parametrize(
@@ -543,6 +561,15 @@ async def test_restart(group: AppEnv, monkeypatch: pytest.MonkeyPatch):
     jobs = set(group.scheduler.jobs)
     assert jobs == {"blind_box_1", "blind_box_2", "blind_box_3"}
     assert "等待管理员核对" in str(cards(group, "edit_message"))
+    # 卡片一直保留时，更新过的不再每次启动都编辑一遍
+    await configure(group, POINTS, keep_minutes=0)
+    for _ in range(2):
+        group.telegram.calls.clear()
+        await recover_giveaways(group.app)
+        await group.settle()
+    assert [args[1] for call, args, _ in group.telegram.calls] == [failed.message_id], (
+        "只有等待核对的还会变化"
+    )
     # 再次重启不重复提醒
     await recover_giveaways(group.app)
     await group.settle()
@@ -563,7 +590,9 @@ def message(chat_id: int = -1001, sender_id: int = 100) -> Any:
     )
 
 
-async def test_command(group: AppEnv):
+async def test_command(group: AppEnv, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("bot.utils._delayed_delete", AsyncMock())
+
     async def say(**fields: Any) -> str:
         event = message(**fields)
         await blind_box_handler(group.app, event)
@@ -715,3 +744,33 @@ async def test_concurrent_clicks_on_every_database(
         assert opened == {BoxStatus.OPENED: 8, BoxStatus.WAITING: 4}
     finally:
         await engine.dispose()
+
+
+async def test_deleting_a_server_removes_its_prizes(group: AppEnv):
+    """SQLite 会重用编号，留着的话会开出之后添加的服务器的激活码。"""
+    server_id, _ = await group.add_media_server("emby")
+    other_id, _ = await group.add_media_server("jellyfin")
+    code = {"kind": "signup_code", "server_id": server_id}
+    other = {"kind": "renew_code", "server_id": other_id}
+
+    async def remove(target: int) -> None:
+        async with async_session() as session:
+            repo = ConfigRepository(session)
+            await repo.save_group(GAMES, {"quiz_server_ids": [server_id, other_id]})
+            assert (
+                await ServerService(group.app, session).delete_server(target)
+            ).success
+
+    await configure(group, code, other, EMPTY)
+    await remove(server_id)
+    config = ConfigRepository.get_blind_box_config()
+    assert config.enabled
+    assert [prize.server_id for prize in config.prizes] == [other_id, None]
+    assert ConfigRepository.read_group(GAMES)["quiz_server_ids"] == [other_id]
+
+    await configure(group, other, EMPTY)
+    await remove(other_id)
+    assert (
+        ConfigRepository.get_blind_box_config()
+        == DEFAULT_BLIND_BOX_CONFIG.model_copy(update={"price": config.price})
+    )

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import errors, events
 
 from bot.decorators import provide_db_session
+from bot.moderation import OWN_COMMANDS
 from bot.utils import (
     has_attachment,
     safe_delete,
@@ -25,11 +26,8 @@ from services.games.common import (
 )
 from services.giveaways.blind_boxes import is_open as is_blind_box_open
 from services.group_filter import current_rules
-from services.score_service import (
-    MessageTrackingState,
-    ScoreService,
-    resolve_telegram_display_name,
-)
+from services.group_members import display_name_or_id
+from services.score_service import MessageTrackingState, ScoreService
 from services.verification_service import VerificationService
 
 settings = get_settings()
@@ -69,32 +67,23 @@ def _get_visible_help_lines_and_commands() -> tuple[list[str], set[str]]:
     Returns:
         ``(help_lines, known_commands)`` 二元组；禁用积分或签到时自动隐藏对应指令。
     """
-    points_enabled = ConfigRepository.is_points_enabled_from_cache()
-    checkin_enabled = ConfigRepository.is_points_feature_enabled_from_cache(
+    points_enabled = ConfigRepository.is_points_enabled()
+    checkin_enabled = ConfigRepository.is_points_feature_enabled(
         ConfigRepository.KEY_ENABLE_POINTS_CHECKIN
     )
 
     lines = ["/help - [私聊]帮助"]
-    known_commands = {
-        "start",
-        "help",
-        "info",
-        "chat_id",
-        "del",
-        "warn",
-        "kick",
-        "ban",
-        "bind",
-        "cancel",
-    }
+    hidden: set[str] = set()
 
     if checkin_enabled:
         lines.append("/checkin - 签到")
-        known_commands.add("checkin")
+    else:
+        hidden.add("checkin")
     if is_blind_box_open():
         price = ConfigRepository.get_blind_box_config().price
         lines.append(f"/box - 花 {price} 积分开盲盒")
-        known_commands.add("box")
+    else:
+        hidden.add("box")
 
     lines.extend(
         [
@@ -111,13 +100,15 @@ def _get_visible_help_lines_and_commands() -> tuple[list[str], set[str]]:
                 "/change - [管理员]手动修改积分, 正数加负数减",
             ]
         )
-        known_commands.update({"settle", "change"})
+    else:
+        hidden.update({"settle", "change"})
 
-    if ConfigRepository.is_chat_drop_games_enabled_from_cache():
+    if ConfigRepository.is_chat_drop_games_enabled():
         lines.append(
             "/drop - [管理员]手动开启或取消限时小游戏（支持 chest/quiz/bomb/sudoku/cancel）"
         )
-        known_commands.add("drop")
+    else:
+        hidden.add("drop")
 
     lines.extend(
         [
@@ -126,7 +117,7 @@ def _get_visible_help_lines_and_commands() -> tuple[list[str], set[str]]:
             "/chat_id - 获取当前群组ID, 需在群组中使用",
         ]
     )
-    return lines, known_commands
+    return lines, set(OWN_COMMANDS - hidden)
 
 
 @TelethonClientWarper.handler(
@@ -222,7 +213,7 @@ async def group_message_handler(
         return
 
     # 仅在总开关与群聊发言子开关均生效，且不在“不计积分”名单时累计积分；不计分时仍保留防刷屏警告检测
-    chat_points_enabled = await ConfigRepository(session).is_points_feature_enabled(
+    chat_points_enabled = ConfigRepository.is_points_feature_enabled(
         ConfigRepository.KEY_ENABLE_POINTS_CHAT
     )
     is_unscored = current_rules().is_unscored(
@@ -243,10 +234,7 @@ async def group_message_handler(
 
     # 仅在模块启用或内存标记存在活跃游戏局时进入游戏热路径，避免关闭态下每条群消息查库或查显示名
     drop_state = get_or_create_chat_drop_state(app)
-    if (
-        drop_state.has_active_round
-        or ConfigRepository.is_chat_drop_games_enabled_from_cache()
-    ):
+    if drop_state.has_active_round or ConfigRepository.is_chat_drop_games_enabled():
         client = getattr(getattr(app, "state", None), "telethon_client", None)
         sender = getattr(event, "sender", None)
         sender_name = getattr(sender, "first_name", None) or getattr(
@@ -255,7 +243,7 @@ async def group_message_handler(
         username = (
             str(sender_name).strip()
             if isinstance(sender_name, str) and sender_name.strip()
-            else await resolve_telegram_display_name(client, user_id)
+            else await display_name_or_id(client, user_id)
         )
         topic_id = extract_message_topic_id(event.message)
         game_feedback = await GameService(app, session).handle_group_message(

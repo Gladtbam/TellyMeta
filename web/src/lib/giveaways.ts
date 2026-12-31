@@ -86,6 +86,3 @@ export function useCodeServers() {
       })),
   )
 }
-
-export const maxLength = (limit: number) => (value: string) =>
-  value.trim().length > limit ? `最多 ${limit} 个字，现在有 ${value.trim().length} 个` : ''

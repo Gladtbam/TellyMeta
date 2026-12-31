@@ -24,42 +24,53 @@ def _prefer_system_dir(personal: Path) -> bool:
     return os.geteuid() == 0 or not personal.exists()
 
 
-def get_data_dir() -> Path:
-    """获取数据目录（优先使用配置项，否则按操作系统标准路径解析）"""
-    configured = (get_settings().data_dir or "").strip()
-    if configured:
+def _resolve_dir(
+    configured: str | None,
+    *,
+    windows: str,
+    macos: Path,
+    xdg_variable: str,
+    xdg_default: Path,
+    system: Path,
+    subdirectory: str = "",
+) -> Path:
+    """优先使用配置项，否则采用各操作系统的标准路径。"""
+    if configured := (configured or "").strip():
         return Path(configured).expanduser()
     if os.name == "nt":
-        base = Path(
-            os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")
-        )
-        return base / "TellyMeta" / "data"
+        local = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
+        return Path(local) / "TellyMeta" / windows
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "TellyMeta"
-    if configured := os.environ.get("XDG_DATA_HOME"):
-        return Path(configured) / "tellymeta"
-    system = Path("/var/lib/tellymeta")
-    personal = Path.home() / ".local" / "share" / "tellymeta"
+        return Path.home() / "Library" / macos / "TellyMeta"
+    if base := os.environ.get(xdg_variable):
+        return Path(base) / "tellymeta" / subdirectory
+    personal = Path.home() / xdg_default / "tellymeta" / subdirectory
     return system if _prefer_system_dir(personal) else personal
+
+
+def get_data_dir() -> Path:
+    """数据目录：数据库、备份与 Telegram 会话。"""
+    return _resolve_dir(
+        get_settings().data_dir,
+        windows="data",
+        macos=Path("Application Support"),
+        xdg_variable="XDG_DATA_HOME",
+        xdg_default=Path(".local/share"),
+        system=Path("/var/lib/tellymeta"),
+    )
 
 
 def get_logs_dir() -> Path:
-    """获取日志目录（优先使用配置项，否则按操作系统标准路径解析）"""
-    configured = (get_settings().log_dir or "").strip()
-    if configured:
-        return Path(configured).expanduser()
-    if os.name == "nt":
-        base = Path(
-            os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")
-        )
-        return base / "TellyMeta" / "logs"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Logs" / "TellyMeta"
-    if configured := os.environ.get("XDG_STATE_HOME"):
-        return Path(configured) / "tellymeta" / "logs"
-    system = Path("/var/log/tellymeta")
-    personal = Path.home() / ".local" / "state" / "tellymeta" / "logs"
-    return system if _prefer_system_dir(personal) else personal
+    """日志目录。"""
+    return _resolve_dir(
+        get_settings().log_dir,
+        windows="logs",
+        macos=Path("Logs"),
+        xdg_variable="XDG_STATE_HOME",
+        xdg_default=Path(".local/state"),
+        system=Path("/var/log/tellymeta"),
+        subdirectory="logs",
+    )
 
 
 class Settings(BaseSettings):

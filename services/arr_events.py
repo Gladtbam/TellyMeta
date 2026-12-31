@@ -111,10 +111,7 @@ def resolve_mkv_task_target(
     Returns:
         ``(是否入队, 本地路径, 诊断信息)`` 三元组；全局或单服关闭时返回 ``(False, None, None)``。
     """
-    if (
-        ConfigRepository.cache.get(ConfigRepository.KEY_ENABLE_MKV_PROCESS, "true")
-        != "true"
-    ):
+    if not ConfigRepository.is_on(ConfigRepository.KEY_ENABLE_MKV_PROCESS):
         return False, None, None
     if server_instance is not None and not bool(
         getattr(server_instance, "enable_mkv_process", True)
@@ -124,9 +121,7 @@ def resolve_mkv_task_target(
         # 输出为 MKV 格式，替换其他格式的文件会使扩展名与内容不符
         return False, None, None
 
-    exclude_keywords = ConfigRepository.parse_exclude_keywords(
-        ConfigRepository.cache.get(ConfigRepository.KEY_MKV_EXCLUDE_KEYWORDS, "")
-    )
+    exclude_keywords = ConfigRepository.get_mkv_exclude_keywords()
     if any(kw in remote_path for kw in exclude_keywords):
         return False, None, None
 
@@ -176,7 +171,6 @@ async def _run_qb_share_limit(
     qb_client: QbittorrentClient,
     torrent_hash: str,
     seeding_time_limit: int,
-    arr_server_id: int,
     arr_server_name: str,
     qb_server_id: int,
     qb_server_name: str,
@@ -240,7 +234,6 @@ async def finalize_arr_download_ops(
                 qb_client=qb_client,
                 torrent_hash=download_id,
                 seeding_time_limit=seeding_limit,
-                arr_server_id=int(server_instance.id),
                 arr_server_name=arr_server_name,
                 qb_server_id=int(server_instance.qb_server_id),
                 qb_server_name=qb_server_name,

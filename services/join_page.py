@@ -59,7 +59,7 @@ class JoinPageService:
     async def _remaining_seconds(
         self, challenge: PendingVerification, notice: JoinNotice
     ) -> int:
-        policy = await self.config_repo.get_policy_config()
+        policy = self.config_repo.get_policy_config()
         wait = notice.wait_seconds(policy["verification_timeout_minutes"])
         if challenge.reading_started_at is None:
             return wait
@@ -70,7 +70,7 @@ class JoinPageService:
         challenge = await self.repo.get(user_id)
         if challenge is None:
             return JoinPageDto(step="none")
-        policy = await self.config_repo.get_policy_config()
+        policy = self.config_repo.get_policy_config()
         page = JoinPageDto(
             step="captcha",
             chat_title=await self.verification.get_chat_title(),

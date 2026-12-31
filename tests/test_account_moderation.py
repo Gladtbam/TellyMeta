@@ -667,7 +667,7 @@ async def test_traffic_is_matched_by_either_address(live_env: AppEnv):
     second, _ = await live_env.add_media_server(
         "jellyfin", url="http://192.168.1.5:8920", public_url="https://jf.example.com"
     )
-    service = TrafficService(app=live_env.app, session_factory=async_session)
+    service = TrafficService(app=live_env.app)
 
     async def find(host: str) -> int | None:
         entry = Nginx(
@@ -715,3 +715,52 @@ def test_lan_servers_bypass_proxy(
     )
     server_clients.create_http_client(url)
     assert bool(used[0]["proxy"]) is is_public
+
+
+@pytest.mark.parametrize("flag", ["is_admin_suspended", "is_traffic_suspended"])
+async def test_suspended_member_cannot_start_over(env: AppEnv, flag: str):
+    """删除账号后重新注册会清除停用状态，因此停用期间不能自行删除。"""
+    server_id, media = await env.add_media_server("emby", registration_mode="open")
+    media_id = media.add_user("u9", disabled=True)
+    await env.add_account(9, server_id, media_id, **{flag: True})
+    result = await env.account_call("delete_account", 9, server_id)
+    assert not result.success
+    assert "停用" in result.message
+    assert media.has_user(media_id)
+    assert await env.find_account(9, server_id) is not None
+
+
+@pytest.mark.parametrize("kind", ["emby", "jellyfin"])
+@pytest.mark.parametrize("is_auto", [False, True])
+async def test_renewal_keeps_accounts_disabled_on_the_media_server(
+    env: AppEnv, kind: str, is_auto: bool
+):
+    """管理员直接在媒体服务器后台停用的账号，续期不能把它恢复。"""
+    server_id, media = await env.add_media_server(kind)
+    media_id = media.add_user("u9", disabled=True)
+    soon = utc_now() + (-timedelta(seconds=5) if is_auto else timedelta(days=1))
+    await env.add_account(9, server_id, media_id, expires_at=soon, auto_renew=True)
+    if is_auto:
+        await env.account_call("try_auto_renew_account", 9, server_id)
+    else:
+        assert (await env.account_call("renew", 9, server_id, True)).success
+    account = await env.find_account(9, server_id)
+    assert account is not None
+    assert account.expires_at > utc_now() + timedelta(days=5)
+    assert media.is_disabled(media_id)
+
+
+async def test_renewal_still_restores_expired_and_locked_out_accounts(env: AppEnv):
+    server_id, media = await env.add_media_server("jellyfin")
+    expired = media.add_user("u8", disabled=True)
+    locked = media.add_user("u9", disabled=True)
+    media.users[media._key(locked)]["Policy"] |= {
+        "LoginAttemptsBeforeLockout": 3,
+        "InvalidLoginAttemptCount": 3,
+    }
+    past = utc_now() - timedelta(days=1)
+    await env.add_account(8, server_id, expired, expires_at=past, is_banned=True)
+    await env.add_account(9, server_id, locked)
+    for user_id, media_id in ((8, expired), (9, locked)):
+        assert (await env.account_call("renew", user_id, server_id, True)).success
+        assert not media.is_disabled(media_id)

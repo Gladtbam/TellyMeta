@@ -596,6 +596,8 @@ class MediaRequest(Base):
             sqlite_where=text("status = 'pending'"),
             postgresql_where=text("status = 'pending'"),
         ),
+        # 编号写在审批卡片的按钮中：记录删除后不能重用，否则旧卡片会处理到新的申请
+        {"sqlite_autoincrement": True},
     )
 
 
@@ -1031,12 +1033,8 @@ class GameAwardRecord(Base):
         nullable=False,
         index=True,
     )
-    user_id: Mapped[int] = mapped_column(
-        BigInteger,
-        ForeignKey("telegram_users.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
+    # 成员离群后保留，否则重新入群就能清零当天的获奖次数
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
     rank: Mapped[int] = mapped_column(
         Integer, default=1, server_default=text("1"), nullable=False
     )

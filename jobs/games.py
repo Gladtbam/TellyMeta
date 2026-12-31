@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from fastapi import FastAPI
 from loguru import logger
 
@@ -12,34 +10,19 @@ from services.game_service import GameService
 
 
 async def run_game_round_timeout(app: FastAPI, round_id: int) -> None:
-    """APScheduler 定时回调入口：在独立数据库会话中触发单局超时收口。"""
-    session_factory = (
-        getattr(getattr(app, "state", None), "session_factory", None) or async_session
-    )
-    async with session_factory() as session:
+    """游戏局到期。"""
+    async with async_session() as session:
         await GameService(app, session).settle_or_expire_round(round_id)
 
 
 async def run_game_quiz_stage(app: FastAPI, round_id: int, stage: int) -> None:
-    """APScheduler 定时回调入口：推进影视片库竞猜的阶段线索。"""
-    session_factory = (
-        getattr(getattr(app, "state", None), "session_factory", None) or async_session
-    )
-    async with session_factory() as session:
+    """放出影视竞猜的下一条线索。"""
+    async with async_session() as session:
         await GameService(app, session).advance_quiz_stage(round_id, stage)
 
 
-async def recover_active_game_rounds(
-    app: FastAPI, *, session_factory: Any = None
-) -> int:
-    """应用启动生命周期钩子：安全收口遗留进行中的限时小游戏局。"""
-    resolved_factory = (
-        session_factory
-        or getattr(getattr(app, "state", None), "session_factory", None)
-        or async_session
-    )
-    async with resolved_factory() as session:
-        count = await GameService(app, session).recover_active_rounds()
-        if count > 0:
-            logger.info("启动恢复已安全收口 {} 个遗留进行中的限时小游戏局。", count)
-        return count
+async def recover_active_game_rounds(app: FastAPI) -> None:
+    """启动时结束停机前还在进行的小游戏。"""
+    async with async_session() as session:
+        if count := await GameService(app, session).recover_active_rounds():
+            logger.info("已结束停机前还在进行的 {} 局小游戏", count)

@@ -7,7 +7,12 @@ from typing import Any
 from fastapi import FastAPI
 from loguru import logger
 from telethon import events, utils
-from telethon.tl.types import MessageEntityTextUrl
+from telethon.tl.types import (
+    MessageEntityTextUrl,
+    MessageMediaContact,
+    MessageMediaPoll,
+    ReplyInlineMarkup,
+)
 
 from bot.utils import has_attachment, safe_delete, safe_respond
 from core.config import get_settings
@@ -71,6 +76,26 @@ def _is_exempt(app: FastAPI, event: events.NewMessage.Event) -> bool:
     )
 
 
+def _hidden_texts(message: Any) -> list[str]:
+    """收集正文以外能显示内容的地方：隐藏链接、投票、按钮与名片。"""
+    texts = [
+        entity.url
+        for entity in message.entities or []
+        if isinstance(entity, MessageEntityTextUrl)
+    ]
+    media = message.media
+    if isinstance(media, MessageMediaPoll):
+        poll = media.poll
+        texts += [poll.question.text, *(answer.text.text for answer in poll.answers)]
+    elif isinstance(media, MessageMediaContact):
+        texts += [f"{media.first_name} {media.last_name}", media.vcard]
+    if isinstance(message.reply_markup, ReplyInlineMarkup):
+        for row in message.reply_markup.rows:
+            for button in row.buttons:
+                texts += [button.text, getattr(button.type, "url", None)]
+    return [text for text in texts if text]
+
+
 @TelethonClientWarper.handler(
     events.NewMessage(chats=settings.telegram_chat_id, incoming=True), first=True
 )
@@ -94,11 +119,7 @@ async def group_filter_handler(app: FastAPI, event: events.NewMessage.Event) -> 
         raise events.StopPropagation
     violation = current_rules().check(
         message.raw_text or "",
-        [
-            entity.url
-            for entity in message.entities or []
-            if isinstance(entity, MessageEntityTextUrl)
-        ],
+        _hidden_texts(message),
         has_media=has_attachment(message),
         own_commands=OWN_COMMANDS,
         bot_name=settings.telegram_bot_name,

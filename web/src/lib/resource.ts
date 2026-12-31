@@ -1,4 +1,4 @@
-import { type Ref, ref } from 'vue'
+import { onScopeDispose, type Ref, ref, watch } from 'vue'
 import { errorMessage } from '@/api/client'
 
 export interface Resource<T> {
@@ -31,4 +31,20 @@ export function createResource<T>(loader: () => Promise<T>): Resource<T> {
   }
 
   return { data, error, loading, load }
+}
+
+/** 数据仍在变化时定时重新加载；偶尔一次加载失败不会中断，离开页面后停止。 */
+export function useAutoRefresh<T>(
+  { data, loading, load }: Resource<T>,
+  isChanging: (data: T) => boolean,
+  interval: number,
+): void {
+  let timer = 0
+  watch(loading, (isLoading) => {
+    window.clearTimeout(timer)
+    if (!isLoading && data.value !== null && isChanging(data.value)) {
+      timer = window.setTimeout(load, interval)
+    }
+  })
+  onScopeDispose(() => window.clearTimeout(timer))
 }

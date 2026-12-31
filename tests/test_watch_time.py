@@ -155,3 +155,32 @@ async def test_traffic_lookups_use_enabled_media_servers_only(env: AppEnv):
         assert await find(emby, media_id) == 1
         assert await find(emby, "01234567-89ab-cdef-0123-456789abcdef") == 1
         assert await find(jellyfin, media_id) is None
+
+
+@pytest.mark.parametrize(
+    ("action", "delay", "fields", "active"),
+    [
+        (PlaybackAction.PROGRESS, 0.1, {}, False),
+        (PlaybackAction.UNPAUSE, 0.1, {}, False),
+        # 换了影片、换了一次播放，或过了一段时间的，才是重新开始
+        (PlaybackAction.PROGRESS, 0.1, {"item_id": "another"}, True),
+        (PlaybackAction.PROGRESS, 0.1, {"play_session_id": "second"}, True),
+        (PlaybackAction.PROGRESS, 40, {}, True),
+    ],
+)
+async def test_report_arriving_after_stop(
+    server: int,
+    action: PlaybackAction,
+    delay: float,
+    fields: dict[str, Any],
+    active: bool,
+):
+    start = datetime(2026, 12, 20, 12, tzinfo=UTC)
+    first = {"play_session_id": "first"}
+    await play(server, start, 0, action=PlaybackAction.START, **first)
+    end = start + timedelta(seconds=20)
+    await play(server, end, 20, action=PlaybackAction.STOP, **first)
+    late = end + timedelta(seconds=delay)
+    await play(server, late, 20, action=action, **(first | fields))
+    [session] = await rows(MediaPlaybackSession)
+    assert session.is_active is active

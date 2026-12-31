@@ -94,7 +94,7 @@ class AccountLifecycle(AccountRenewal):
             wt_status = evaluate_watch_time_renewal(
                 fresh_srv,
                 fresh_mu,
-                global_watch_time_enabled=await self.config_repo.is_watch_time_enabled(),
+                global_watch_time_enabled=self.config_repo.is_watch_time_enabled(),
             )
             economy = EffectiveEconomyContext.from_cache(fresh_srv)
             auto_renew_flag = bool(fresh_mu.auto_renew)
@@ -260,7 +260,7 @@ class AccountLifecycle(AccountRenewal):
             server_name = (
                 fresh_srv.name if fresh_srv is not None else f"Server {server_id}"
             )
-            policy_cfg = await self.config_repo.get_policy_config()
+            policy_cfg = self.config_repo.get_policy_config()
             grace_days = max(0, int(policy_cfg["account_delete_grace_days"]))
             economy = EffectiveEconomyContext.from_cache(fresh_srv)
             points_renew_score = (
@@ -362,7 +362,7 @@ class AccountLifecycle(AccountRenewal):
             fresh_mu.grace_delete_reminder_sent = True
             await self.media_repo.session.commit()
 
-            policy_cfg = await self.config_repo.get_policy_config()
+            policy_cfg = self.config_repo.get_policy_config()
             grace_days = max(0, int(policy_cfg["account_delete_grace_days"]))
             economy = EffectiveEconomyContext.from_cache(fresh_srv)
             points_renew_score = (

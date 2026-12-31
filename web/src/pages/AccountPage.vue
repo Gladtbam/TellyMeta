@@ -47,7 +47,7 @@ import { showCredentialResult } from '@/lib/credentials'
 import { chooseDialog, confirmDialog, showResult } from '@/lib/feedback'
 import { formatBytes, formatDate, formatDuration, formatPercent } from '@/lib/format'
 import { closeApp } from '@/lib/telegram'
-import { activeDiscount, findAccount, findServerBlock, me, serverBlocks } from '@/stores/me'
+import { activeDiscount, findAccount, findServerBlock, me, refreshPrices, serverBlocks } from '@/stores/me'
 
 const props = defineProps<{ serverId: number }>()
 const router = useRouter()
@@ -104,6 +104,7 @@ async function setAutoRenew(enabled: boolean) {
 
 const renew = () =>
   run('renew', async () => {
+    await refreshPrices()
     const current = account.value
     if (!current || !user.value) return
     const free = current.watch_time_renewal_eligible
@@ -115,7 +116,10 @@ const renew = () =>
       confirmText: free ? '免费续期' : '确认续期',
     })
     if (!confirmed) return
-    const result = await call('post', '/api/miniapp/accounts/{server_id}/renew', { path: path.value })
+    const result = await call('post', '/api/miniapp/accounts/{server_id}/renew', {
+      path: path.value,
+      idempotent: true,
+    })
     void load()
     showResult(result.message, '续期成功')
   })
@@ -136,6 +140,7 @@ function unsuspendHint(): string {
 
 const buyTraffic = () =>
   run('traffic', async () => {
+    await refreshPrices()
     const current = account.value
     if (!current) return
     const resetDate = current.next_reset_at ? formatDate(current.next_reset_at) : '下次重置日'
@@ -162,11 +167,19 @@ const toggleNsfw = () =>
       confirmText: '切换',
     })
     if (!confirmed) return
-    const result = await call('post', '/api/miniapp/accounts/{server_id}/toggle_nsfw', { path: path.value })
+    const result = await call('post', '/api/miniapp/accounts/{server_id}/toggle_nsfw', {
+      path: path.value,
+      idempotent: true,
+    })
     showResult(result.message, '已切换')
   })
 
 const renameOpen = ref(false)
+const openRename = () =>
+  run('open-rename', async () => {
+    await refreshPrices()
+    renameOpen.value = true
+  })
 const canAffordRename = computed(
   () => (user.value?.score ?? 0) >= (account.value?.rename_points_cost ?? 0),
 )
@@ -193,6 +206,7 @@ const rename = (name: string) =>
     const result = await call('post', '/api/miniapp/accounts/{server_id}/rename', {
       path: path.value,
       body: { media_name: name },
+      idempotent: true,
     })
     renameOpen.value = false
     void load()
@@ -219,6 +233,7 @@ const resetPassword = () =>
 
 const generateCode = () =>
   run('code', async () => {
+    await refreshPrices()
     if (!user.value) return
     const base = activeDiscount.value?.apply_generate_code ? user.value.base_renew_score : undefined
     const type = await chooseDialog({
@@ -291,7 +306,7 @@ const removeAccount = () =>
           <template v-if="account.free_rename">用户名也可能已经泄露，可以免费修改一次。</template>
         </p>
         <AppCell action tone="accent" title="重置密码" :busy="busy === 'password'" @click="resetPassword" />
-        <AppCell v-if="account.free_rename" action tone="accent" title="免费修改用户名" @click="renameOpen = true" />
+        <AppCell v-if="account.free_rename" action tone="accent" title="免费修改用户名" @click="openRename" />
       </AppSection>
 
       <AppSection v-if="serverBlock === 'login_locked'">
@@ -457,7 +472,8 @@ const removeAccount = () =>
           action
           :icon="UserPen"
           title="修改用户名"
-          @click="renameOpen = true"
+          :busy="busy === 'open-rename'"
+          @click="openRename"
         >
           <template v-if="account.free_rename || account.rename_points_cost > 0" #value>
             <template v-if="account.free_rename">本次免费</template>
@@ -478,7 +494,9 @@ const removeAccount = () =>
           :busy="busy === 'nsfw'"
           @click="toggleNsfw"
         />
+        <!-- 停用期间不能注销，避免删号重新注册绕过管理员的处理 -->
         <AppCell
+          v-if="!account.is_admin_suspended || account.is_admin_bound"
           action
           tone="danger"
           :icon="Trash2"
@@ -520,12 +538,5 @@ const removeAccount = () =>
 
 .head ~ .section {
   margin-top: var(--gap-section);
-}
-
-.tos {
-  padding: 14px var(--cell-x);
-  color: var(--muted);
-  font-size: 0.875rem;
-  line-height: 1.6;
 }
 </style>

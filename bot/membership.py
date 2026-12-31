@@ -7,22 +7,22 @@ from typing import Any
 from fastapi import FastAPI
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
-from telethon import events, utils
+from telethon import errors, events, utils
 from telethon.tl.types import (
     ChannelParticipantBanned,
     ChatInvitePublicJoinRequests,
+    PeerChannel,
     UpdateBotChatInviteRequester,
     UpdateChannelParticipant,
 )
 
 from bot.decorators import provide_db_session
-from bot.utils import safe_respond_keyboard
 from core.config import get_settings
-from core.telegram_manager import TelethonClientWarper
+from core.telegram_manager import TelethonClientWarper, is_in_chat, is_muted
 from repositories.config_repo import ConfigRepository
+from services.group_members import display_name_or_id
 from services.notification_renderer import MemberLeftCleanupAuditPayload
 from services.notification_service import emit_notification_safely
-from services.score_service import resolve_telegram_display_name
 from services.user_service import UserService
 from services.verification_service import (
     VerificationService,
@@ -88,14 +88,6 @@ async def _is_covered_by_notice(
     return is_covered()
 
 
-def _actor_id(event: events.ChatAction.Event) -> int | None:
-    """返回拉人、批准入群或移出成员的操作者。"""
-    update = getattr(event, "original_update", None)
-    if isinstance(update, UpdateChannelParticipant):
-        return update.actor_id
-    return getattr(getattr(event, "action_message", None), "sender_id", None)
-
-
 def _was_approved(update: Any) -> bool:
     """成员是否通过入群申请加入；申请由 Bot 验证后批准，或由管理员手动批准。"""
     invite = getattr(update, "invite", None)
@@ -105,10 +97,7 @@ def _was_approved(update: Any) -> bool:
 
 
 def _is_verification_enabled() -> bool:
-    return (
-        ConfigRepository.cache.get(ConfigRepository.KEY_ENABLE_VERIFICATION, "true")
-        == "true"
-    )
+    return ConfigRepository.is_on(ConfigRepository.KEY_ENABLE_VERIFICATION)
 
 
 @TelethonClientWarper.handler(events.Raw(UpdateBotChatInviteRequester))
@@ -141,118 +130,144 @@ async def join_request_handler(
 async def user_join_handler(
     app: FastAPI, event: events.ChatAction.Event, session: AsyncSession
 ) -> None:
-    """群组成员变动处理器：处理新成员入群验证与成员退群/被踢清理。"""
-    is_join = event.user_joined or event.user_added
+    """群内出现加入、离开或移出成员的提示。"""
+    notice = getattr(event, "action_message", None)
+    if notice is None:
+        return  # 成员状态更新由 member_update_handler 处理
+    is_join = bool(event.user_joined or event.user_added)
     if not is_join and not event.user_left and not event.user_kicked:
         return
-    target_ids = _extract_action_user_ids(event)
-    if not target_ids:
+    user_ids = _extract_action_user_ids(event)
+    # 须在首次 await 之前登记，供同时到达的成员状态更新判断
+    _remember_notice(user_ids, is_join, getattr(notice, "date", None))
+    actor_id = getattr(notice, "sender_id", None)
+    await _handle_change(
+        app,
+        session,
+        user_ids,
+        is_join=is_join,
+        actor_id=actor_id,
+        # 匿名管理员拉人时，操作者显示为群组本身
+        is_approved=bool(event.user_added) and actor_id == settings.telegram_chat_id,
+        # 一条提示包含多名成员时，不能因其中一人而删除
+        notice_id=notice.id if len(user_ids) == 1 else None,
+    )
+
+
+def _is_main_group(update: UpdateChannelParticipant) -> bool:
+    return (
+        utils.get_peer_id(PeerChannel(update.channel_id)) == settings.telegram_chat_id
+    )
+
+
+@TelethonClientWarper.handler(events.Raw(UpdateChannelParticipant, func=_is_main_group))
+@provide_db_session
+async def member_update_handler(
+    app: FastAPI, update: UpdateChannelParticipant, session: AsyncSession
+) -> None:
+    """成员状态更新，只有管理员 Bot 能收到。
+
+    群组隐藏了成员或人数较多时没有群内提示，成员变动只能由此得知。
+    """
+    was_inside = is_in_chat(update.prev_participant)
+    is_join = is_in_chat(update.new_participant)
+    is_own_action = update.actor_id == await app.state.telethon_client.get_own_id()
+    if was_inside == is_join:
+        service = VerificationService(app, session)
+        if not is_join:
+            if isinstance(update.new_participant, ChannelParticipantBanned):
+                await service.close_join_request(update.user_id)
+        elif not is_own_action and not is_muted(update.new_participant):
+            await service.accept_by_admin(update.user_id)
         return
+    if await _is_covered_by_notice(update, is_join):
+        return
+    await _handle_change(
+        app,
+        session,
+        [update.user_id],
+        is_join=is_join,
+        actor_id=update.actor_id,
+        is_approved=_was_approved(update),
+    )
 
-    update = getattr(event, "original_update", None)
-    notice = getattr(event, "action_message", None)
-    if notice is not None:
-        # 须在首次 await 之前登记，供同时到达的成员状态更新判断
-        _remember_notice(target_ids, is_join, getattr(notice, "date", None))
 
+async def _handle_change(
+    app: FastAPI,
+    session: AsyncSession,
+    user_ids: list[int],
+    *,
+    is_join: bool,
+    actor_id: int | None,
+    is_approved: bool,
+    notice_id: int | None = None,
+) -> None:
+    """处理一次加入或离开；管理员与 Bot 自身的变动不处理。"""
     me_id = await app.state.telethon_client.get_own_id()
     admin_ids = app.state.admin_ids
-    effective_ids = [uid for uid in target_ids if uid != me_id and uid not in admin_ids]
-    if not effective_ids:
-        return
-    actor_id = _actor_id(event)
     if not is_join and actor_id == me_id:
         return  # Bot 移出成员时已自行清理
-    if isinstance(update, UpdateChannelParticipant) and await _is_covered_by_notice(
-        update, is_join
-    ):
-        return
-
-    if is_join:
-        await _handle_join(app, event, session, effective_ids, actor_id, me_id)
-    else:
-        await _handle_leave(app, event, session, effective_ids)
-
-
-def _single_notice_id(event: events.ChatAction.Event) -> int | None:
-    """返回群内提示的 ID；一条提示包含多名成员时不能因其中一人而删除。"""
-    notice = getattr(event, "action_message", None)
-    if notice is None or len(_extract_action_user_ids(event)) != 1:
-        return None
-    return notice.id
+    is_exempt = is_approved or actor_id in {me_id, *admin_ids}
+    for user_id in user_ids:
+        if user_id == me_id or user_id in admin_ids:
+            continue
+        if is_join:
+            await _handle_join(app, session, user_id, notice_id, is_exempt=is_exempt)
+        else:
+            await _handle_leave(app, session, user_id, notice_id)
 
 
 async def _handle_join(
     app: FastAPI,
-    event: events.ChatAction.Event,
     session: AsyncSession,
-    user_ids: list[int],
-    actor_id: int | None,
-    me_id: int | None,
+    user_id: int,
+    notice_id: int | None,
+    *,
+    is_exempt: bool,
 ) -> None:
     """对新成员开始入群验证；由管理员邀请，或入群申请已获批准的除外。"""
     verification_service = VerificationService(app, session)
-    update = getattr(event, "original_update", None)
-    # 封禁不在群内的用户，也会产生成员状态更新
-    is_ban = isinstance(
-        getattr(update, "new_participant", None), ChannelParticipantBanned
-    )
-    is_exempt = (
-        is_ban or _was_approved(update) or actor_id in {me_id, *app.state.admin_ids}
-    )
-    for user_id in user_ids:
-        # 申请者可能在作答前就已由管理员处理，或以其他方式入群
-        await verification_service.close_join_request(user_id)
-        if is_exempt:
-            logger.info("用户 {} 由管理员 {} 处理，已跳过验证。", user_id, actor_id)
-            continue
-        if not _is_verification_enabled():
-            continue
-        logger.info("用户 {} 加入", user_id)
-        result = await verification_service.start_verification(
-            user_id, _single_notice_id(event)
-        )
-        if not result.success:
-            continue
+    # 申请者可能在作答前就已由管理员处理，或以其他方式入群
+    await verification_service.close_join_request(user_id)
+    if is_exempt:
+        logger.info("用户 {} 由管理员邀请或批准入群，已跳过验证。", user_id)
+        return
+    if not _is_verification_enabled():
+        return
+    logger.info("用户 {} 加入", user_id)
+    result = await verification_service.start_verification(user_id, notice_id)
+    if not result.success:
+        return
+    try:
         # 验证结束时由验证服务删除，不设定时删除
-        message = await safe_respond_keyboard(
-            event, result.message, result.keyboard, delete_after=None
+        message = await app.state.telethon_client.send_message(
+            settings.telegram_chat_id, result.message, buttons=result.keyboard
         )
-        if message and message.id:
-            await verification_service.remember_prompt(user_id, message.id)
+    except (errors.RPCError, ConnectionError, ValueError) as exc:
+        logger.warning("发送入群验证提示失败: {}", exc)
+        return
+    await verification_service.remember_prompt(user_id, message.id)
 
 
 async def _handle_leave(
-    app: FastAPI,
-    event: events.ChatAction.Event,
-    session: AsyncSession,
-    user_ids: list[int],
+    app: FastAPI, session: AsyncSession, user_id: int, notice_id: int | None
 ) -> None:
     """成员离群后取消验证，并清理其媒体账号。"""
-    verification_service = VerificationService(app, session)
-    user_service = UserService(app, session)
-    client = getattr(getattr(app, "state", None), "telethon_client", None)
-    for user_id in user_ids:
-        logger.info("用户 {} 离开", user_id)
-        display_name = await resolve_telegram_display_name(client, user_id)
-        await verification_service.cancel_verification(
-            user_id, _single_notice_id(event)
-        )
-
-        (
-            cleaned_servers,
-            del_success,
-            del_detail,
-        ) = await cleanup_user_with_server_audit(session, user_id, user_service)
-        await emit_notification_safely(
-            app,
-            MemberLeftCleanupAuditPayload(
-                user_id=user_id,
-                user_name=display_name,
-                cleaned_servers=cleaned_servers,
-                success=del_success,
-                detail=del_detail,
-            ),
-            source_key=f"member_left:{user_id}",
-            session=session,
-        )
+    logger.info("用户 {} 离开", user_id)
+    display_name = await display_name_or_id(app.state.telethon_client, user_id)
+    await VerificationService(app, session).cancel_verification(user_id, notice_id)
+    cleaned_servers, success, detail = await cleanup_user_with_server_audit(
+        session, user_id, UserService(app, session)
+    )
+    await emit_notification_safely(
+        app,
+        MemberLeftCleanupAuditPayload(
+            user_id=user_id,
+            user_name=display_name,
+            cleaned_servers=cleaned_servers,
+            success=success,
+            detail=detail,
+        ),
+        source_key=f"member_left:{user_id}",
+        session=session,
+    )

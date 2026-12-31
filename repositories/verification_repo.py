@@ -132,15 +132,31 @@ class VerificationRepository:
         )
         await self.session.commit()
 
-    async def update_answer(self, user_id: int, answer: str) -> bool:
-        """更新用户的验证码答案"""
-        verification = await self.get(user_id)
-        if verification:
-            verification.captcha_answer = answer
-            await self.session.commit()
-            await self.session.refresh(verification)
-            return True
-        return False
+    async def list_all(self) -> list[PendingVerification]:
+        """返回全部待验证记录。"""
+        return list(await self.session.scalars(select(PendingVerification)))
+
+    async def is_unverified_member(self, user_id: int) -> bool:
+        """已在群内但还没有通过入群验证。"""
+        challenge = await self.get(user_id)
+        return challenge is not None and not challenge.is_join_request
+
+    async def set_answer(self, user_id: int, answer: str) -> str:
+        """保存验证码答案；同时打开两次验证页时只有先保存的有效，返回有效的答案。"""
+        await self._update_pending(
+            update(PendingVerification)
+            .where(
+                PendingVerification.id == user_id,
+                PendingVerification.captcha_answer.is_(None),
+            )
+            .values(captcha_answer=answer)
+        )
+        stored = await self.session.scalar(
+            select(PendingVerification.captcha_answer).where(
+                PendingVerification.id == user_id
+            )
+        )
+        return stored or answer
 
     async def start_reading(self, user_id: int, *, restart: bool = False) -> None:
         """记录打开验证页面的时间；重复打开不重新计时，除非要求从头阅读。"""

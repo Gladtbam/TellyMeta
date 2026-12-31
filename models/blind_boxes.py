@@ -10,7 +10,7 @@ from models.giveaways import AMOUNT_LIMITS, CODE_PRIZES, MAX_POINTS
 from models.orm import BoxPrizeKind, BoxStatus
 
 _LIMITS = AMOUNT_LIMITS | {BoxPrizeKind.PENALTY: (1, MAX_POINTS, "扣除的积分")}
-_BLANKS = frozenset({BoxPrizeKind.EMPTY, BoxPrizeKind.PENALTY})
+BLANKS = frozenset({BoxPrizeKind.EMPTY, BoxPrizeKind.PENALTY})
 
 
 class BoxPrizeDto(BaseModel):
@@ -50,7 +50,7 @@ class BlindBoxConfigDto(BaseModel):
 
     @model_validator(mode="after")
     def _check_prizes(self) -> Self:
-        if all(prize.kind in _BLANKS for prize in self.prizes):
+        if all(prize.kind in BLANKS for prize in self.prizes):
             raise ValueError("至少要有一种奖品，不能全是空盒或扣分")
         return self
 

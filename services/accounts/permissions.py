@@ -20,7 +20,7 @@ from models.user_policy import (
 )
 from repositories.config_repo import ConfigRepository
 from services.accounts.base import ADMIN_BOUND_REJECTION, AccountBase, split_ids
-from services.external_accounts import compute_external_disabled_state
+from services.external_accounts import must_stay_disabled
 from services.notification_renderer import UserPolicySyncSummaryPayload
 from services.result import Result
 
@@ -58,12 +58,7 @@ class AccountPermissions(AccountBase):
             # 管理员直接在媒体服务器后台停用的账号，不能因为切换权限而恢复
             policy_dict["IsDisabled"] = bool(
                 policy_dict.get("IsDisabled")
-            ) or compute_external_disabled_state(
-                is_banned=bool(account.is_banned),
-                is_traffic_suspended=bool(account.is_traffic_suspended),
-                is_security_locked=account.is_security_locked,
-                is_admin_suspended=bool(account.is_admin_suspended),
-            )
+            ) or must_stay_disabled(account)
 
         # 2. 修改 NSFW 相关字段
         if enable_nsfw:
@@ -173,12 +168,12 @@ class AccountPermissions(AccountBase):
         """返回待重试的 NSFW 撤权映射 (server_id -> set[media_id])；首次调用时读取上次保存的内容。"""
         pending = getattr(self.app.state, "_pending_nsfw_revokes", None)
         if pending is None:
-            saved = ConfigRepository.cache.get(
-                ConfigRepository.KEY_PENDING_NSFW_REVOKES, "{}"
+            saved = ConfigRepository.get_state(
+                ConfigRepository.KEY_PENDING_NSFW_REVOKES
             )
             pending = {
                 int(server_id): set(media_ids)
-                for server_id, media_ids in json.loads(saved).items()
+                for server_id, media_ids in json.loads(saved or "{}").items()
             }
             self.app.state._pending_nsfw_revokes = pending
         return pending
@@ -192,7 +187,7 @@ class AccountPermissions(AccountBase):
         }
         value = json.dumps(pending)
         key = ConfigRepository.KEY_PENDING_NSFW_REVOKES
-        if value != ConfigRepository.cache.get(key, "{}"):
+        if value != (ConfigRepository.get_state(key) or "{}"):
             await self.config_repo.set_settings(key, value)
 
     async def revoke_server_nsfw(

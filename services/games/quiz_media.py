@@ -16,6 +16,7 @@ from PIL import Image, ImageFilter
 
 from core.config import genre_mapping
 from models.orm import MEDIA_SERVER_TYPES, ServerInstance
+from services.accounts.base import split_ids
 
 # 规范化片名时移除的标点与装饰括号集合
 _TITLE_PUNCT_RE = re.compile(
@@ -124,13 +125,6 @@ def render_quiz_image(
         return buf
 
 
-def _parse_pipe_set(raw: str | None) -> set[str]:
-    """解析以 ``|`` 分隔的 NSFW 媒体库或子文件夹标识集合。"""
-    if not raw:
-        return set()
-    return {part.strip() for part in raw.split("|") if part.strip()}
-
-
 def _is_item_nsfw(
     item: Any,
     *,
@@ -198,8 +192,8 @@ async def _fetch_safe_items_from_client(
     - 对真实 Emby/Jellyfin 客户端（基于 ``BaseClient``）显式传入 ``parser`` 解析 JSON，
       并通过 ``ParentId`` + ``SortBy=Random`` 直接在安全库内随机抽题。
     """
-    nsfw_ids = _parse_pipe_set(server.nsfw_library_ids)
-    nsfw_sub_ids = _parse_pipe_set(server.nsfw_sub_library_ids)
+    nsfw_ids = set(split_ids(server.nsfw_library_ids))
+    nsfw_sub_ids = set(split_ids(server.nsfw_sub_library_ids))
     has_nsfw_config = bool(nsfw_ids or nsfw_sub_ids)
     nsfw_paths: set[str] = set()
     safe_parent_ids: list[str] = []

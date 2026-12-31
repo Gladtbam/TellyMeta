@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from fastapi import FastAPI
 from loguru import logger
@@ -39,6 +37,7 @@ from repositories.notification_repo import (
 )
 from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
+from services.group_members import resolve_tg_display_names
 from services.notification_renderer import (
     ExternalServerErrorPayload,
     ExternalServerRecoveredPayload,
@@ -67,53 +66,8 @@ _ERROR_TO_RECOVERY_MAP: dict[NotificationEvent, NotificationEvent] = {
     err_event: rec_event for rec_event, err_event in _RECOVERY_CLEAR_MAP.items()
 }
 
-_DISPLAY_NAME_CACHE_SECONDS = 3600.0
-_NAME_LOOKUP_SECONDS = 5.0
 
-
-async def resolve_tg_display_name(app: Any, user_id: int | None) -> str:
-    """解析 Telegram 用户昵称；客户端不可用或查询失败时返回空字符串。"""
-    return await _query_tg_name(app, user_id, need_username=False)
-
-
-async def resolve_tg_display_names(app: Any, user_ids: Sequence[int]) -> list[str]:
-    """批量解析 Telegram 昵称；无法及时查到时以 ID 代替。
-
-    查到的昵称缓存一小时，避免频繁打开榜单等页面时触发 Telegram 限流。
-    """
-    cache: dict[int, tuple[str, float]] | None = getattr(
-        app.state, "_tg_display_names", None
-    )
-    if cache is None:
-        cache = app.state._tg_display_names = {}
-    now = time.monotonic()
-
-    async def refresh(user_id: int) -> None:
-        if name := await resolve_tg_display_name(app, user_id):
-            cache[user_id] = (name, now + _DISPLAY_NAME_CACHE_SECONDS)
-
-    expired = [uid for uid in user_ids if cache.get(uid, ("", 0.0))[1] <= now]
-    with contextlib.suppress(TimeoutError):
-        async with asyncio.timeout(_NAME_LOOKUP_SECONDS):
-            await asyncio.gather(*map(refresh, expired))
-    return [cache.get(uid, (f"ID {uid}", 0.0))[0] for uid in user_ids]
-
-
-async def resolve_tg_username(app: Any, user_id: int | None) -> str:
-    """解析 Telegram 用户名；未设置用户名或查询失败时返回空字符串。"""
-    return await _query_tg_name(app, user_id, need_username=True)
-
-
-async def _query_tg_name(app: Any, user_id: int | None, *, need_username: bool) -> str:
-    client = getattr(getattr(app, "state", None), "telethon_client", None)
-    if client is None or user_id is None:
-        return ""
-    try:
-        name = await client.get_user_name(user_id, need_username=need_username)
-    except Exception as exc:  # pylint: disable=broad-exception-caught
-        logger.debug("查询 Telegram 用户 {} 名称失败: {}", user_id, exc)
-        return ""
-    return name.strip() if isinstance(name, str) else ""
+RouteSource = Literal["server_override", "legacy_topic", "default_disabled", "global"]
 
 
 def resolve_server_route_precedence(
@@ -122,7 +76,7 @@ def resolve_server_route_precedence(
     global_route: Any | None,
     legacy_topic_id: int | None,
     category: NotificationRouteCategory,
-) -> tuple[str, Any | None]:
+) -> tuple[RouteSource, Any | None]:
     """按单服独立归属或可继承全局策略解析单台服务器的通知路由生效来源。
 
     规则：
@@ -255,7 +209,6 @@ class NotificationService:
 
     def __init__(self, app: FastAPI | Any) -> None:
         self.app = app
-        self.last_test_report: NotificationTestReport | None = None
 
     @property
     def runtime(self) -> NotificationRuntime:
@@ -910,12 +863,8 @@ class NotificationService:
         target_description: str = "",
         message: str = "这是一条系统通知通路测试消息。",
         session: AsyncSession | None = None,
-    ) -> bool:
-        """同步发送 ``SYSTEM_TEST`` 通路测试消息到持久化路由或指定候选目标配置，并记录投递报告。
-
-        Returns:
-            至少送达一个目标时返回 ``True``。
-        """
+    ) -> NotificationTestReport:
+        """向已保存的路由或指定的目标发送测试消息，返回各目标的投递结果。"""
         normalized_cat = NotificationRouteCategory(category)
         if target_type is None:
             route_cfg = await self._resolve_route_config(
@@ -943,12 +892,11 @@ class NotificationService:
             message=message,
         )
         if route_cfg.target_type == NotificationTargetType.DISABLED:
-            self.last_test_report = NotificationTestReport(
+            return NotificationTestReport(
                 delivered_targets=[],
                 errors=["当前路由目标处于禁用状态 (disabled)"],
                 disabled=True,
             )
-            return False
 
         targets = await self._resolve_route_targets(
             route_cfg=route_cfg,
@@ -957,20 +905,17 @@ class NotificationService:
             session=session,
         )
         if not targets:
-            self.last_test_report = NotificationTestReport(
+            return NotificationTestReport(
                 delivered_targets=[],
                 errors=[
                     "未解析到可用的 Telegram 投递目标（请检查主群 ID、话题或管理员配置）"
                 ],
                 disabled=False,
             )
-            return False
 
         rendered = NotificationRenderer.render(payload)
-        sent, self.last_test_report = await self._send_targets_sync(
-            rendered=rendered, targets=targets
-        )
-        return bool(sent)
+        _, report = await self._send_targets_sync(rendered=rendered, targets=targets)
+        return report
 
     async def deliver_direct_dm(
         self,

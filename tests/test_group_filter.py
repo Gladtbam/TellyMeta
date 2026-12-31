@@ -16,16 +16,26 @@ from telethon.tl.types import (
     Channel,
     Chat,
     ChatPhotoEmpty,
+    InlineButtonTypeUrl,
+    KeyboardInlineButton,
+    KeyboardInlineButtonRow,
     Message,
     MessageEntityBold,
     MessageEntityTextUrl,
     MessageFwdHeader,
+    MessageMediaContact,
     MessageMediaPhoto,
+    MessageMediaPoll,
     MessageMediaWebPage,
     MessageReplyHeader,
     PeerChannel,
     PeerChat,
     PeerUser,
+    Poll,
+    PollAnswer,
+    PollResults,
+    ReplyInlineMarkup,
+    TextWithEntities,
     UpdateEditMessage,
     UpdateNewMessage,
     User,
@@ -362,14 +372,12 @@ async def test_upgrade_keeps_the_former_list(group: Group):
     async with async_session() as session:
         await session.execute(
             delete(BotConfiguration).where(
-                BotConfiguration.key == ConfigRepository.KEY_UNSCORED_MESSAGES
+                BotConfiguration.key == "moderation:unscored_messages"
             )
         )
         await session.commit()
         await ConfigRepository.load_all_to_cache(session)
-        saved = await session.get(
-            BotConfiguration, ConfigRepository.KEY_UNSCORED_MESSAGES
-        )
+        saved = await session.get(BotConfiguration, "moderation:unscored_messages")
     assert saved is not None
     assert saved.value.splitlines() == ["冒泡", "冒个泡", "好", "签到", "观看度"]
 
@@ -393,7 +401,7 @@ async def test_blocked_beats_unscored(group: Group):
 
 
 async def test_unscored_messages_still_count_as_spam(group: Group):
-    ConfigRepository.cache[ConfigRepository.KEY_POINTS_SPAM_THRESHOLD] = "3"
+    ConfigRepository.cache["points:spam_threshold"] = "3"
     for _ in range(4):
         await group.say("签到")
     assert await group.warnings() == 1
@@ -591,7 +599,7 @@ async def test_warnings_show_the_name(
     await group.configure(blocked_messages="签到")
     await group.say("签到")
     assert f"用户 {link} 由于发送本群禁止的内容" in group.notices[-1][0]
-    ConfigRepository.cache[ConfigRepository.KEY_POINTS_SPAM_THRESHOLD] = "1"
+    ConfigRepository.cache["points:spam_threshold"] = "1"
     await group.say("你好")
     await group.say("你好")
     assert f"用户 {link} 由于刷屏行为" in group.notices[-1][0]
@@ -599,7 +607,7 @@ async def test_warnings_show_the_name(
 
 
 async def test_spam_warning_still_works(group: Group):
-    ConfigRepository.cache[ConfigRepository.KEY_POINTS_SPAM_THRESHOLD] = "3"
+    ConfigRepository.cache["points:spam_threshold"] = "3"
     for index in range(4):
         await group.say(f"消息 {index}")
     assert await group.warnings() == 1
@@ -609,12 +617,46 @@ async def test_spam_warning_still_works(group: Group):
 def test_long_messages_are_checked_quickly():
     """名单和消息都达到上限时，也不能让 Bot 停顿。"""
     entries = "\n".join(f"关键词{index}" for index in range(MAX_ENTRIES))
-    ConfigRepository.cache[ConfigRepository.KEY_BLOCKED_KEYWORDS] = entries
-    ConfigRepository.cache[ConfigRepository.KEY_BLOCKED_MESSAGES] = entries
-    ConfigRepository.cache[ConfigRepository.KEY_UNSCORED_MESSAGES] = entries
+    ConfigRepository.cache["moderation:blocked_keywords"] = entries
+    ConfigRepository.cache["moderation:blocked_messages"] = entries
+    ConfigRepository.cache["moderation:unscored_messages"] = entries
     rules = current_rules()
     started = utc_now()
     for text in ("字 " * 2048, " " * 4096, "a" * 4096, "/" + "a" * 4095):
         assert not rules.check(text, own_commands=(), bot_name="")
         assert not rules.is_unscored(text)
     assert utc_now() - started < timedelta(seconds=0.5)
+
+
+async def test_content_outside_the_text_is_checked(group: Group):
+    """投票、内联 Bot 的按钮与名片同样会显示在群里。"""
+    await group.configure(blocked_keywords="加微信\nt.me/spam")
+
+    def styled(text: str) -> TextWithEntities:
+        return TextWithEntities(text, [])
+
+    def poll(question: str, *answers: str) -> MessageMediaPoll:
+        options = [
+            PollAnswer(styled(a), str(i).encode()) for i, a in enumerate(answers)
+        ]
+        content = Poll(1, styled(question), options, hash=0)  # type: ignore[arg-type]
+        return MessageMediaPoll(content, PollResults())
+
+    def button(text: str, url: str) -> ReplyInlineMarkup:
+        link = KeyboardInlineButton(text=text, type=InlineButtonTypeUrl(url=url))
+        return ReplyInlineMarkup([KeyboardInlineButtonRow([link])])
+
+    def contact(name: str, vcard: str = "") -> MessageMediaContact:
+        return MessageMediaContact("1", name, "", vcard, 5)
+
+    assert await group.say("", media=poll("加微信领福利", "好", "不好"))
+    assert await group.say("", media=poll("今晚看什么", "电影", "加 微 信"))
+    assert await group.say("点我", reply_markup=button("进群", "https://t.me/spam"))
+    assert await group.say("点我", reply_markup=button("加微信", "https://a.test"))
+    assert await group.say("", media=contact("加微信"))
+    assert await group.say("", media=contact("小明", "URL:https://t.me/spam"))
+    assert await group.warnings() == 6
+
+    assert not await group.say("", media=poll("今晚看什么", "电影", "剧集"))
+    assert not await group.say("点我", reply_markup=button("官网", "https://a.test"))
+    assert not await group.say("", media=contact("小明"))

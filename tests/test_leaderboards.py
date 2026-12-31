@@ -292,7 +292,7 @@ async def test_slow_name_lookup_does_not_lose_other_names(
         return f"用户{user_id}"
 
     monkeypatch.setattr(env.telegram, "get_user_name", lookup, raising=False)
-    monkeypatch.setattr("services.notification_service._NAME_LOOKUP_SECONDS", 0.05)
+    monkeypatch.setattr("services.group_members._BATCH_SECONDS", 0.05)
     for user_id, score in ((ME, 2), (OTHER, 1)):
         await add_user(user_id, score=score)
     async with async_session() as session:

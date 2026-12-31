@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from core.database import get_sync_database_url, normalize_async_database_url
 from tests.deployment import (
     BEFORE_ENCRYPTION,
     EXPECTED_READ,
@@ -173,3 +174,51 @@ def test_missing_driver_is_explained(
     assert hint in refused.stderr
     assert "Traceback" not in refused.stderr
     assert "secret" not in refused.stderr
+
+
+@pytest.mark.parametrize(
+    ("raw", "async_url", "sync_url"),
+    [
+        (
+            "postgres://u:p@h/db?sslmode=require&application_name=x",
+            "postgresql+asyncpg://u:p@h/db?ssl=require&application_name=x",
+            "postgresql+psycopg://u:p@h/db?sslmode=require&application_name=x",
+        ),
+        (
+            "postgresql+asyncpg://u:p@h/db?ssl=verify-full",
+            "postgresql+asyncpg://u:p@h/db?ssl=verify-full",
+            "postgresql+psycopg://u:p@h/db?sslmode=verify-full",
+        ),
+        (
+            "postgresql+psycopg2://h/db",
+            "postgresql+asyncpg://h/db",
+            "postgresql+psycopg://h/db",
+        ),
+        ("sqlite:////d/a.db", "sqlite+aiosqlite:////d/a.db", "sqlite:////d/a.db"),
+    ],
+)
+def test_database_url_fits_both_drivers(raw: str, async_url: str, sync_url: str):
+    """两种驱动的 SSL 参数名不同，照搬另一种的写法会无法启动。"""
+    assert normalize_async_database_url(raw) == async_url
+    assert get_sync_database_url(async_url) == sync_url
+
+
+def test_older_version_can_read_new_score_records(deployment: Deployment):
+    """退回旧版本后，它不认识的积分明细改记为管理员调整。"""
+    deployment.alembic("upgrade", "head")
+    deployment.query(
+        "INSERT INTO telegram_users (id, last_checkin) VALUES (7, CURRENT_TIMESTAMP)"
+    )
+    for reason in ("checkin", "red_packet_send", "lottery", "blind_box_prize"):
+        deployment.query(
+            "INSERT INTO score_records (user_id, delta, balance, reason, detail,"
+            " created_at) VALUES (7, 1, 1, :reason, '说明', CURRENT_TIMESTAMP)",
+            reason=reason,
+        )
+    deployment.alembic("downgrade", "c9e0f1a2b3d4")
+    assert deployment.query("SELECT reason, detail FROM score_records ORDER BY id") == [
+        ("checkin", "说明"),
+        ("admin", "红包 说明"),
+        ("admin", "抽奖 说明"),
+        ("admin", "盲盒 说明"),
+    ]

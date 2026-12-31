@@ -15,7 +15,7 @@ from models.schemas import (
     UserLookupResponse,
 )
 from repositories.user_lookup_repo import UserLookupRepository
-from services.notification_service import resolve_tg_display_names
+from services.group_members import resolve_tg_display_names
 
 PAGE_SIZE = 30
 _USERNAME = re.compile(r"(?:https?://)?(?:t\.me/|@)(\w{4,32})/?", re.ASCII)

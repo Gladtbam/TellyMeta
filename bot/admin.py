@@ -7,7 +7,7 @@ from telethon import Button, events
 from telethon.tl.types import InlineButtonTypeWebView, KeyboardInlineButton
 
 from bot.decorators import provide_db_session, require_admin, require_real_reply
-from bot.utils import safe_reply, safe_reply_keyboard, safe_respond
+from bot.utils import safe_reply, safe_respond
 from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
 from core.telegram_message import TelegramMessage
@@ -23,6 +23,7 @@ from repositories.notification_repo import NotificationRouteRepository
 from repositories.server_repo import ServerRepository
 from services.notification_service import NotificationService
 from services.score_service import ScoreService, build_score_settlement_payload
+from services.user_profile import UserProfileService
 from services.user_service import UserService
 from services.verification_service import VerificationService
 
@@ -62,14 +63,14 @@ async def info_handler(
 
         # 私聊中支持直接附带内联 WebView 按钮
         if event.is_private:
-            await safe_reply_keyboard(
+            await safe_reply(
                 event,
                 TelegramMessage.render_markdown(t"""\
                     📋 **用户资料卡片**
 
                     目标用户: [{target_name}](tg://user?id={target_user_id}) (`{target_user_id}`)
                     点击下方按钮在弹窗中查看详细信息："""),
-                web_app_buttons,
+                buttons=web_app_buttons,
                 delete_after=120,
             )
             return
@@ -81,14 +82,14 @@ async def info_handler(
                 f"https://t.me/{clean_bot_name}?startapp=user_info_{target_user_id}"
             )
             group_buttons = [[Button.url("👤 查看用户卡片", startapp_url)]]
-            await safe_reply_keyboard(
+            await safe_reply(
                 event,
                 TelegramMessage.render_markdown(t"""\
                     📋 **用户资料卡片**
 
                     目标用户: [{target_name}](tg://user?id={target_user_id}) (`{target_user_id}`)
                     点击下方按钮在群内打开用户卡片："""),
-                group_buttons,
+                buttons=group_buttons,
                 delete_after=60,
             )
             return
@@ -118,19 +119,17 @@ async def info_handler(
             logger.warning(
                 "未能向管理员发送私聊消息（可能未私聊启动过机器人）: {}", dm_err
             )
-            user_service = UserService(app, session)
-            result = await user_service.get_user_info(target_user_id)
+            text = await UserProfileService(app, session).render_text(target_user_id)
             await safe_reply(
                 event,
                 TelegramMessage.render_markdown(
-                    t"⚠️ 无法向您发送私聊卡片（请先私聊机器人发送 /start）。已降级为群内文本展示：\n\n{result.message:raw}"
+                    t"⚠️ 无法向您发送私聊卡片（请先私聊机器人发送 /start）。已降级为群内文本展示：\n\n{text:raw}"
                 ),
                 delete_after=60,
             )
     else:
-        user_service = UserService(app, session)
-        result = await user_service.get_user_info(target_user_id)
-        await safe_respond(event, result.message)
+        text = await UserProfileService(app, session).render_text(target_user_id)
+        await safe_respond(event, text)
 
 
 @TelethonClientWarper.handler(
@@ -181,7 +180,7 @@ async def change_handler(
     修改一个用户的积分，需回复一个用户并在命令后添加积分数
     """
     user_service = UserService(app, session)
-    if not await user_service.config_repo.is_points_enabled():
+    if not user_service.config_repo.is_points_enabled():
         await safe_reply(event, "❌ 全局积分总开关已关闭，无法修改积分。")
         return
 
@@ -230,7 +229,7 @@ async def settle_handler(
 
     副作用：开启时结算并清空发言积分队列并发送榜单；关闭时清空暂存队列并提示关闭原因。
     """
-    allowed, reason = await ConfigRepository(session).check_points_feature(
+    allowed, reason = ConfigRepository.check_points_feature(
         ConfigRepository.KEY_ENABLE_POINTS_CHAT
     )
     if not allowed:

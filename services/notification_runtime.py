@@ -17,13 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import errors
 from telethon.errors import RPCError
 
+from core.database import async_session
 from core.time_utils import utc_now
 from models.events import NotificationEventSpec, NotificationRouteCategory
 from repositories.notification_repo import (
     NotificationInboxRepository,
     OpsAlertRepository,
 )
-from repositories.server_repo import resolve_runtime_session_factory
 from services.notification_renderer import RenderedNotification
 
 SOURCE_KEY_MAX_LENGTH = 128
@@ -204,10 +204,7 @@ class NotificationRuntime:
         if session is not None:
             yield session
             return
-        factory = resolve_runtime_session_factory(self.app)
-        if factory is None:
-            raise SQLAlchemyError("应用未绑定数据库")
-        async with self._db_lock, factory() as db:
+        async with self._db_lock, async_session() as db:
             yield db
 
     def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:

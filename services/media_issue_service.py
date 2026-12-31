@@ -18,17 +18,13 @@ from models.schemas import (
 )
 from repositories.issue_repo import IssueRepository
 from repositories.server_repo import ServerRepository
+from services.group_members import resolve_tg_display_name, resolve_tg_display_names
 from services.notification_renderer import (
     MediaIssueHandledPayload,
     MediaIssueSubmitPayload,
     render_handled_issue_card,
 )
-from services.notification_service import (
-    NotificationService,
-    emit_notification_safely,
-    resolve_tg_display_name,
-    resolve_tg_display_names,
-)
+from services.notification_service import NotificationService, emit_notification_safely
 from services.result import Result
 
 MAX_OPEN_ISSUES_PER_USER = 5

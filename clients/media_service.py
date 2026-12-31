@@ -5,15 +5,12 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
 from models.emby import MediaFolder
 from models.protocols import BaseItem, DeviceInfo, Library, User
-
-if TYPE_CHECKING:
-    pass
 
 
 class ActiveSession(BaseModel):
@@ -185,11 +182,6 @@ class MediaService[
         """获取 Emby 媒体文件夹
         仅 Emby
         """
-        raise NotImplementedError
-
-    @abstractmethod
-    async def get_user_id_by_device_id(self, device_id: str) -> DeviceInfoT | None:
-        """ "通过设备 ID 获取用户 ID"""
         raise NotImplementedError
 
     @abstractmethod

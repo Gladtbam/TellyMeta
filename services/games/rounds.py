@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from loguru import logger
 
 from core.config import get_settings
+from core.job_store import schedule_once
 from models.orm import (
     GameRound,
     GameRoundStatus,
@@ -40,48 +40,14 @@ _TIMEOUT_REASONS: dict[GameType, tuple[str, str]] = {
 class GameRounds(GameCards):
     """各玩法共用的单局生命周期。"""
 
-    def _schedule_memory_date_job(
-        self,
-        *,
-        job_id: str,
-        run_date: datetime,
-        func: str,
-        args: list[Any],
-    ) -> None:
-        """向 APScheduler 内存 JobStore 登记单次定时任务（兼容不支持 jobstore 的测试替身）。"""
-        scheduler = getattr(getattr(self.app, "state", None), "scheduler", None)
-        if scheduler is None:
-            return
-        try:
-            scheduler.add_job(
-                func,
-                "date",
-                run_date=run_date,
-                args=args,
-                id=job_id,
-                replace_existing=True,
-                jobstore="memory",
-                misfire_grace_time=None,
-            )
-        except Exception:  # pylint: disable=broad-exception-caught
-            with contextlib.suppress(Exception):
-                scheduler.add_job(
-                    func,
-                    "date",
-                    run_date=run_date,
-                    args=args,
-                    id=job_id,
-                    replace_existing=True,
-                    misfire_grace_time=None,
-                )
-
     def _schedule_timeout_job(self, round_obj: GameRound) -> None:
         """向 APScheduler 内存 JobStore 登记单局超时结算任务。"""
-        self._schedule_memory_date_job(
-            job_id=game_timeout_job_id(round_obj.id),
-            run_date=round_obj.expires_at,
-            func="jobs.games:run_game_round_timeout",
-            args=[self.app, round_obj.id],
+        schedule_once(
+            self.app,
+            game_timeout_job_id(round_obj.id),
+            "jobs.games:run_game_round_timeout",
+            round_obj.expires_at,
+            round_obj.id,
         )
 
     def _schedule_quiz_stage_jobs(
@@ -93,11 +59,13 @@ class GameRounds(GameCards):
         if stage3_offset >= duration_seconds:
             return
         for stage, offset in ((2, stage2_offset), (3, stage3_offset)):
-            self._schedule_memory_date_job(
-                job_id=game_stage_job_id(round_obj.id, stage),
-                run_date=round_obj.started_at + timedelta(seconds=offset),
-                func="jobs.games:run_game_quiz_stage",
-                args=[self.app, round_obj.id, stage],
+            schedule_once(
+                self.app,
+                game_stage_job_id(round_obj.id, stage),
+                "jobs.games:run_game_quiz_stage",
+                round_obj.started_at + timedelta(seconds=offset),
+                round_obj.id,
+                stage,
             )
 
     def _clear_round_runtime(self, round_id: int) -> bytes | None:

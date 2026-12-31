@@ -94,7 +94,7 @@ function redeem(mediaName?: string) {
   if (!value) return showToast('请先输入兑换码')
   void run('redeem', async () => {
     const result = await call('post', '/api/miniapp/redeem_code', {
-      query: { code: value, media_name: mediaName },
+      body: { code: value, media_name: mediaName ?? '' },
       idempotent: true,
       allowFailure: true,
     })

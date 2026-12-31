@@ -17,7 +17,7 @@ from repositories.config_repo import ConfigRepository
 from services.accounts.base import ADMIN_BOUND_REJECTION, PendingNotification
 from services.accounts.traffic import AccountTraffic
 from services.external_accounts import (
-    compute_external_disabled_state,
+    must_stay_disabled,
     sync_external_disabled_state,
 )
 from services.job_schedule import (
@@ -115,7 +115,7 @@ class AccountRenewal(AccountTraffic):
             wt_status = evaluate_watch_time_renewal(
                 server,
                 media_user,
-                global_watch_time_enabled=await self.config_repo.is_watch_time_enabled(),
+                global_watch_time_enabled=self.config_repo.is_watch_time_enabled(),
             )
             if not use_score:
                 renew_channel = RenewChannel.CODE
@@ -124,7 +124,7 @@ class AccountRenewal(AccountTraffic):
                 renew_channel = RenewChannel.WATCH_TIME
             else:
                 renew_channel = RenewChannel.SCORE
-                allowed, reason = await self.config_repo.check_points_feature(
+                allowed, reason = self.config_repo.check_points_feature(
                     ConfigRepository.KEY_ENABLE_POINTS_RENEW
                 )
                 if not allowed:
@@ -142,7 +142,7 @@ class AccountRenewal(AccountTraffic):
                 return Result(False, "续期失败，无法获取您的账户信息，请联系管理员。")
 
             now = self._now()
-            policy_cfg = await self.config_repo.get_policy_config()
+            policy_cfg = self.config_repo.get_policy_config()
             renew_advance_days = policy_cfg["account_renew_advance_days"]
             if media_user.expires_at > now + timedelta(days=renew_advance_days):
                 return Result(
@@ -211,14 +211,14 @@ class AccountRenewal(AccountTraffic):
                         "（提示：账号仍处于安全锁定状态，请重置密码以恢复使用）"
                     )
                 elif media_user.is_traffic_suspended:
-                    points_pack_ok = await self.config_repo.is_points_feature_enabled(
+                    points_pack_ok = self.config_repo.is_points_feature_enabled(
                         ConfigRepository.KEY_ENABLE_POINTS_TRAFFIC_PACK
                     )
                     pack_open, _ = evaluate_traffic_pack_access(
                         server,
                         points_pack_allowed=points_pack_ok,
                         points_pack_reason="",
-                        global_traffic_enabled=await self.config_repo.is_traffic_enabled(),
+                        global_traffic_enabled=self.config_repo.is_traffic_enabled(),
                     )
                     suspension_note = (
                         "（提示：账号当前仍处于超流停用状态，兑换流量包或等待账期重置后可恢复播放）"
@@ -226,7 +226,7 @@ class AccountRenewal(AccountTraffic):
                         else "（提示：账号当前仍处于超流停用状态，请等待账期重置或联系管理员调整配额后恢复播放）"
                     )
                 if renew_channel == RenewChannel.WATCH_TIME:
-                    points_enabled = ConfigRepository.is_points_enabled_from_cache()
+                    points_enabled = ConfigRepository.is_points_enabled()
                     wt_tag = "时长保活免积分" if points_enabled else "时长保活自动续期"
                     result_obj = Result(
                         True,
@@ -297,12 +297,12 @@ class AccountRenewal(AccountTraffic):
             wt_status = evaluate_watch_time_renewal(
                 server,
                 media_user,
-                global_watch_time_enabled=await self.config_repo.is_watch_time_enabled(),
+                global_watch_time_enabled=self.config_repo.is_watch_time_enabled(),
             )
             (
                 points_renew_open,
                 points_renew_reason,
-            ) = await self.config_repo.check_points_feature(
+            ) = self.config_repo.check_points_feature(
                 ConfigRepository.KEY_ENABLE_POINTS_RENEW
             )
 
@@ -502,9 +502,9 @@ class AccountRenewal(AccountTraffic):
             wt_status = evaluate_watch_time_renewal(
                 server,
                 media_user,
-                global_watch_time_enabled=await self.config_repo.is_watch_time_enabled(),
+                global_watch_time_enabled=self.config_repo.is_watch_time_enabled(),
             )
-            points_renew_open = await self.config_repo.is_points_feature_enabled(
+            points_renew_open = self.config_repo.is_points_feature_enabled(
                 ConfigRepository.KEY_ENABLE_POINTS_RENEW
             )
             auto_open = is_auto_renew_open(
@@ -517,7 +517,7 @@ class AccountRenewal(AccountTraffic):
             if target_state and not auto_open:
                 if not server.is_enabled:
                     return Result(False, "当前服务器已停用，暂不支持开启自动续期。")
-                if ConfigRepository.is_points_enabled_from_cache():
+                if ConfigRepository.is_points_enabled():
                     return Result(
                         False,
                         "当前服务器未开放可自动触发的续期条件（时长保活与积分续期均未生效）。",
@@ -536,7 +536,7 @@ class AccountRenewal(AccountTraffic):
             elif wt_status.is_open:
                 msg = (
                     "已开启自动续期：到达有效期且本周期观看度达 100% 时将自动免积分续期。"
-                    if ConfigRepository.is_points_enabled_from_cache()
+                    if ConfigRepository.is_points_enabled()
                     else "已开启自动续期：到达有效期且本周期观看度达 100% 时将自动免费续期。"
                 )
             else:
@@ -665,8 +665,8 @@ class AccountRenewal(AccountTraffic):
     ) -> Exception | None:
         """在续期解除过期封禁时，按组合状态同步外部禁用态
 
-        仅当解除过期封禁后账号不再因超流停用或安全锁定而需要禁用时才在媒体服真正解封；
-        否则绝不误放，并在外部未禁用时补齐禁用状态。
+        只解除过期封禁，以及多次输错密码造成的锁定。账号另有停用原因时不解封，并在外部未禁用时
+        补齐禁用状态；管理员直接在媒体服务器后台停用的账号同样保持停用。
 
         Args:
             client: 媒体服务器客户端适配器
@@ -678,15 +678,13 @@ class AccountRenewal(AccountTraffic):
             恢复成功或无需恢复时返回 ``None``；外部调用失败时返回异常对象供调用方中止或重试
         """
         is_policy_disabled = bool(media_info.Policy and media_info.Policy.IsDisabled)
-        target_disabled = compute_external_disabled_state(
-            is_banned=False,
-            is_traffic_suspended=bool(media_user.is_traffic_suspended),
-            is_security_locked=media_user.is_security_locked,
-            is_admin_suspended=bool(media_user.is_admin_suspended),
-        )
-        if not target_disabled and not (is_policy_disabled or media_user.is_banned):
-            return None
-        if target_disabled and is_policy_disabled:
+        target_disabled = must_stay_disabled(media_user, lifting="is_banned")
+        if target_disabled:
+            if is_policy_disabled:
+                return None
+        elif not media_user.is_banned and not (
+            is_policy_disabled and client.is_login_locked(media_info)
+        ):
             return None
         outcome = await sync_external_disabled_state(
             client,

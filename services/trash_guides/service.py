@@ -47,10 +47,9 @@ from services.trash_guides.planner import (
     build_plan,
 )
 
-# 指南自己测试用的分类，不提供选择
-_TEST_CATEGORY = "TEST"
 # 旧版服务器没有查询体积上限的接口，上限固定为 400
 _LEGACY_SIZE_LIMIT = 400
+_UNRECOGNIZED = "服务器返回的内容无法识别，请检查地址是否正确"
 # 打开同步页面时，最多等待服务器这么多秒
 _DESCRIBE_TIMEOUT = 15
 
@@ -366,6 +365,10 @@ async def check_for_updates(app: FastAPI) -> None:
                 # 停用或离线的服务器留到下次检查
                 logger.info("暂未检查 TRaSH Guides 差异: {}", exc)
                 continue
+            except Exception:
+                # 一台服务器的意外错误不能让其他服务器也收不到更新通知
+                logger.exception("检查 TRaSH Guides 差异失败: {}", sync.server_id)
+                continue
             if summary:
                 pending.append(summary)
             sync.notified_revision = guide.revision
@@ -381,8 +384,7 @@ async def check_for_updates(app: FastAPI) -> None:
 async def _report_support(app: FastAPI, store: GuideStore) -> None:
     """新版指南无法识别时通知管理员，能够读取后再通知一次；其间不重复提醒。"""
     key = ConfigRepository.KEY_TRASH_GUIDES_UNSUPPORTED
-    async with async_session() as session:
-        reported = await ConfigRepository(session).get_settings(key)
+    reported = ConfigRepository.get_state(key)
     version = store.unsupported
     guide = store.guide
     if version is not None and not reported:
@@ -417,15 +419,40 @@ def _load_backup(sync: TrashSync | None) -> Backup | None:
     return Backup.model_validate_json(sync.backup_json)
 
 
+async def relocate_backup(
+    session: AsyncSession, server_id: int, old_url: str, new_url: str
+) -> None:
+    """同一台服务器更换地址后，让首次同步前的备份继续有效。"""
+    sync = await TrashSyncRepository(session).get(server_id)
+    backup = _load_backup(sync)
+    if sync is not None and backup is not None and backup.url == old_url:
+        backup.url = new_url
+        sync.backup_json = backup.model_dump_json()
+        await session.commit()
+
+
 # --- 与 Sonarr / Radarr 交互 ---
+
+
+async def _read[T: (list[Any], dict[str, Any])](
+    client: ArrClient[Any, Any], path: str, kind: type[T]
+) -> T:
+    """读取资源；反向代理的登录页等无法识别的内容转换为可展示的错误。"""
+    try:
+        data = await client.get_resource(path)
+    except ValueError as exc:
+        raise TrashSyncError(_UNRECOGNIZED, 502) from exc
+    if not isinstance(data, kind):
+        raise TrashSyncError(_UNRECOGNIZED, 502)
+    return data
 
 
 async def _load_overview(client: ArrClient[Any, Any]) -> ServerState:
     """读取同步页面用于对照的当前配置。"""
     return ServerState(
-        profiles=await client.get_resource("qualityprofile"),
-        definitions=await client.get_resource("qualitydefinition"),
-        naming=await client.get_resource("config/naming"),
+        profiles=await _read(client, "qualityprofile", list),
+        definitions=await _read(client, "qualitydefinition", list),
+        naming=await _read(client, "config/naming", dict),
     )
 
 
@@ -435,21 +462,21 @@ async def _load_state(
     """读取已启用同步部分的当前配置。"""
     state = ServerState()
     if settings.profiles:
-        state.formats = await client.get_resource("customformat")
-        state.profiles = await client.get_resource("qualityprofile")
+        state.formats = await _read(client, "customformat", list)
+        state.profiles = await _read(client, "qualityprofile", list)
         if server_type == ServerType.RADARR:
-            state.languages = await client.get_resource("language")
+            state.languages = await _read(client, "language", list)
     if settings.quality_size:
-        state.definitions = await client.get_resource("qualitydefinition")
+        state.definitions = await _read(client, "qualitydefinition", list)
         state.size_limit = await _load_size_limit(client)
     if settings.naming:
-        state.naming = await client.get_resource("config/naming")
+        state.naming = await _read(client, "config/naming", dict)
     return state
 
 
 async def _load_size_limit(client: ArrClient[Any, Any]) -> float:
     try:
-        limits = await client.get_resource("qualitydefinition/limits")
+        limits = await _read(client, "qualitydefinition/limits", dict)
     except httpx2.HTTPStatusError as exc:
         if exc.response.status_code != 404:
             raise
@@ -489,6 +516,12 @@ async def _write_plan(
             await client.update_resource(
                 f"customformat/{write.existing['id']}", write.body
             )
+            # 之后的步骤失败时，评分记录也要认得改名后的格式
+            old_name, new_name = write.existing["name"], write.body["name"]
+            for profile_id, names in managed.scored.items():
+                managed.scored[profile_id] = [
+                    new_name if name == old_name else name for name in names
+                ]
         managed.formats[write.trash_id] = write.body["name"]
     if plan.definitions:
         await client.update_resource("qualitydefinition/update", plan.definitions)
@@ -499,7 +532,7 @@ async def _write_plan(
     if not writes:
         return
     # 新建格式后服务器会把它们加入每个质量配置，提交时必须全部包含，因此重新读取
-    for profile in await client.get_resource("qualityprofile"):
+    for profile in await _read(client, "qualityprofile", list):
         if write := writes.get(profile["id"]):
             body = {
                 **profile,
@@ -514,7 +547,7 @@ async def _write_plan(
 
 
 async def _restore_backup(client: ArrClient[Any, Any], backup: Backup) -> None:
-    current_ids = {item["id"] for item in await client.get_resource("customformat")}
+    current_ids = {item["id"] for item in await _read(client, "customformat", list)}
     for format_id, body in backup.formats.items():
         if format_id in current_ids:
             await client.update_resource(f"customformat/{format_id}", body)
@@ -526,7 +559,7 @@ async def _restore_backup(client: ArrClient[Any, Any], backup: Backup) -> None:
         await client.update_resource(
             f"config/naming/{backup.naming['id']}", backup.naming
         )
-    for profile in await client.get_resource("qualityprofile"):
+    for profile in await _read(client, "qualityprofile", list):
         saved = backup.profiles.get(profile["id"])
         if saved is None:
             continue

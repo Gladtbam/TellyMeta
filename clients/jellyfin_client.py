@@ -184,15 +184,3 @@ class JellyfinClient(
     @override
     async def get_selectable_media_folders(self):
         raise NotImplementedError
-
-    @override
-    async def get_user_id_by_device_id(self, device_id: str) -> DeviceInfoDto | None:
-        """通过设备 ID 获取用户 ID
-        Args:
-            device_id (str): Jellyfin 用户设备 ID
-        Returns:
-            DeviceInfoDto | None
-        """
-        url = "/Devices/Info"
-        params = {"id": device_id}
-        return await self.get(url, params=params, response_model=DeviceInfoDto)

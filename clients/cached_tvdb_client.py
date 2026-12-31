@@ -4,7 +4,7 @@ import httpx2
 
 from clients.metadata_client import fetch_with_cache
 from clients.tvdb_client import TvdbClient
-from models.tvdb import TvdbEpisodesData, TvdbPayload, TvdbSeriesData
+from models.tvdb import TvdbEpisodesData, TvdbPayload
 
 
 class CachedTvdbClient(TvdbClient):
@@ -36,18 +36,6 @@ class CachedTvdbClient(TvdbClient):
             TvdbEpisodesData,
             self.cache_ttl,
             lambda: fetch(episode_id),
-        )
-
-    @override
-    async def series_extended(
-        self, series_id: int, meta: str = "translations"
-    ) -> TvdbSeriesData | None:
-        fetch = super().series_extended
-        return await fetch_with_cache(
-            f"tvdb:series:{series_id}:extended:{meta}",
-            TvdbSeriesData,
-            self.cache_ttl,
-            lambda: fetch(series_id, meta),
         )
 
     @override

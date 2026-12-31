@@ -9,11 +9,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx2
 import pytest
-from sqlalchemy import update
+from sqlalchemy import func, select, update
 from telethon import events
 
 from bot.media import request_approve_by_id_handler, request_deny_handler
 from clients.radarr_client import RadarrClient
+from clients.sonarr_client import SonarrClient
 from core.database import async_session
 from core.time_utils import utc_now
 from models.orm import LibraryBinding, MediaRequest, TelegramUser
@@ -23,6 +24,7 @@ from services import request_service
 from services.notification_renderer import EffectiveEconomyContext
 from services.notification_service import NotificationService
 from services.request_service import RequestService, sync_request_topic_card_status
+from services.server_service import ServerService
 from services.user_service import UserService
 from tests.support import AppEnv, login
 
@@ -820,3 +822,71 @@ async def test_following_many_requests(fans: RequestDesk):
             assert created is not None
             await repo.add_follower(created.id, FAN)
     assert (await search_movie(fans, FAN))["request"]["is_following"]
+
+
+@pytest.mark.parametrize("which", ["arr_id", "media_id"])
+@pytest.mark.parametrize("status", ["pending", "processing"])
+async def test_deleting_a_server_returns_reserved_points(
+    desk: RequestDesk, which: str, status: str
+):
+    """求片记录会随服务器一并删除，要先退回积分并告诉申请人。"""
+    await desk.route("admin_dm_group", 1, 2)
+    before = await desk.score()
+    assert (await desk.submit(10)).success
+    assert await desk.score() == before - 10
+    async with async_session() as session:
+        await session.execute(update(MediaRequest).values(status=status))
+        await session.commit()
+        service = ServerService(desk.env.app, session)
+        assert (await service.delete_server(getattr(desk, which))).success
+        assert await session.scalar(select(func.count(MediaRequest.id))) == 0
+    assert await desk.score() == before
+    assert len(desk.edits()) == 2, "审核卡片应移除按钮并写明结果"
+    assert all("已被移除" in text for text in desk.edits().values())
+    [note] = (await desk.private_messages())[APPLICANT]
+    assert "已被移除" in note
+
+
+async def test_submit_while_the_download_service_is_offline(desk: RequestDesk):
+    await desk.route("admin_dm_group", 1, 2)
+    before = await desk.score()
+
+    def refuse(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("refused http://10.0.0.2", request=request)
+
+    client = desk.env.app.state.radarr_clients[desk.arr_id]
+    client._client = httpx2.AsyncClient(
+        base_url="http://radarr.test", transport=httpx2.MockTransport(refuse)
+    )
+    result = await desk.submit(10)
+    assert result.message == "暂时无法连接下载服务，请稍后再试。"
+    assert await desk.score() == before
+
+
+async def test_rebound_library_does_not_add_another_movie(desk: RequestDesk):
+    """媒体库改绑 Sonarr 后，同一编号是另一部影片，旧求片不能照旧批准。"""
+    await desk.route("admin_dm_group", 1, 2)
+    before = await desk.score()
+    assert (await desk.submit(10)).success
+    sonarr_id = await desk.env.add_server(name="sonarr", server_type="sonarr")
+    contacted: list[str] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        contacted.append(request.method)
+        return httpx2.Response(200, json=[{"title": "无关的剧集", "tvdbId": 5}])
+
+    desk.env.app.state.sonarr_clients[sonarr_id] = SonarrClient(
+        httpx2.AsyncClient(
+            base_url="http://sonarr.test", transport=httpx2.MockTransport(handle)
+        ),
+        "key",
+    )
+    async with async_session() as session:
+        await session.execute(update(LibraryBinding).values(arr_id=sonarr_id))
+        await session.commit()
+    await desk.press("approve", 1)
+    request = await desk.request()
+    assert contacted == []
+    assert request.status == "failed"
+    assert "已改用其他下载服务" in (request.fail_reason or "")
+    assert await desk.score() == before

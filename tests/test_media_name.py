@@ -97,14 +97,14 @@ async def test_signup_uses_the_chosen_name(
     server_id, media = await env.add_media_server(kind, registration_mode="open")
     await env.add_user(ME)
 
-    missing = await post(api, f"/signup/{server_id}")
+    missing = await post(api, f"/signup/{server_id}", json={})
     assert not missing["success"] and "请填写用户名" in missing["message"]
-    invalid = await post(api, f"/signup/{server_id}", params={"media_name": "a b"})
+    invalid = await post(api, f"/signup/{server_id}", json={"media_name": "a b"})
     assert not invalid["success"] and "空格" in invalid["message"]
     assert not media.users
 
     params = {"media_name": " 追剧的小明 "}
-    assert (await post(api, f"/signup/{server_id}", params=params))["success"]
+    assert (await post(api, f"/signup/{server_id}", json=params))["success"]
     (user,) = media.users.values()
     assert user["Name"] == "追剧的小明"
     assert (await env.get_account(ME, server_id)).media_name == "追剧的小明"
@@ -161,17 +161,17 @@ async def test_signup_code_asks_for_a_name_first(env: AppEnv, api: httpx2.AsyncC
     await env.add_user(ME)
     code = await create_code(server_id, "signup")
 
-    asked = await post(api, "/redeem_code", params={"code": code})
+    asked = await post(api, "/redeem_code", json={"code": code})
     assert (asked["success"], asked["needs_media_name"]) == (False, True)
     assert "「影院」（Emby）的注册码" in asked["message"]
     assert await is_unused(code)
 
-    taken = await post(api, "/redeem_code", params={"code": code, "media_name": "bob"})
+    taken = await post(api, "/redeem_code", json={"code": code, "media_name": "bob"})
     assert (taken["success"], taken["needs_media_name"]) == (False, False)
     assert "已被使用" in taken["message"]
     assert await is_unused(code)
 
-    done = await post(api, "/redeem_code", params={"code": code, "media_name": "nine"})
+    done = await post(api, "/redeem_code", json={"code": code, "media_name": "nine"})
     assert done["success"]
     assert not await is_unused(code)
     assert (await env.get_account(ME, server_id)).media_name == "nine"
@@ -183,7 +183,7 @@ async def test_code_is_not_worth_a_name_when_already_registered(
     server = await env.add_media_server("emby")
     await add_member(env, server)
     code = await create_code(server[0], "signup")
-    result = await post(api, "/redeem_code", params={"code": code})
+    result = await post(api, "/redeem_code", json={"code": code})
     assert not result["needs_media_name"] and "已经在" in result["message"]
 
 
@@ -192,7 +192,7 @@ async def test_renew_code_needs_no_name(env: AppEnv, api: httpx2.AsyncClient):
     await add_member(env, server)
     before = (await env.get_account(ME, server[0])).expires_at
     code = await create_code(server[0], "renew")
-    assert (await post(api, "/redeem_code", params={"code": code}))["success"]
+    assert (await post(api, "/redeem_code", json={"code": code}))["success"]
     account = await env.get_account(ME, server[0])
     assert account.expires_at > before and account.media_name == "u9"
 

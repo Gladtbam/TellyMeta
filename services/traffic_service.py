@@ -16,7 +16,7 @@ from httpx2 import HTTPError
 from loguru import logger
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from clients.media_service import MediaService
 from core.database import async_session
@@ -28,7 +28,6 @@ from repositories.config_repo import ConfigRepository
 from repositories.media_repo import MediaRepository
 from repositories.server_repo import ServerRepository
 from services.external_accounts import (
-    compute_external_disabled_state,
     sync_external_disabled_state,
 )
 from services.notification_renderer import (
@@ -126,7 +125,6 @@ class TrafficService(asyncio.DatagramProtocol):
     def __init__(
         self,
         *,
-        session_factory: async_sessionmaker[AsyncSession] | None = None,
         app: FastAPI | Any | None = None,
         monotonic_clock: Callable[[], float] | None = None,
         session_query_throttle_seconds: float = 10.0,
@@ -136,14 +134,12 @@ class TrafficService(asyncio.DatagramProtocol):
         """初始化 TrafficService 实例
 
         Args:
-            session_factory: 异步数据库会话工厂（缺省使用全局 ``async_session``）。
             app: FastAPI 或等价应用状态宿主，用于访问 ``media_clients`` 与通知客户端。
             monotonic_clock: 可注入单调时钟函数，便于确定性测试节流窗口。
             session_query_throttle_seconds: 未知 Token/DeviceId 回查 ``/Sessions`` 的最短节流秒数。
             attribution_cache_ttl_seconds: 会话归因内存映射的有效期秒数。
             server_cache_ttl_seconds: 服务器配置快照的短期缓存秒数。
         """
-        self._session_factory = session_factory or async_session
         self.app = app
         self._monotonic = monotonic_clock or time.monotonic
         self._session_query_throttle_seconds = max(0.0, session_query_throttle_seconds)
@@ -305,7 +301,7 @@ class TrafficService(asyncio.DatagramProtocol):
             data: UDP 原始字节负载。
             addr: 来源地址二元组 ``(host, port)``。
         """
-        if not ConfigRepository.is_traffic_enabled_from_cache():
+        if not ConfigRepository.is_traffic_enabled():
             return
         try:
             loop = asyncio.get_running_loop()
@@ -340,7 +336,7 @@ class TrafficService(asyncio.DatagramProtocol):
             data: 原始 UDP 报文字节。
             addr: 发送方地址二元组，仅用于诊断日志记录。
         """
-        if not ConfigRepository.is_traffic_enabled_from_cache():
+        if not ConfigRepository.is_traffic_enabled():
             return
         # 请求头由客户端填写，可能含非 UTF-8 字节；不能因此丢弃整条日志，否则可借此绕过计量
         message = data.decode("utf-8", errors="replace")
@@ -422,7 +418,7 @@ class TrafficService(asyncio.DatagramProtocol):
             ):
                 return
 
-            async with self._session_factory() as session:
+            async with async_session() as session:
                 servers = await ServerRepository(session).get_enabled_media_servers()
 
             by_id: dict[int, ServerInstance] = {}
@@ -659,7 +655,7 @@ class TrafficService(asyncio.DatagramProtocol):
             以 ``(user_id, server_id)`` 为键、``(累加字节, 原始缓冲键)`` 为值的映射。
         """
         account_deltas: dict[tuple[int, int], tuple[int, tuple[int, str]]] = {}
-        async with self._session_factory() as session:
+        async with async_session() as session:
             media_repo = MediaRepository(session)
             for (server_id, media_user_id), delta_bytes in batch.items():
                 if delta_bytes <= 0:
@@ -705,7 +701,7 @@ class TrafficService(asyncio.DatagramProtocol):
                         # 逐账号持有互斥锁并独立开启短事务提交，避免锁释放与 commit 之间的陈旧快照覆盖
                         async with (
                             get_account_lock(user_id, server_id),
-                            self._session_factory() as session,
+                            async_session() as session,
                         ):
                             account = await self._load_flush_account(
                                 session, user_id, server_id, force=force
@@ -742,7 +738,7 @@ class TrafficService(asyncio.DatagramProtocol):
 
             # 所有数据库事务均提交并释放账号锁后再通过统一通知管线异步入队，避免网络 IO 阻塞锁
             if pending_alerts and self.app is not None:
-                async with self._session_factory() as notify_session:
+                async with async_session() as notify_session:
                     for alert in pending_alerts:
                         await self._send_quota_alert_dm(alert, session=notify_session)
 
@@ -836,7 +832,7 @@ class TrafficService(asyncio.DatagramProtocol):
         Returns:
             满足自动停用触发条件时返回 ``True``，否则返回 ``False``。
         """
-        if not ConfigRepository.is_traffic_enabled_from_cache():
+        if not ConfigRepository.is_traffic_enabled():
             return False
         bal = calculate_traffic_balances(
             server.traffic_quota_bytes,
@@ -872,16 +868,10 @@ class TrafficService(asyncio.DatagramProtocol):
         media_clients: dict[int, MediaService] = (
             getattr(getattr(self.app, "state", None), "media_clients", None) or {}
         )
-        target_disabled = compute_external_disabled_state(
-            is_banned=bool(media_user.is_banned),
-            is_traffic_suspended=True,
-            is_security_locked=media_user.is_security_locked,
-            is_admin_suspended=bool(media_user.is_admin_suspended),
-        )
         outcome = await sync_external_disabled_state(
             media_clients.get(server.id),
             media_id=media_user.media_id,
-            target_disabled=target_disabled,
+            target_disabled=True,
             treat_404_as_synced=True,
             log_context="超流自动停用",
             user_id=media_user.id,
@@ -982,40 +972,22 @@ class TrafficService(asyncio.DatagramProtocol):
         if self.app is None:
             return False
 
-        payload: (
+        kind: type[
             TrafficAutoSuspendedPayload | TrafficQuota100Payload | TrafficQuota80Payload
-        )
+        ] = TrafficQuota80Payload
         if alert.auto_suspended:
-            payload = TrafficAutoSuspendedPayload(
-                server_name=alert.server_name,
-                media_name=alert.media_name,
-                used_bytes=alert.used_bytes,
-                quota_bytes=alert.quota_bytes,
-                pack_remaining_bytes=alert.pack_bytes,
-                next_reset_at=alert.next_reset_at,
-                economy=alert.economy,
-            )
+            kind = TrafficAutoSuspendedPayload
         elif alert.level_percent >= 100:
-            payload = TrafficQuota100Payload(
-                server_name=alert.server_name,
-                media_name=alert.media_name,
-                used_bytes=alert.used_bytes,
-                quota_bytes=alert.quota_bytes,
-                pack_remaining_bytes=alert.pack_bytes,
-                next_reset_at=alert.next_reset_at,
-                economy=alert.economy,
-            )
-        else:
-            payload = TrafficQuota80Payload(
-                server_name=alert.server_name,
-                media_name=alert.media_name,
-                used_bytes=alert.used_bytes,
-                quota_bytes=alert.quota_bytes,
-                pack_remaining_bytes=alert.pack_bytes,
-                next_reset_at=alert.next_reset_at,
-                economy=alert.economy,
-            )
-
+            kind = TrafficQuota100Payload
+        payload = kind(
+            server_name=alert.server_name,
+            media_name=alert.media_name,
+            used_bytes=alert.used_bytes,
+            quota_bytes=alert.quota_bytes,
+            pack_remaining_bytes=alert.pack_bytes,
+            next_reset_at=alert.next_reset_at,
+            economy=alert.economy,
+        )
         return await NotificationService(self.app).emit(
             payload,
             user_id=alert.user_id,
@@ -1137,8 +1109,7 @@ def get_or_create_traffic_service(app: FastAPI | Any) -> TrafficService:
     existing: TrafficService | None = getattr(app.state, "traffic_service", None)
     if existing is not None:
         return existing
-    session_factory = getattr(app.state, "traffic_session_factory", None)
-    service = TrafficService(session_factory=session_factory, app=app)
+    service = TrafficService(app=app)
     app.state.traffic_service = service
     return service
 
@@ -1153,8 +1124,8 @@ async def sync_traffic_listener(app: FastAPI | Any) -> TrafficService:
         同步处理后的 ``TrafficService`` 实例。
     """
     service = get_or_create_traffic_service(app)
-    if ConfigRepository.is_traffic_enabled_from_cache():
-        cfg = ConfigRepository.get_traffic_config_from_cache()
+    if ConfigRepository.is_traffic_enabled():
+        cfg = ConfigRepository.get_traffic_config()
         await service.start_listener(
             host=cfg["traffic_udp_host"],
             port=cfg["traffic_udp_port"],

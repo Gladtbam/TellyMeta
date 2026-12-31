@@ -1,4 +1,5 @@
 import asyncio
+from typing import Annotated
 
 from fastapi import Depends, Header, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,7 +15,9 @@ from core.database import get_db
 from core.telegram_manager import TelethonClientWarper
 from models.orm import ServerInstance
 from repositories.server_repo import ServerRepository
+from services.library_settings import LibrarySettingsService
 from services.notification_service import NotificationService
+from services.settings_service import SettingsServices
 
 
 def get_task_queue(request: Request) -> asyncio.Queue | None:
@@ -60,6 +63,16 @@ def get_radarr_clients(request: Request) -> dict[int, RadarrClient]:
 def get_notification_service(request: Request) -> NotificationService:
     """获取绑定共享异步通知运行时的 ``NotificationService`` 实例。"""
     return NotificationService(request.app)
+
+
+def get_settings_service(
+    request: Request, session: AsyncSession = Depends(get_db)
+) -> SettingsServices:
+    """获取本次请求的设置服务。"""
+    return SettingsServices(request.app, session)
+
+
+Settings = Annotated[SettingsServices, Depends(get_settings_service)]
 
 
 def get_telethon_client(request: Request) -> TelethonClientWarper:
@@ -144,3 +157,13 @@ async def get_server_by_token(
         await asyncio.sleep(0.1)
         raise HTTPException(status_code=403, detail="无效的 Webhook Token")
     return server
+
+
+def get_library_settings(
+    request: Request, session: AsyncSession = Depends(get_db)
+) -> LibrarySettingsService:
+    """获取本次请求的媒体库设置服务。"""
+    return LibrarySettingsService(request.app, session)
+
+
+Libraries = Annotated[LibrarySettingsService, Depends(get_library_settings)]

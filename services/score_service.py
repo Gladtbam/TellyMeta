@@ -1,15 +1,14 @@
-import inspect
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from loguru import logger
 from sqlalchemy.ext.asyncio.session import AsyncSession
-from telethon import errors
 
 from core.telegram_message import TelegramMessage
 from models.orm import ScoreReason
 from repositories.config_repo import ConfigRepository
 from repositories.telegram_repo import TelegramRepository
+from services.group_members import display_name_or_id
 from services.notification_renderer import (
     ScoreLeaderboardEntry,
     ScoreSettlementReportPayload,
@@ -22,6 +21,32 @@ class MessageTrackingState:
     last_user_id: int = 0
     consecutive_count: int = 0
     message_counts: dict[int, int] = field(default_factory=dict)
+
+
+async def save_message_counts(
+    session: AsyncSession, state: MessageTrackingState
+) -> None:
+    """停机时保存尚未结算的发言条数，否则重启会清空上次结算以来的发言积分。"""
+    if state.message_counts:
+        await ConfigRepository(session).set_settings(
+            ConfigRepository.KEY_MESSAGE_COUNTS, json.dumps(state.message_counts)
+        )
+
+
+async def restore_message_counts(
+    session: AsyncSession, state: MessageTrackingState
+) -> None:
+    """启动时取回停机前的发言条数，并清除保存的内容，避免重复计入。"""
+    saved = ConfigRepository.get_state(ConfigRepository.KEY_MESSAGE_COUNTS)
+    if not saved:
+        return
+    await ConfigRepository(session).set_settings(
+        ConfigRepository.KEY_MESSAGE_COUNTS, ""
+    )
+    for user_id, count in json.loads(saved).items():
+        state.message_counts[int(user_id)] = (
+            state.message_counts.get(int(user_id), 0) + count
+        )
 
 
 @dataclass
@@ -64,7 +89,7 @@ class ScoreService:
             self.state.consecutive_count = 1
 
             # 即使直调服务，也需受总开关与群聊发言积分开关控制；非积分防刷屏计数已在上方保留
-            chat_points_enabled = await self.config_repo.is_points_feature_enabled(
+            chat_points_enabled = self.config_repo.is_points_feature_enabled(
                 ConfigRepository.KEY_ENABLE_POINTS_CHAT
             )
             if user_id in admin_ids or not count_score or not chat_points_enabled:
@@ -79,7 +104,7 @@ class ScoreService:
         if user_id not in admin_ids:
             self.state.consecutive_count += 1
 
-        points_cfg = await self.config_repo.get_points_config()
+        points_cfg = self.config_repo.get_points_config()
         spam_threshold = int(points_cfg["points_spam_threshold"])
         if spam_threshold > 0 and self.state.consecutive_count > spam_threshold:
             # 重置状态以防止重复处罚
@@ -113,14 +138,14 @@ class ScoreService:
             reason: 群内提示显示的原因。
             detail: 写入积分明细的说明。
         """
-        has_penalty = await self.config_repo.is_points_feature_enabled(penalty_switch)
+        has_penalty = self.config_repo.is_points_feature_enabled(penalty_switch)
         if has_penalty:
             user = await self.telegram_repo.update_warn_and_score(
                 user_id, detail=detail
             )
         else:
             user = await self.telegram_repo.update_warn_only(user_id)
-        name = await resolve_telegram_display_name(client, user_id)
+        name = await display_name_or_id(client, user_id)
         score_line = f"\n当前积分: **{int(user.score)}**" if has_penalty else ""
         return Result(
             success=True,
@@ -137,7 +162,7 @@ class ScoreService:
         每条消息 = 1 积分
         单次结算每人上限 = 可配置的 points_message_daily_cap（默认 20 积分）
         """
-        points_cfg = ConfigRepository.get_points_config_from_cache()
+        points_cfg = ConfigRepository.get_points_config()
         daily_cap = int(points_cfg["points_message_daily_cap"])
         return {
             user_id: score
@@ -157,7 +182,7 @@ class ScoreService:
         counts = dict(self.state.message_counts)
         self.state.message_counts.clear()
         try:
-            if not await self.config_repo.is_points_feature_enabled(
+            if not self.config_repo.is_points_feature_enabled(
                 ConfigRepository.KEY_ENABLE_POINTS_CHAT
             ):
                 return None
@@ -178,25 +203,6 @@ class ScoreService:
             total_score_settled=sum(score_deltas.values()),
             user_score_changes=score_deltas,
         )
-
-
-async def resolve_telegram_display_name(client: Any, user_id: int) -> str:
-    """安全获取 Telegram 用户显示名；客户端缺失、未实现或查询异常时回退数字 ID。"""
-    if client is None:
-        return str(user_id)
-    get_name = getattr(client, "get_user_name", None)
-    if not callable(get_name):
-        return str(user_id)
-    try:
-        name = get_name(user_id)
-        if inspect.isawaitable(name):
-            name = await name
-        if isinstance(name, str) and name.strip():
-            return name.strip()
-        return str(user_id)
-    except (errors.RPCError, ValueError, TypeError, AttributeError) as exc:
-        logger.warning("获取用户 {} 的显示名称失败: {}", user_id, exc)
-        return str(user_id)
 
 
 async def build_score_settlement_payload(
@@ -234,7 +240,7 @@ async def build_score_settlement_payload(
         daily_top.append(
             ScoreLeaderboardEntry(
                 user_id=uid,
-                user_name=await resolve_telegram_display_name(client, uid),
+                user_name=await display_name_or_id(client, uid),
                 score=int(score_change),
             )
         )
@@ -246,7 +252,7 @@ async def build_score_settlement_payload(
         overall_top.append(
             ScoreLeaderboardEntry(
                 user_id=user.id,
-                user_name=await resolve_telegram_display_name(client, user.id),
+                user_name=await display_name_or_id(client, user.id),
                 score=int(user.score),
             )
         )

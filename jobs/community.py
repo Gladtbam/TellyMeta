@@ -26,7 +26,7 @@ async def settle_scores() -> None:
         try:
             score_service = ScoreService(session, app.state.message_tracker)
             # 优先通过数据库/缓存统一校验，并在关闭时清理历史暂存计数以防日后误发
-            if not await score_service.config_repo.is_points_feature_enabled(
+            if not score_service.config_repo.is_points_feature_enabled(
                 ConfigRepository.KEY_ENABLE_POINTS_CHAT
             ):
                 app.state.message_tracker.message_counts.clear()

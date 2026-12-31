@@ -194,15 +194,3 @@ class EmbyClient(
             ):
                 return item.Id
         return None
-
-    @override
-    async def get_user_id_by_device_id(self, device_id: str) -> DeviceInfo | None:
-        """通过设备 ID 获取用户 ID
-        Args:
-            device_id (str): Emby 用户设备 ID
-        Returns:
-            DeviceInfo | None
-        """
-        url = "/Devices/Info"
-        params = {"Id": device_id}
-        return await self.get(url, params=params, response_model=DeviceInfo)

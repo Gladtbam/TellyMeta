@@ -70,7 +70,7 @@ async def recover_active_emby_heartbeats(app: FastAPI) -> None:
             cfg = ConfigRepository(session)
             service = WatchTimeService(session)
             scheduler: AsyncIOScheduler | None = getattr(app.state, "scheduler", None)
-            if not await cfg.is_watch_time_enabled():
+            if not cfg.is_watch_time_enabled():
                 await service.deactivate_server_sessions(None, commit=True)
                 clear_all_emby_heartbeat_jobs(scheduler)
                 return
@@ -80,7 +80,7 @@ async def recover_active_emby_heartbeats(app: FastAPI) -> None:
             for orphan_server_id in orphan_server_ids:
                 await service.deactivate_server_sessions(orphan_server_id, commit=True)
 
-            wt_cfg = await cfg.get_watch_time_config()
+            wt_cfg = cfg.get_watch_time_config()
             servers = await repo.list_heartbeat_servers()
             await session.commit()
 

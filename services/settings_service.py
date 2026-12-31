@@ -1,4 +1,5 @@
 import contextlib
+from datetime import datetime
 
 import httpx2
 from fastapi import FastAPI
@@ -9,9 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from clients.ai_client import AIClientWarper
 from clients.cached_tmdb_client import CachedTmdbClient
 from clients.cached_tvdb_client import CachedTvdbClient
-from clients.media_service import MediaService
-from clients.radarr_client import RadarrClient
-from clients.sonarr_client import SonarrClient
 from core.config import get_settings
 from core.crontab import CrontabError, normalize_crontab
 from core.economy_policy import parse_discount_timestamp
@@ -19,42 +17,34 @@ from core.telegram_manager import TelethonClientWarper
 from core.time_utils import utc_now
 from core.url_utils import is_http_url, is_same_host
 from models.blind_boxes import BlindBoxConfigDto
-from models.emby import MediaFolder
 from models.giveaways import CODE_PRIZES, GiveawayConfigDto
-from models.orm import MEDIA_SERVER_TYPES, BoxPrizeKind, ServerType
+from models.orm import MEDIA_SERVER_TYPES, BoxPrizeKind
 from models.schemas import (
     AdminDto,
-    ArrServerDto,
-    BindingDto,
     ChatDropGamesConfigUpdateDto,
     GroupFilterConfigUpdateDto,
     JoinNoticeConfigUpdateDto,
     LeaderboardConfigUpdateDto,
-    LibraryDto,
     LlmConfigUpdateDto,
     MetadataConfigUpdateDto,
-    NsfwLibraryDto,
     OpsConfigUpdateDto,
     PointsConfigUpdateDto,
     PolicyConfigUpdateDto,
-    QualityProfileDto,
-    RootFolderDto,
     SubtitleConfigUpdateDto,
     TrafficConfigUpdateDto,
     WatchTimeConfigUpdateDto,
 )
-from repositories.binding_repo import BindingRepository
+from repositories import settings_schema as schema
 from repositories.config_repo import ConfigRepository
 from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
 from services.account_service import AccountService
 from services.accounts.traffic import format_traffic_release_summary
 from services.group_filter import parse_commands, parse_keywords, parse_messages
+from services.group_members import resolve_tg_display_names
 from services.job_schedule import apply_ops_schedules
 from services.join_notice import normalize_join_notice
-from services.notification_service import resolve_tg_display_names
 from services.points_discount_announcement_service import (
-    DiscountCloseReason,
     sync_points_discount_announcement,
 )
 from services.result import Result
@@ -80,6 +70,10 @@ _SCHEDULE_LABELS = {
 }
 
 
+def _to_timestamp(moment: datetime | None) -> str:
+    return str(int(moment.timestamp())) if moment else "0"
+
+
 class SettingsServices:
     def __init__(self, app: FastAPI, session: AsyncSession) -> None:
         self.app = app
@@ -87,11 +81,7 @@ class SettingsServices:
         self.client: TelethonClientWarper = app.state.telethon_client
         self.telegram_repo = TelegramRepository(session)
         self.config_repo = ConfigRepository(session)
-        self.binding_repo = BindingRepository(session)
         self.server_repo = ServerRepository(session)
-        self.media_clients: dict[int, MediaService] = app.state.media_clients
-        self._sonarr_clients = app.state.sonarr_clients
-        self._radarr_clients = app.state.radarr_clients
 
     async def reload_ai_client(self) -> AIClientWarper | None:
         """根据数据库中的 LLM 配置重新加载或关闭全局 AI 客户端。
@@ -105,7 +95,7 @@ class SettingsServices:
             with contextlib.suppress(Exception):
                 await old_client.close()
 
-        llm_cfg = await self.config_repo.get_llm_config()
+        llm_cfg = self.config_repo.get_llm_config()
         if not llm_cfg["enable_llm_translate"] or not llm_cfg["ai_api_key"]:
             return None
         try:
@@ -143,7 +133,7 @@ class SettingsServices:
             with contextlib.suppress(Exception):
                 await old_tvdb.close()
 
-        meta_cfg = await self.config_repo.get_metadata_config()
+        meta_cfg = self.config_repo.get_metadata_config()
         tmdb_client: CachedTmdbClient | None = None
         tvdb_client: CachedTvdbClient | None = None
 
@@ -172,17 +162,10 @@ class SettingsServices:
         Returns:
             操作结果。
         """
-        tmdb_key = payload.tmdb_api_key.strip()
-        tvdb_key = payload.tvdb_api_key.strip()
-
-        if tmdb_key != "******":
-            await self.config_repo.set_settings(
-                ConfigRepository.KEY_TMDB_API_KEY, tmdb_key
-            )
-        if tvdb_key != "******":
-            await self.config_repo.set_settings(
-                ConfigRepository.KEY_TVDB_API_KEY, tvdb_key
-            )
+        submitted = {name: key.strip() for name, key in payload.model_dump().items()}
+        # 掩码表示没有修改
+        changed = {name: key for name, key in submitted.items() if key != "******"}
+        await self.config_repo.save_group(schema.METADATA, changed)
 
         await self.reload_metadata_clients()
         return Result(success=True, message="TMDB/TVDB 元数据配置已保存并生效")
@@ -191,114 +174,8 @@ class SettingsServices:
         self, payload: ChatDropGamesConfigUpdateDto
     ) -> Result:
         """持久化聊天掉落与限时小游戏全量配置并即时同步内存配置缓存。"""
-        repo = self.config_repo
-        pairs: list[tuple[str, str]] = [
-            (repo.KEY_GAME_COOLDOWN_MINUTES, str(payload.cooldown_minutes)),
-            (repo.KEY_GAME_MIN_ACTIVE_USERS, str(payload.min_active_users)),
-            (repo.KEY_GAME_MIN_MESSAGES, str(payload.min_messages)),
-            (repo.KEY_GAME_MAX_MESSAGES, str(payload.max_messages)),
-            (
-                repo.KEY_GAME_TRIGGER_PROBABILITY,
-                f"{payload.trigger_probability:.4f}".rstrip("0").rstrip("."),
-            ),
-            (repo.KEY_GAME_DAILY_AWARD_LIMIT, str(payload.daily_award_limit)),
-            (
-                repo.KEY_GAME_ALLOW_ADMIN_PARTICIPATE,
-                "true" if payload.allow_admin_participate else "false",
-            ),
-            (
-                repo.KEY_GAME_ALLOWED_TOPIC_IDS,
-                ",".join(str(x) for x in payload.allowed_topic_ids),
-            ),
-            (repo.KEY_GAME_CHEST_ENABLED, "true" if payload.chest_enabled else "false"),
-            (repo.KEY_GAME_CHEST_WEIGHT, str(payload.chest_weight)),
-            (repo.KEY_GAME_CHEST_DURATION_SECONDS, str(payload.chest_duration_seconds)),
-            (repo.KEY_GAME_CHEST_SLOTS, str(payload.chest_slots)),
-            (repo.KEY_GAME_QUIZ_ENABLED, "true" if payload.quiz_enabled else "false"),
-            (repo.KEY_GAME_QUIZ_WEIGHT, str(payload.quiz_weight)),
-            (repo.KEY_GAME_QUIZ_DURATION_SECONDS, str(payload.quiz_duration_seconds)),
-            (
-                repo.KEY_GAME_QUIZ_SERVER_IDS,
-                ",".join(str(x) for x in payload.quiz_server_ids),
-            ),
-            (repo.KEY_GAME_QUIZ_MAX_ATTEMPTS, str(payload.quiz_max_attempts)),
-            (repo.KEY_GAME_BOMB_ENABLED, "true" if payload.bomb_enabled else "false"),
-            (repo.KEY_GAME_BOMB_WEIGHT, str(payload.bomb_weight)),
-            (repo.KEY_GAME_BOMB_DURATION_SECONDS, str(payload.bomb_duration_seconds)),
-            (repo.KEY_GAME_BOMB_MAX_NUMBER, str(payload.bomb_max_number)),
-            (
-                repo.KEY_GAME_BOMB_PARTICIPATION_REWARD,
-                "true" if payload.bomb_participation_reward else "false",
-            ),
-            (
-                repo.KEY_GAME_SUDOKU_ENABLED,
-                "true" if payload.sudoku_enabled else "false",
-            ),
-            (repo.KEY_GAME_SUDOKU_WEIGHT, str(payload.sudoku_weight)),
-            (
-                repo.KEY_GAME_SUDOKU_DURATION_SECONDS,
-                str(payload.sudoku_duration_seconds),
-            ),
-            (repo.KEY_GAME_SUDOKU_DIFFICULTY, payload.sudoku_difficulty),
-            (repo.KEY_GAME_SUDOKU_MAX_WINNERS, str(payload.sudoku_max_winners)),
-            (
-                repo.KEY_GAME_SUDOKU_MIN_SOLVE_SECONDS,
-                str(payload.sudoku_min_solve_seconds),
-            ),
-            (
-                repo.KEY_GAME_REWARD_POINTS_ENABLED,
-                "true" if payload.reward_points_enabled else "false",
-            ),
-            (repo.KEY_GAME_REWARD_POINTS_WEIGHT, str(payload.reward_points_weight)),
-            (repo.KEY_GAME_REWARD_POINTS_MIN, str(payload.reward_points_min)),
-            (repo.KEY_GAME_REWARD_POINTS_MAX, str(payload.reward_points_max)),
-            (
-                repo.KEY_GAME_REWARD_TRAFFIC_ENABLED,
-                "true" if payload.reward_traffic_enabled else "false",
-            ),
-            (repo.KEY_GAME_REWARD_TRAFFIC_WEIGHT, str(payload.reward_traffic_weight)),
-            (
-                repo.KEY_GAME_REWARD_TRAFFIC_RATIO,
-                f"{payload.reward_traffic_ratio:.2f}".rstrip("0").rstrip("."),
-            ),
-            (
-                repo.KEY_GAME_REWARD_CODE_SIGNUP_ENABLED,
-                "true" if payload.reward_code_signup_enabled else "false",
-            ),
-            (
-                repo.KEY_GAME_REWARD_CODE_SIGNUP_WEIGHT,
-                str(payload.reward_code_signup_weight),
-            ),
-            (
-                repo.KEY_GAME_REWARD_CODE_RENEW_ENABLED,
-                "true" if payload.reward_code_renew_enabled else "false",
-            ),
-            (
-                repo.KEY_GAME_REWARD_CODE_RENEW_WEIGHT,
-                str(payload.reward_code_renew_weight),
-            ),
-            (
-                repo.KEY_GAME_REWARD_EXTEND_ENABLED,
-                "true" if payload.reward_extend_enabled else "false",
-            ),
-            (repo.KEY_GAME_REWARD_EXTEND_WEIGHT, str(payload.reward_extend_weight)),
-            (repo.KEY_GAME_REWARD_EXTEND_DAYS, str(payload.reward_extend_days)),
-        ]
-        for key, value in pairs:
-            await repo.set_settings(key, value)
+        await self.config_repo.save_group(schema.GAMES, payload.model_dump())
         return Result(success=True, message="聊天掉落与限时小游戏配置已保存并生效")
-
-    @property
-    def sonarr_clients(self) -> dict[int, SonarrClient]:
-        if self._sonarr_clients is None:
-            raise RuntimeError("Sonarr 客户端未配置")
-        return self._sonarr_clients
-
-    @property
-    def radarr_clients(self) -> dict[int, RadarrClient]:
-        if self._radarr_clients is None:
-            raise RuntimeError("Radarr 客户端未配置")
-        return self._radarr_clients
 
     async def list_admins(self) -> list[AdminDto]:
         """列出主群管理员，以及已不是群管理员但仍有 Bot 管理权限的用户。"""
@@ -345,106 +222,6 @@ class SettingsServices:
         admin_ids.add(user_id)
         return Result(success=True, message=f"已授予用户 {user_id} 管理员权限。")
 
-    async def get_libraries_data(self, server_id: int) -> list[LibraryDto]:
-        """获取服务器媒体库及绑定状态 (API)"""
-        server = await self.server_repo.get_by_id(server_id)
-        if not server or server.id not in self.media_clients:
-            raise ValueError("未找到服务器或未连接")
-
-        client = self.media_clients[server.id]
-        libraries = await client.get_libraries() or []
-
-        # 获取该媒体服务器下所有绑定
-        bindings = await self.binding_repo.get_by_media_id(server_id)
-        binding_map = {b.library_name: b for b in bindings}
-
-        result = []
-        for lib in libraries:
-            lib_name = lib.Name
-            # Emby uses Guid, Jellyfin uses ItemId (sometimes Id in API response)
-            lib_id = (
-                getattr(lib, "ItemId", None)
-                or getattr(lib, "Guid", None)
-                or getattr(lib, "Id", None)
-            )
-
-            dto = LibraryDto(name=lib_name, id=lib_id)
-
-            # 填充绑定信息
-            if lib_name in binding_map:
-                binding = binding_map[lib_name]
-                arr_server = await self.server_repo.get_by_id(binding.arr_id)
-                dto.binding = BindingDto(
-                    arr_id=binding.arr_id,
-                    arr_name=arr_server.name if arr_server else "Unknown",
-                    arr_type=arr_server.server_type if arr_server else "unknown",
-                    quality_profile_id=binding.quality_profile_id,
-                    root_folder=binding.root_folder,
-                )
-            result.append(dto)
-
-        return result
-
-    async def get_arr_servers_data(self) -> list[ArrServerDto]:
-        """获取所有 Sonarr/Radarr 实例 (API)"""
-        servers = []
-        for s in await self.server_repo.get_by_type(ServerType.SONARR):
-            servers.append(ArrServerDto(id=s.id, name=s.name, type="sonarr"))
-        for r in await self.server_repo.get_by_type(ServerType.RADARR):
-            servers.append(ArrServerDto(id=r.id, name=r.name, type="radarr"))
-        return servers
-
-    async def get_arr_resources(
-        self, server_id: int
-    ) -> tuple[list[QualityProfileDto], list[RootFolderDto]]:
-        """获取 Sonarr/Radarr 的资源 (API)"""
-        client = self.sonarr_clients.get(server_id) or self.radarr_clients.get(
-            server_id
-        )
-        if not client:
-            raise ValueError("Server instance not found")
-
-        profiles = await client.get_quality_profiles() or []
-        folders = await client.get_root_folders() or []
-
-        p_dtos = [
-            QualityProfileDto(id=p.id, name=p.name)
-            for p in profiles
-            if p.id is not None
-        ]
-        f_dtos = [
-            RootFolderDto(id=f.id, path=f.path, freeSpace=f.freeSpace)
-            for f in folders
-            if f.path and f.id is not None
-        ]
-
-        return p_dtos, f_dtos
-
-    async def save_library_binding(
-        self,
-        library_name: str,
-        media_server_id: int,
-        arr_server_id: int,
-        quality_id: int,
-        root_folder: str,
-    ) -> None:
-        """保存媒体库绑定 (API)"""
-        arr_server = await self.server_repo.get_by_id(arr_server_id)
-        if not arr_server:
-            raise ValueError("Arr server not found")
-
-        await self.binding_repo.upsert(
-            library_name=library_name,
-            media_id=media_server_id,
-            arr_id=arr_server_id,
-            quality_profile_id=quality_id,
-            root_folder=root_folder,
-        )
-
-    async def unbind_library(self, media_server_id: int, library_name: str) -> None:
-        """解绑媒体库 (API)"""
-        await self.binding_repo.delete(media_server_id, library_name)
-
     async def toggle_system_setting(self, key: str) -> Result:
         """切换系统功能开关设置。
 
@@ -455,27 +232,12 @@ class SettingsServices:
             切换结果与提示文案。
         """
         try:
-            default_val = (
-                "false"
-                if key
-                in (
-                    ConfigRepository.KEY_ENABLE_LLM_TRANSLATE,
-                    ConfigRepository.KEY_ENABLE_TRAFFIC,
-                    ConfigRepository.KEY_ENABLE_CLEANUP_INACTIVE_USERS,
-                    ConfigRepository.KEY_ENABLE_WATCH_TIME_LEADERBOARD,
-                )
-                else "true"
-            )
-            current = await self.config_repo.get_settings(key, default_val)
-            new_state_str = "false" if current == "true" else "true"
-            await self.config_repo.set_settings(key, new_state_str)
+            enabled = not self.config_repo.is_on(key)
+            await self.config_repo.set_switch(key, enabled)
 
             if key == ConfigRepository.KEY_ENABLE_LLM_TRANSLATE:
                 await self.reload_ai_client()
-            elif (
-                key == ConfigRepository.KEY_ENABLE_WATCH_TIME
-                and new_state_str == "false"
-            ):
+            elif key == ConfigRepository.KEY_ENABLE_WATCH_TIME and not enabled:
                 # 全局关闭播放时长统计时停用所有活跃会话并清空全部 Emby 心跳（保留历史累计）
                 await stop_watch_time_tracking(self.app, self.session, None)
             elif key == ConfigRepository.KEY_ENABLE_TRAFFIC:
@@ -483,12 +245,12 @@ class SettingsServices:
                     await sync_traffic_listener(self.app)
                 except (OSError, ValueError) as exc:
                     # 端口占用等监听启动异常时回滚开关状态，避免管理端显示开启但实际未监听
-                    await self.config_repo.set_settings(key, current or default_val)
+                    await self.config_repo.set_switch(key, not enabled)
                     return Result(
                         success=False,
                         message=f"流量 UDP 监听切换失败: {exc!s}",
                     )
-                if new_state_str == "false":
+                if not enabled:
                     (
                         released_count,
                         failed_count,
@@ -501,19 +263,25 @@ class SettingsServices:
                     if summary:
                         return Result(success=True, message=summary)
 
-            status_text = "开启" if new_state_str == "true" else "关闭"
-            label = ConfigRepository.get_points_sub_switch_label(key)
+            elif key == ConfigRepository.KEY_ENABLE_POINTS:
+                # 关闭积分时折扣随之失效，撤下置顶的公告；重新开启时恢复
+                await sync_points_discount_announcement(
+                    self.app,
+                    self.session,
+                    close_reason="manual" if enabled else "points_disabled",
+                )
+
+            status_text = "开启" if enabled else "关闭"
+            label = schema.POINTS_SWITCH_LABELS.get(key)
             if label is not None:
-                if new_state_str == "true":
-                    allowed, _ = await self.config_repo.check_points_feature(key)
-                    if not allowed:
-                        return Result(
-                            success=True,
-                            message=(
-                                f"已保存「{label}」为开启，但全局积分总开关已关闭，"
-                                "该子能力暂不会实际生效。"
-                            ),
-                        )
+                if enabled and not self.config_repo.is_points_enabled():
+                    return Result(
+                        success=True,
+                        message=(
+                            f"已保存「{label}」为开启，但全局积分总开关已关闭，"
+                            "该子能力暂不会实际生效。"
+                        ),
+                    )
                 return Result(success=True, message=f"已{status_text}「{label}」。")
             return Result(success=True, message=f"已{status_text}该功能。")
         except (SQLAlchemyError, ValueError) as e:
@@ -548,7 +316,7 @@ class SettingsServices:
             return Result(
                 success=False, message="API Key 含有中文或全角字符，请重新复制"
             )
-        saved = await self.config_repo.get_llm_config()
+        saved = self.config_repo.get_llm_config()
         if (
             submitted_key == "******"
             and saved["ai_api_key"]
@@ -556,34 +324,17 @@ class SettingsServices:
         ):
             # 否则任何管理员都能把地址改成自己的服务器来取得已隐藏的密钥
             return Result(success=False, message="更换了接口地址，请重新填写 API Key")
-        if submitted_key != "******":
-            await self.config_repo.set_settings(
-                ConfigRepository.KEY_AI_API_KEY, submitted_key
-            )
-
-        await self.config_repo.set_settings(ConfigRepository.KEY_AI_BASE_URL, base_url)
-        await self.config_repo.set_settings(ConfigRepository.KEY_AI_MODEL, model)
-        await self.config_repo.set_settings(
-            ConfigRepository.KEY_AI_TEMPERATURE, str(payload.ai_temperature)
-        )
-        await self.config_repo.set_settings(
-            ConfigRepository.KEY_AI_RPM,
-            str(payload.ai_rpm) if payload.ai_rpm and payload.ai_rpm > 0 else "",
-        )
-        await self.config_repo.set_settings(
-            ConfigRepository.KEY_AI_RPD,
-            str(payload.ai_rpd) if payload.ai_rpd and payload.ai_rpd > 0 else "",
-        )
-        await self.config_repo.set_settings(
-            ConfigRepository.KEY_AI_TPM,
-            str(payload.ai_tpm) if payload.ai_tpm and payload.ai_tpm > 0 else "",
-        )
-        await self.config_repo.set_settings(
-            ConfigRepository.KEY_AI_CONCURRENCY, str(payload.ai_concurrency)
-        )
+        values = payload.model_dump() | {
+            "ai_api_key": submitted_key,
+            "ai_base_url": base_url,
+            "ai_model": model,
+        }
+        if submitted_key == "******":
+            del values["ai_api_key"]
+        await self.config_repo.save_group(schema.LLM, values)
 
         client = await self.reload_ai_client()
-        llm_cfg = await self.config_repo.get_llm_config()
+        llm_cfg = self.config_repo.get_llm_config()
         if llm_cfg["enable_llm_translate"] and client is None:
             return Result(
                 success=True,
@@ -653,83 +404,21 @@ class SettingsServices:
                     message="开启积分限时折扣时，请至少勾选一项适用范围",
                 )
 
-        prev_pin_enabled = (
-            await self.config_repo.get_settings(
-                ConfigRepository.KEY_POINTS_DISCOUNT_PIN_ANNOUNCEMENT, "false"
-            )
-            == "true"
+        await self.config_repo.save_group(
+            schema.POINTS,
+            payload.model_dump()
+            | {
+                "points_discount_rate": discount_rate,
+                "points_discount_start_at": _to_timestamp(start_dt),
+                "points_discount_end_at": _to_timestamp(end_dt),
+            },
         )
-        items = {
-            ConfigRepository.KEY_POINTS_RENEW_MODE: payload.points_renew_mode,
-            ConfigRepository.KEY_POINTS_RENEW_FIXED: str(payload.points_renew_fixed),
-            ConfigRepository.KEY_POINTS_RENEW_MIN: str(payload.points_renew_min),
-            ConfigRepository.KEY_POINTS_RENEW_MAX: str(payload.points_renew_max),
-            ConfigRepository.KEY_POINTS_CHECKIN_MIN: str(payload.points_checkin_min),
-            ConfigRepository.KEY_POINTS_CHECKIN_MAX: str(payload.points_checkin_max),
-            ConfigRepository.KEY_POINTS_CHECKIN_CONSECUTIVE_BONUS: str(
-                payload.points_checkin_consecutive_bonus
-            ),
-            ConfigRepository.KEY_POINTS_CHECKIN_LUCKY_INTERVAL: str(
-                payload.points_checkin_lucky_interval
-            ),
-            ConfigRepository.KEY_POINTS_MESSAGE_DAILY_CAP: str(
-                payload.points_message_daily_cap
-            ),
-            ConfigRepository.KEY_POINTS_SPAM_THRESHOLD: str(
-                payload.points_spam_threshold
-            ),
-            ConfigRepository.KEY_POINTS_DISCOUNT_ENABLED: (
-                "true" if payload.points_discount_enabled else "false"
-            ),
-            ConfigRepository.KEY_POINTS_DISCOUNT_RATE: f"{discount_rate:.2f}",
-            ConfigRepository.KEY_POINTS_DISCOUNT_START_AT: (
-                str(int(start_dt.timestamp())) if start_dt is not None else "0"
-            ),
-            ConfigRepository.KEY_POINTS_DISCOUNT_END_AT: (
-                str(int(end_dt.timestamp())) if end_dt is not None else "0"
-            ),
-            ConfigRepository.KEY_POINTS_DISCOUNT_APPLY_REGISTER: (
-                "true" if payload.points_discount_apply_register else "false"
-            ),
-            ConfigRepository.KEY_POINTS_DISCOUNT_APPLY_RENEW: (
-                "true" if payload.points_discount_apply_renew else "false"
-            ),
-            ConfigRepository.KEY_POINTS_DISCOUNT_APPLY_GENERATE_CODE: (
-                "true" if payload.points_discount_apply_generate_code else "false"
-            ),
-            ConfigRepository.KEY_POINTS_DISCOUNT_APPLY_REQUEST: (
-                "true" if payload.points_discount_apply_request else "false"
-            ),
-            ConfigRepository.KEY_POINTS_DISCOUNT_APPLY_RENAME: (
-                "true" if payload.points_discount_apply_rename else "false"
-            ),
-            ConfigRepository.KEY_POINTS_DISCOUNT_APPLY_TRAFFIC_PACK: (
-                "true" if payload.points_discount_apply_traffic_pack else "false"
-            ),
-            ConfigRepository.KEY_POINTS_DISCOUNT_PIN_ANNOUNCEMENT: (
-                "true" if payload.points_discount_pin_announcement else "false"
-            ),
-            ConfigRepository.KEY_POINTS_DISCOUNT_PIN_NOTIFY: (
-                "true" if payload.points_discount_pin_notify else "false"
-            ),
-        }
-        for key, value in items.items():
-            await self.config_repo.set_settings(key, value)
 
-        close_reason: DiscountCloseReason = (
-            "pin_disabled"
-            if prev_pin_enabled and not payload.points_discount_pin_announcement
-            else "manual"
-        )
-        pin_sync = await sync_points_discount_announcement(
-            self.app,
-            self.session,
-            close_reason=close_reason,
-        )
-        warning_suffix = f"（{pin_sync['warning']}）" if pin_sync.get("warning") else ""
+        warning = await sync_points_discount_announcement(self.app, self.session)
         return Result(
             success=True,
-            message=f"积分、签到与续费规则已保存并生效{warning_suffix}",
+            message="积分、签到与续费规则已保存并生效"
+            + (f"（{warning}）" if warning else ""),
         )
 
     async def update_policy_config(self, payload: PolicyConfigUpdateDto) -> Result:
@@ -743,18 +432,14 @@ class SettingsServices:
         """
         if payload.verification_timeout_minutes < 1:
             return Result(success=False, message="入群验证超时时间至少为 1 分钟")
-        if payload.verification_timeout_minutes > ConfigRepository.MAX_INTERVAL_MINUTES:
+        if payload.verification_timeout_minutes > schema.MAX_INTERVAL_MINUTES:
             return Result(success=False, message="入群验证超时时间不能超过 7 天")
         if not (
-            0
-            <= payload.welcome_message_keep_minutes
-            <= ConfigRepository.MAX_WELCOME_KEEP_MINUTES
+            0 <= payload.welcome_message_keep_minutes <= schema.MAX_WELCOME_KEEP_MINUTES
         ):
             return Result(success=False, message="欢迎消息最多保留 1440 分钟")
         if not (
-            0
-            <= payload.verification_max_failures
-            <= ConfigRepository.MAX_VERIFICATION_FAILURES
+            0 <= payload.verification_max_failures <= schema.MAX_VERIFICATION_FAILURES
         ):
             return Result(success=False, message="验证失败次数上限应为 0 到 100")
         days = (
@@ -762,10 +447,8 @@ class SettingsServices:
             payload.account_renew_advance_days,
             payload.request_expire_days,
         )
-        if max(days) > ConfigRepository.MAX_DAYS:
-            return Result(
-                success=False, message=f"天数不能超过 {ConfigRepository.MAX_DAYS}"
-            )
+        if max(days) > schema.MAX_DAYS:
+            return Result(success=False, message=f"天数不能超过 {schema.MAX_DAYS}")
         if payload.account_delete_grace_days < 0:
             return Result(success=False, message="过期账号删除宽限期不能为负数")
         if payload.account_renew_advance_days < 0:
@@ -773,27 +456,7 @@ class SettingsServices:
         if payload.request_expire_days < 1:
             return Result(success=False, message="待审核求片超时天数至少为 1 天")
 
-        items = {
-            ConfigRepository.KEY_VERIFICATION_TIMEOUT_MINUTES: str(
-                payload.verification_timeout_minutes
-            ),
-            ConfigRepository.KEY_VERIFICATION_MAX_FAILURES: str(
-                payload.verification_max_failures
-            ),
-            ConfigRepository.KEY_WELCOME_KEEP_MINUTES: str(
-                payload.welcome_message_keep_minutes
-            ),
-            ConfigRepository.KEY_ACCOUNT_DELETE_GRACE_DAYS: str(
-                payload.account_delete_grace_days
-            ),
-            ConfigRepository.KEY_ACCOUNT_RENEW_ADVANCE_DAYS: str(
-                payload.account_renew_advance_days
-            ),
-            ConfigRepository.KEY_REQUEST_EXPIRE_DAYS: str(payload.request_expire_days),
-        }
-        for key, value in items.items():
-            await self.config_repo.set_settings(key, value)
-
+        await self.config_repo.save_group(schema.POLICY, payload.model_dump())
         return Result(success=True, message="验证超时与宽限期配置已保存并生效")
 
     async def update_watch_time_config(
@@ -820,19 +483,13 @@ class SettingsServices:
         ):
             return Result(success=False, message="心跳间隔与宽限窗口不能超过 1 小时")
 
-        items = {
-            ConfigRepository.KEY_WATCH_TIME_DAILY_CAP_SECONDS: str(
-                payload.daily_cap_seconds
-            ),
-            ConfigRepository.KEY_WATCH_TIME_HEARTBEAT_INTERVAL_SECONDS: str(
-                payload.heartbeat_interval_seconds
-            ),
-            ConfigRepository.KEY_WATCH_TIME_DISCONNECT_GRACE_SECONDS: str(
-                payload.disconnect_grace_seconds
-            ),
-        }
-        for key, value in items.items():
-            await self.config_repo.set_settings(key, value)
+        await self.config_repo.save_group(
+            schema.WATCH_TIME,
+            {
+                f"watch_time_{name}": value
+                for name, value in payload.model_dump().items()
+            },
+        )
 
         # 若当前已有运行中的 Emby 心跳任务，同步刷新其触发间隔
         reschedule_emby_heartbeat_jobs(
@@ -846,22 +503,20 @@ class SettingsServices:
         self, payload: GroupFilterConfigUpdateDto
     ) -> Result:
         """保存主群的指令与消息名单，立即生效。"""
-        repo = self.config_repo
         try:
             lists = {
-                repo.KEY_COMMAND_BLACKLIST: parse_commands(payload.command_blacklist),
-                repo.KEY_COMMAND_WHITELIST: parse_commands(payload.command_whitelist),
-                repo.KEY_UNSCORED_MESSAGES: parse_messages(payload.unscored_messages),
-                repo.KEY_BLOCKED_MESSAGES: parse_messages(payload.blocked_messages),
-                repo.KEY_BLOCKED_KEYWORDS: parse_keywords(payload.blocked_keywords),
+                "command_blacklist": parse_commands(payload.command_blacklist),
+                "command_whitelist": parse_commands(payload.command_whitelist),
+                "unscored_messages": parse_messages(payload.unscored_messages),
+                "blocked_messages": parse_messages(payload.blocked_messages),
+                "blocked_keywords": parse_keywords(payload.blocked_keywords),
             }
         except ValueError as exc:
             return Result(success=False, message=str(exc))
-        for key, entries in lists.items():
-            await repo.set_settings(key, "\n".join(entries))
-        # 最后切换限制方式，避免新方式短暂套用旧名单而误伤
-        await repo.set_settings(
-            repo.KEY_COMMAND_FILTER_MODE, payload.command_filter_mode
+        await self.config_repo.save_group(
+            schema.GROUP_FILTER,
+            {name: "\n".join(entries) for name, entries in lists.items()}
+            | {"command_filter_mode": payload.command_filter_mode},
         )
         return Result(success=True, message="名单已保存并生效")
 
@@ -869,45 +524,24 @@ class SettingsServices:
         self, payload: JoinNoticeConfigUpdateDto
     ) -> Result:
         """保存入群须知，对之后打开验证页面的人生效。"""
-        policy = await self.config_repo.get_policy_config()
+        policy = self.config_repo.get_policy_config()
         try:
             items = normalize_join_notice(
                 payload, policy["verification_timeout_minutes"]
             )
         except ValueError as exc:
             return Result(success=False, message=str(exc))
-        for key, value in items.items():
-            await self.config_repo.set_settings(key, value)
+        await self.config_repo.save_group(schema.JOIN_NOTICE, items)
         return Result(success=True, message="入群须知已保存并生效")
 
     async def update_subtitle_config(self, payload: SubtitleConfigUpdateDto) -> Result:
         """保存允许的字幕格式与每人每天的上限，对之后的上传生效。"""
-        repo = self.config_repo
-        await repo.set_settings(
-            repo.KEY_SUBTITLE_FORMATS, ",".join(payload.subtitle_formats)
-        )
-        await repo.set_settings(
-            repo.KEY_SUBTITLE_DAILY_UPLOADS, str(payload.subtitle_daily_uploads)
-        )
-        await repo.set_settings(
-            repo.KEY_SUBTITLE_DAILY_MB, str(payload.subtitle_daily_mb)
-        )
+        await self.config_repo.save_group(schema.SUBTITLES, payload.model_dump())
         return Result(success=True, message="上传字幕的设置已保存并生效")
 
     async def update_giveaway_config(self, payload: GiveawayConfigDto) -> Result:
         """保存红包与抽奖的设置，对之后发出的红包和抽奖生效。"""
-        repo = self.config_repo
-        values = {
-            repo.KEY_RED_PACKET_MEMBERS_CAN_SEND: str(
-                payload.red_packet_members_can_send
-            ).lower(),
-            repo.KEY_RED_PACKET_DAILY_POINTS: str(payload.red_packet_daily_points),
-            repo.KEY_RED_PACKET_MIN_SHARES: str(payload.red_packet_min_shares),
-            repo.KEY_RED_PACKET_EXPIRE_HOURS: str(payload.red_packet_expire_hours),
-            repo.KEY_GIVEAWAY_TOPIC_ID: str(payload.giveaway_topic_id),
-        }
-        for key, value in values.items():
-            await repo.set_settings(key, value)
+        await self.config_repo.save_group(schema.GIVEAWAYS, payload.model_dump())
         return Result(success=True, message="红包与抽奖的设置已保存并生效")
 
     async def update_blind_box_config(self, payload: BlindBoxConfigDto) -> Result:
@@ -924,7 +558,7 @@ class SettingsServices:
             return Result(False, "激活码所属的媒体服务器不存在或已停用。")
         if (
             any(prize.kind == BoxPrizeKind.TRAFFIC for prize in payload.prizes)
-            and not await self.config_repo.is_traffic_enabled()
+            and not self.config_repo.is_traffic_enabled()
         ):
             return Result(False, "流量统计已关闭，盲盒里不能放流量包。")
         await self.config_repo.set_settings(
@@ -936,23 +570,19 @@ class SettingsServices:
         self, payload: LeaderboardConfigUpdateDto
     ) -> Result:
         """保存观看时长榜的发布时间，并立即调整定时任务。"""
-        hhmm = ConfigRepository._parse_hhmm(
-            payload.schedule_watch_time_leaderboard_time, ""
-        )
-        if not hhmm:
+        try:
+            hhmm = schema.parse_hhmm(payload.schedule_watch_time_leaderboard_time)
+        except ValueError:
             return Result(
                 success=False, message="发布时间格式无效，请使用 HH:MM（如 10:00）"
             )
-        await self.config_repo.set_settings(
-            ConfigRepository.KEY_SCHEDULE_WATCH_TIME_LEADERBOARD_WEEKDAY,
-            str(payload.schedule_watch_time_leaderboard_weekday),
-        )
-        await self.config_repo.set_settings(
-            ConfigRepository.KEY_SCHEDULE_WATCH_TIME_LEADERBOARD_TIME, hhmm
+        await self.config_repo.save_group(
+            schema.OPS,
+            payload.model_dump() | {"schedule_watch_time_leaderboard_time": hhmm},
         )
         apply_ops_schedules(
             getattr(self.app.state, "scheduler", None),
-            await self.config_repo.get_ops_config(),
+            self.config_repo.get_ops_config(),
         )
         return Result(success=True, message="榜单发布时间已保存并生效")
 
@@ -975,31 +605,21 @@ class SettingsServices:
         if payload.flush_interval_seconds > _MAX_INTERVAL_SECONDS:
             return Result(success=False, message="内存聚合刷盘间隔不能超过 1 小时")
 
-        prev_cfg = await self.config_repo.get_traffic_config()
-        items = {
-            ConfigRepository.KEY_TRAFFIC_UDP_HOST: udp_host,
-            ConfigRepository.KEY_TRAFFIC_UDP_PORT: str(payload.udp_port),
-            ConfigRepository.KEY_TRAFFIC_FLUSH_INTERVAL_SECONDS: str(
-                payload.flush_interval_seconds
-            ),
-        }
-        for key, value in items.items():
-            await self.config_repo.set_settings(key, value)
+        prev_cfg = self.config_repo.get_traffic_config()
+        await self.config_repo.save_group(
+            schema.TRAFFIC,
+            {
+                "traffic_udp_host": udp_host,
+                "traffic_udp_port": payload.udp_port,
+                "traffic_flush_interval_seconds": payload.flush_interval_seconds,
+            },
+        )
 
         try:
             await sync_traffic_listener(self.app)
         except (OSError, ValueError) as exc:
             # 监听重载失败时自动回滚到上一组可用 UDP 参数，防止配置与运行态撕裂
-            await self.config_repo.set_settings(
-                ConfigRepository.KEY_TRAFFIC_UDP_HOST, str(prev_cfg["traffic_udp_host"])
-            )
-            await self.config_repo.set_settings(
-                ConfigRepository.KEY_TRAFFIC_UDP_PORT, str(prev_cfg["traffic_udp_port"])
-            )
-            await self.config_repo.set_settings(
-                ConfigRepository.KEY_TRAFFIC_FLUSH_INTERVAL_SECONDS,
-                str(prev_cfg["traffic_flush_interval_seconds"]),
-            )
+            await self.config_repo.save_group(schema.TRAFFIC, prev_cfg)
             with contextlib.suppress(OSError, ValueError):
                 await sync_traffic_listener(self.app)
             return Result(success=False, message=f"UDP 监听绑定失败: {exc!s}")
@@ -1026,121 +646,23 @@ class SettingsServices:
             return Result(success=False, message="超时求片检查间隔至少为 1 小时")
         if payload.schedule_nsfw_retry_minutes < 1:
             return Result(success=False, message="NSFW 撤权重试间隔至少为 1 分钟")
-        if payload.schedule_request_expire_hours > ConfigRepository.MAX_INTERVAL_HOURS:
+        if payload.schedule_request_expire_hours > schema.MAX_INTERVAL_HOURS:
             return Result(success=False, message="超时求片检查间隔不能超过 30 天")
-        if payload.schedule_nsfw_retry_minutes > ConfigRepository.MAX_INTERVAL_MINUTES:
+        if payload.schedule_nsfw_retry_minutes > schema.MAX_INTERVAL_MINUTES:
             return Result(success=False, message="NSFW 撤权重试间隔不能超过 7 天")
-        if not 0 <= payload.db_backup_retention_days <= ConfigRepository.MAX_DAYS:
+        if not 0 <= payload.db_backup_retention_days <= schema.MAX_DAYS:
             return Result(
                 success=False,
-                message=f"数据库备份保留天数应在 0 到 {ConfigRepository.MAX_DAYS} 之间",
+                message=f"数据库备份保留天数应在 0 到 {schema.MAX_DAYS} 之间",
             )
 
-        for name, expression in schedules.items():
-            await self.config_repo.set_settings(
-                ConfigRepository.schedule_key(name), expression
-            )
-        await self.config_repo.set_settings(
-            ConfigRepository.KEY_SCHEDULE_REQUEST_EXPIRE_HOURS,
-            str(payload.schedule_request_expire_hours),
-        )
-        await self.config_repo.set_settings(
-            ConfigRepository.KEY_SCHEDULE_NSFW_RETRY_MINUTES,
-            str(payload.schedule_nsfw_retry_minutes),
-        )
-        await self.config_repo.set_settings(
-            ConfigRepository.KEY_DB_BACKUP_RETENTION_DAYS,
-            str(payload.db_backup_retention_days),
+        intervals = payload.model_dump(exclude=set(schedules))
+        await self.config_repo.save_settings(
+            {schema.schedule_key(name): value for name, value in schedules.items()}
+            | {schema.OPS[name].key: str(value) for name, value in intervals.items()}
         )
 
-        ops_cfg = await self.config_repo.get_ops_config()
+        ops_cfg = self.config_repo.get_ops_config()
         apply_ops_schedules(getattr(self.app.state, "scheduler", None), ops_cfg)
 
         return Result(success=True, message="定时任务与运维策略已保存并生效")
-
-    async def get_nsfw_libraries_data(self, server_id: int) -> list[NsfwLibraryDto]:
-        """获取服务器所有媒体库的 NSFW 状态"""
-        server = await self.server_repo.get_by_id(server_id)
-        if not server or server.id not in self.media_clients:
-            raise ValueError("未找到服务器或未连接")
-
-        client = self.media_clients[server.id]
-        libraries = await client.get_libraries() or []
-
-        # 解析当前已存储的 NSFW ID 列表
-        current_ids = (
-            set(server.nsfw_library_ids.split("|"))
-            if server.nsfw_library_ids
-            else set()
-        )
-
-        result = []
-        for lib in libraries:
-            lib_id = (
-                getattr(lib, "ItemId", None)
-                or getattr(lib, "Guid", None)
-                or getattr(lib, "Id", None)
-            )
-            if not lib_id:
-                continue
-
-            result.append(
-                NsfwLibraryDto(
-                    id=lib_id, name=lib.Name, is_nsfw=(lib_id in current_ids)
-                )
-            )
-        return result
-
-    async def toggle_nsfw_library(self, server_id: int, lib_id: str) -> Result:
-        """切换 nsfw 媒体库设置"""
-        server = await self.server_repo.get_by_id(server_id)
-        if not server:
-            return Result(False, "服务器不存在")
-
-        client = self.media_clients.get(server_id)
-        if not client:
-            return Result(False, "客户端未运行")
-
-        is_emby = server.server_type == ServerType.EMBY
-        nsfw_ids = (
-            {i for i in server.nsfw_library_ids.split("|") if i}
-            if server.nsfw_library_ids
-            else set()
-        )
-        nsfw_sub_ids = (
-            {i for i in server.nsfw_sub_library_ids.split("|") if i}
-            if server.nsfw_sub_library_ids
-            else set()
-        )
-
-        sub_folders: list[MediaFolder] | None = None
-
-        if is_emby:
-            sub_folders = await client.get_selectable_media_folders()
-
-        if lib_id in nsfw_ids:
-            nsfw_ids.remove(lib_id)
-            if is_emby:
-                nsfw_sub_ids = {
-                    sub_id
-                    for sub_id in nsfw_sub_ids
-                    if not sub_id.startswith(f"{lib_id}_")
-                }
-            action = "移除"
-        else:
-            nsfw_ids.add(lib_id)
-            if is_emby and sub_folders:
-                for folder in sub_folders:
-                    if folder.Guid == lib_id:
-                        nsfw_sub_ids.update(
-                            f"{lib_id}_{sub.Id}" for sub in (folder.SubFolders or [])
-                        )
-            action = "添加"
-
-        await self.server_repo.update(server_id, nsfw_library_ids="|".join(nsfw_ids))
-        if is_emby:
-            await self.server_repo.update(
-                server_id, nsfw_sub_library_ids="|".join(nsfw_sub_ids)
-            )
-
-        return Result(success=True, message=f"已{action}该媒体库。")

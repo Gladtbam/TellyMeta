@@ -32,11 +32,11 @@ from routes.auth import (
     require_owned_media_account,
     validate_admin_access,
 )
+from routes.responses import to_response
 from services.accounts.moderation import AccountModeration
 from services.device_service import DeviceService
 from services.media_issue_service import MediaIssueService
 from services.overview_service import build_overview
-from services.result import Result
 from services.server_status_service import ServerStatusService
 from services.user_lookup_service import UserLookupService
 
@@ -50,12 +50,6 @@ Member = Annotated[int, Depends(require_group_member)]
 AccountOwner = Annotated[int, Depends(require_owned_media_account)]
 Admin = Annotated[int, Depends(validate_admin_access)]
 BeforeId = Annotated[int | None, Query(ge=1)]
-
-
-def _to_response(result: Result, code: str) -> dict[str, Any]:
-    if not result.success:
-        raise ApiError(400, code, result.message)
-    return {"success": True, "message": result.message}
 
 
 async def _get_score_records(
@@ -113,7 +107,7 @@ async def submit_issue(
     """提交片源报错；只能针对自己有账号的服务器"""
     await require_owned_media_account(payload.server_id, user_id, session)
     result = await MediaIssueService(request.app, session).submit(user_id, payload)
-    return _to_response(result, "ISSUE_SUBMIT_FAILED")
+    return to_response(result, "ISSUE_SUBMIT_FAILED")
 
 
 @router.get("/admin/issues", response_model=list[AdminMediaIssueDto])
@@ -136,7 +130,7 @@ async def handle_issue(
     result = await MediaIssueService(request.app, session).handle(
         issue_id, status=payload.status, operator_id=admin_id, reply=payload.reply
     )
-    return _to_response(result, "ISSUE_HANDLE_FAILED")
+    return to_response(result, "ISSUE_HANDLE_FAILED")
 
 
 @router.get("/service_status", response_model=ServiceStatusDto)
@@ -157,7 +151,7 @@ async def publish_announcement(
 ) -> dict[str, Any]:
     """发布公告，替换现有公告"""
     result = await ServerStatusService(request.app, session).publish(payload)
-    return _to_response(result, "ANNOUNCEMENT_FAILED")
+    return to_response(result, "ANNOUNCEMENT_FAILED")
 
 
 @router.delete("/admin/announcement", response_model=ToggleResponse)
@@ -168,7 +162,7 @@ async def end_announcement(
     result = await ServerStatusService(request.app, session).end(
         notify_group=notify_group
     )
-    return _to_response(result, "ANNOUNCEMENT_FAILED")
+    return to_response(result, "ANNOUNCEMENT_FAILED")
 
 
 @router.get("/accounts/{server_id}/devices", response_model=list[MediaDeviceDto])

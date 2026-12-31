@@ -56,15 +56,10 @@ async def _notify_admin_mkv_failure(
 async def _process_mkv_task(task: MkvTask, app_state: Any) -> None:
     """校验全局与单服开关后执行单个 MKV 清理任务，失败时发射运维告警。"""
     path = task.file_path
-    if (
-        ConfigRepository.cache.get(ConfigRepository.KEY_ENABLE_MKV_PROCESS, "true")
-        != "true"
-    ):
+    if not ConfigRepository.is_on(ConfigRepository.KEY_ENABLE_MKV_PROCESS):
         logger.info("全局 MKV 清理开关已关闭，跳过队列任务: {}", path)
         return
-    if not await is_server_feature_enabled(
-        app_state, task.server_id, "enable_mkv_process"
-    ):
+    if not await is_server_feature_enabled(task.server_id, "enable_mkv_process"):
         logger.info(
             "服务器 [{}] 未启用或已关闭 MKV 清理子开关，跳过队列任务: {}",
             task.server_id,

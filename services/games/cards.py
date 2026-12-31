@@ -369,7 +369,7 @@ class GameCards(GameRewards):
         recent_logs: list[str] = state.get("recent_logs") or []
         names: dict[str, str] = state.get("participant_names") or {}
         # 遵循 ADR-0004：关闭全局积分开关时，严禁在群文案中暴露「不扣分 / 不扣积分」等积分话术
-        points_on = ConfigRepository.is_points_enabled_from_cache()
+        points_on = ConfigRepository.is_points_enabled()
         no_penalty_rule = "踩雷不扣分" if points_on else "踩雷仅趣味出局"
         exploded_suffix = "（趣味出局，不扣积分）" if points_on else "（趣味出局）"
 

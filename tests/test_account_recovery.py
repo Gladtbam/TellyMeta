@@ -98,7 +98,7 @@ async def test_zero_grace_still_deletes_after_outage(
     server_id, media, media_id = account
     async with async_session() as session:
         await ConfigRepository(session).set_settings(
-            ConfigRepository.KEY_ACCOUNT_DELETE_GRACE_DAYS, "0"
+            "policy:account_delete_grace_days", "0"
         )
     missed = utc_now() - timedelta(days=5)
     await env.update_account(

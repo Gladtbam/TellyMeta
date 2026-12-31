@@ -31,11 +31,25 @@ database_url=postgresql+asyncpg://user:password@localhost:5432/tellymeta
 
 ### 在 SQLite 与 PostgreSQL 之间迁移
 
-把全部数据迁移到 `.env` 中设置的 PostgreSQL，只需要安装 PostgreSQL 驱动：
+先在 `.env` 的 `database_url` 中填写 PostgreSQL 的连接地址并**停止服务**，再把全部数据迁移过去。迁移期间服务仍在运行的话，新产生的数据会丢失。
 
-```bash
+::: code-group
+
+```bash [Docker]
+docker compose down &&
+docker compose run --rm tellymeta python -m scripts.migrate_db &&
+docker compose up -d
+```
+
+```bash [Python]
 uv run python -m scripts.migrate_db
 ```
+
+:::
+
+Docker 需要使用 `latest` 镜像：`sqlite` 镜像没有 PostgreSQL 驱动。
+
+连接地址需要加密连接时，可以在末尾加上 `?sslmode=require`。
 
 ## 时区
 

@@ -15,3 +15,7 @@ export function showCredentialResult(result: Schemas['ToggleResponse'], fallback
     showResult(result.message, fallback)
   }
 }
+
+/** 展示抽奖或盲盒得到的激活码，关闭弹窗后返回。 */
+export const showPrizeCode = (title: string, { code, message }: { code: string; message: string }) =>
+  showDialog(`${code}\n\n${message}`, { title, copyText: code })

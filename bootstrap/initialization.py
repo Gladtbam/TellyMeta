@@ -2,16 +2,13 @@ import sqlite3
 import subprocess
 import sys
 import textwrap
-from pathlib import Path
 
-from alembic.config import Config
 from loguru import logger
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from telethon.errors import RPCError
 
-from alembic import command
 from core.config import get_settings
 from core.crypto import SecretKeyError, is_encryption_enabled
 from core.database import (
@@ -20,7 +17,9 @@ from core.database import (
     async_engine,
     async_session,
 )
+from core.schema import upgrade_schema
 from core.telegram_manager import TelethonClientWarper
+from models.orm import BotConfiguration
 from repositories.config_repo import ConfigRepository
 from repositories.secret_repo import SecretRepository
 from repositories.telegram_repo import TelegramRepository
@@ -29,34 +28,15 @@ from services.backup_service import BACKUP_DIR
 settings = get_settings()
 
 
-def run_db_migrations():
-    """
-    在程序启动时自动执行 alembic upgrade head
-    """
+def run_db_migrations() -> None:
+    """启动时升级数据库的表结构，失败则退出。"""
+    logger.info("正在检查并执行数据库迁移...")
     try:
-        base_dir = Path(__file__).resolve().parent.parent
-        alembic_cfg_path = base_dir / "alembic.ini"
-        script_location = base_dir / "alembic"
-
-        if not alembic_cfg_path.exists():
-            logger.warning("找不到 alembic.ini，跳过自动迁移: {}", alembic_cfg_path)
-            return
-
-        logger.info("正在检查并执行数据库迁移...")
-
-        alembic_cfg = Config(str(alembic_cfg_path))
-        alembic_cfg.set_main_option("script_location", str(script_location))
-
-        # ConfigParser 会将 % 视为插值符，密码经 URL 编码后可能包含 %，需转义为 %%
-        alembic_cfg.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))
-
-        command.upgrade(alembic_cfg, "head")
-
-        logger.info("数据库迁移检查完成。")
-
+        upgrade_schema(DATABASE_URL)
     except Exception as e:  # pylint: disable=broad-exception-caught
         logger.error("数据库自动迁移失败: {}", e)
         sys.exit(1)
+    logger.info("数据库迁移检查完成。")
 
 
 def check_required_settings():
@@ -175,7 +155,9 @@ async def _purge_old_secrets() -> None:
     """清除加密前的旧值；上次加密后未能完成清理时也会继续。"""
     key = ConfigRepository.KEY_SECRET_PURGE_PENDING
     async with async_session() as session:
-        is_pending = await ConfigRepository(session).get_settings(key) == "true"
+        # 此时设置还没有载入内存
+        row = await session.get(BotConfiguration, key)
+        is_pending = row is not None and row.value == "true"
     # VACUUM 需要独占数据库，不能在会话打开期间执行
     if is_pending and await _purge_sqlite_free_pages():
         async with async_session() as session:

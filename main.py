@@ -6,14 +6,9 @@ from core.config import get_settings
 from core.errors import register_exception_handlers
 from core.log_setup import setup_logging
 from core.static_files import mount_miniapp
-from routes.giveaways_api import router as giveaways_router
 from routes.health import router as health_router
-from routes.join_api import router as join_router
-from routes.member_services_api import router as member_services_router
-from routes.miniapp_api import router as miniapp_router
+from routes.registry import MINIAPP_ROUTERS
 from routes.request_guard import RequestGuard
-from routes.settings_api import router as settings_router
-from routes.trash_guides_api import router as trash_guides_router
 from routes.webhooks import router as webhooks_router
 
 setup_logging()
@@ -31,12 +26,8 @@ app = FastAPI(
 app.add_middleware(RequestGuard)
 app.include_router(health_router)
 app.include_router(webhooks_router)
-app.include_router(settings_router)
-app.include_router(miniapp_router)
-app.include_router(join_router)
-app.include_router(member_services_router)
-app.include_router(giveaways_router)
-app.include_router(trash_guides_router)
+for miniapp_router in MINIAPP_ROUTERS:
+    app.include_router(miniapp_router)
 
 mount_miniapp(app)
 register_exception_handlers(app)

@@ -53,7 +53,7 @@ class UploadAllowance:
     @classmethod
     def for_user(cls, app: Any, user_id: int) -> UploadAllowance:
         """按当前设置获取额度，Bot 管理员不受限制。"""
-        limits = ConfigRepository.get_subtitle_limits()
+        limits = ConfigRepository.get_subtitle_config()
         is_admin = user_id in (getattr(app.state, "admin_ids", None) or ())
         if is_admin:
             limits = dict.fromkeys(limits, 0)

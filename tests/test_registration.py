@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+from typing import Any
 from urllib.parse import unquote
 
 import httpx2
@@ -12,7 +13,7 @@ from sqlalchemy import select
 from core.database import async_session
 from models.orm import ServerInstance, UsedVerification
 from services.accounts import external_verification, registration
-from tests.support import MEDIA_KINDS, NORMAL_LIBRARY, NSFW_LIBRARY, AppEnv
+from tests.support import MEDIA_KINDS, NORMAL_LIBRARY, NSFW_LIBRARY, AppEnv, login
 
 QUERY_PREFIX = "https://example.com/verify?code="
 PATH_PREFIX = "https://example.com/invite/"
@@ -429,3 +430,46 @@ async def test_login_messages_say_which_player_type_to_pick(
         ):
             assert line in result.message
         assert "\n    " not in result.message, "模板缩进不应出现在消息中"
+
+
+async def test_one_member_cannot_use_up_the_quota(env: AppEnv, api: httpx2.AsyncClient):
+    """每次开放注册，每人只能占用一个名额；重新开放后可以再次注册。"""
+    server_id, media = await env.add_media_server(
+        "emby", registration_mode="count", registration_count_limit=2
+    )
+    await env.add_user(1, 2, 9)
+
+    async def signup(user_id: int) -> str:
+        result = await env.account_call("register", user_id, f"n{user_id}", server_id)
+        return "ok" if result.success else result.message
+
+    assert await signup(9) == "ok"
+    assert (await env.account_call("delete_account", 9, server_id)).success
+    assert await signup(9) == "本次开放注册，您已经用过一个名额。"
+
+    # 创建失败时名额与资格都要退还
+    media.down = True
+    assert await signup(1) != "ok"
+    media.down = False
+    media.fail_policy = True
+    assert await signup(1) != "ok"
+    media.fail_policy = False
+    assert await signup(1) == "ok"
+    assert await signup(2) in {
+        "该服务器注册名额已满。",
+        "该服务器当前未开放注册。",
+    } or (await env.find_account(2, server_id) is None)
+
+    async def save(**fields: Any) -> None:
+        response = await api.patch(
+            f"/api/settings/servers/{server_id}", json=fields, headers=login(1)
+        )
+        assert response.json()["success"], response.text
+
+    await save(registration_mode="count", registration_count_limit=1)
+    assert await signup(9) == "ok"
+    assert (await env.account_call("delete_account", 9, server_id)).success
+    await save(registration_count_limit=0)
+    assert await signup(9) != "ok"
+    await save(registration_mode="count", registration_count_limit=5)
+    assert await signup(9) == "ok"

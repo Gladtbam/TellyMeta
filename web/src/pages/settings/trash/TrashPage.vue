@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { TriangleAlert } from '@lucide/vue'
+import { Info, TriangleAlert } from '@lucide/vue'
 import { onScopeDispose, ref } from 'vue'
 import { call } from '@/api/client'
 import type { TrashSync } from '@/api/types'
@@ -19,9 +19,13 @@ const sync = createResource(() =>
 )
 /** 每次读取后重建编辑器，使其以最新的指南和已保存的选择为准。 */
 const version = ref(0)
+const editor = ref<InstanceType<typeof TrashEditor> | null>(null)
+/** 推荐配置已更新，但编辑器里还有未保存的修改。 */
+const isOutdated = ref(false)
 const reload = async () => {
   await sync.load()
   version.value += 1
+  isOutdated.value = false
 }
 
 const refreshing = ref(false)
@@ -43,6 +47,7 @@ function watchGuide(status: TrashSync['guide'], previous: string | null | undefi
     }, POLL_INTERVAL)
   } else if (!status.error) {
     if (status.revision === previous) showToast('已是最新版本')
+    else if (editor.value?.isDirty) isOutdated.value = true
     else void reload()
   }
 }
@@ -77,6 +82,7 @@ void sync.load().then(() => {
     <TrashEditor
       v-if="sync.data.value.options"
       :key="version"
+      ref="editor"
       :server-id="serverId"
       :sync="sync.data.value"
       :options="sync.data.value.options"
@@ -96,6 +102,10 @@ void sync.load().then(() => {
         :busy="refreshing"
         @click="refresh"
       />
+      <p v-if="isOutdated" class="notice notice--info" role="status">
+        <Info :size="20" aria-hidden="true" />
+        <span>新的推荐配置已下载。保存或还原上面的修改后，重新打开本页查看。</span>
+      </p>
       <p v-if="guideError" class="notice notice--warn" role="alert">
         <TriangleAlert :size="20" aria-hidden="true" />
         <span>{{ guideError }}</span>

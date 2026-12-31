@@ -7,6 +7,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    FiniteFloat,
     PositiveInt,
     field_validator,
     model_validator,
@@ -50,6 +51,12 @@ class PathMapping(BaseModel):
 
     remote: str  # 远端/容器内路径
     local: str  # 本地/宿主机路径
+
+
+class NsfwLibraryUpdateDto(BaseModel):
+    """设置媒体库是否为 NSFW"""
+
+    is_nsfw: bool
 
 
 class NsfwLibraryDto(BaseModel):
@@ -212,10 +219,10 @@ class ServerCreate(BaseModel):
     allow_request: bool = False
     request_points_mode: Literal["fixed", "ratio"] = "fixed"
     request_points_fixed: int = Field(default=0, ge=0)
-    request_points_ratio: float = Field(default=0.0, ge=0.0)
+    request_points_ratio: FiniteFloat = Field(default=0.0, ge=0.0)
     rename_points_mode: Literal["fixed", "ratio"] = "ratio"
     rename_points_fixed: int = Field(default=0, ge=0)
-    rename_points_ratio: float = Field(default=0.2, ge=0.0)
+    rename_points_ratio: FiniteFloat = Field(default=0.2, ge=0.0)
     allow_nfo: bool = True
     enable_mkv_process: bool = True
     enable_llm_translate: bool = True
@@ -229,8 +236,8 @@ class ServerCreate(BaseModel):
     allow_traffic_pack: bool = False
     traffic_pack_points_mode: Literal["fixed", "ratio"] = "fixed"
     traffic_pack_points_fixed: int = Field(default=50, ge=1)
-    traffic_pack_points_ratio: float = Field(default=0.5, gt=0.0)
-    traffic_pack_size_gib: float = Field(default=10.0, gt=0.0)
+    traffic_pack_points_ratio: FiniteFloat = Field(default=0.5, gt=0.0)
+    traffic_pack_size_gib: FiniteFloat = Field(default=10.0, gt=0.0)
     default_user_policy: DefaultUserPolicyDto | None = None
     tos: str | None = None
     path_mappings: list[PathMapping] = []
@@ -278,10 +285,10 @@ class ServerUpdate(BaseModel):
     allow_request: bool | None = None
     request_points_mode: Literal["fixed", "ratio"] | None = None
     request_points_fixed: int | None = Field(default=None, ge=0)
-    request_points_ratio: float | None = Field(default=None, ge=0.0)
+    request_points_ratio: FiniteFloat | None = Field(default=None, ge=0.0)
     rename_points_mode: Literal["fixed", "ratio"] | None = None
     rename_points_fixed: int | None = Field(default=None, ge=0)
-    rename_points_ratio: float | None = Field(default=None, ge=0.0)
+    rename_points_ratio: FiniteFloat | None = Field(default=None, ge=0.0)
     allow_nfo: bool | None = None
     enable_mkv_process: bool | None = None
     enable_llm_translate: bool | None = None
@@ -295,8 +302,8 @@ class ServerUpdate(BaseModel):
     allow_traffic_pack: bool | None = None
     traffic_pack_points_mode: Literal["fixed", "ratio"] | None = None
     traffic_pack_points_fixed: int | None = Field(default=None, ge=1)
-    traffic_pack_points_ratio: float | None = Field(default=None, gt=0.0)
-    traffic_pack_size_gib: float | None = Field(default=None, gt=0.0)
+    traffic_pack_points_ratio: FiniteFloat | None = Field(default=None, gt=0.0)
+    traffic_pack_size_gib: FiniteFloat | None = Field(default=None, gt=0.0)
     default_user_policy: DefaultUserPolicyDto | None = None
     tos: str | None = None
 
@@ -465,7 +472,7 @@ class PointsConfigUpdateDto(BaseModel):
     points_message_daily_cap: int = 20
     points_spam_threshold: int = 5
     points_discount_enabled: bool = False
-    points_discount_rate: float = 0.8
+    points_discount_rate: FiniteFloat = 0.8
     points_discount_start_at: str = "0"
     points_discount_end_at: str = "0"
     points_discount_apply_register: bool = True
@@ -615,7 +622,7 @@ class LlmConfigUpdateDto(BaseModel):
     ai_api_key: str = ""
     ai_base_url: str = "https://api.openai.com/v1"
     ai_model: str = "gpt-4o-mini"
-    ai_temperature: float = 1.3
+    ai_temperature: FiniteFloat = 1.3
     ai_rpm: int | None = 60
     ai_rpd: int | None = None
     ai_tpm: int | None = None
@@ -944,10 +951,28 @@ class SecurityLockStatusDto(BaseModel):
     pending: int
 
 
+# 长度上限只用于拒绝异常内容，具体规则由业务校验并说明原因
+type MediaNameInput = Annotated[str, Field(max_length=200)]
+
+
 class MediaNameUpdateDto(BaseModel):
     """修改媒体账号用户名的请求体"""
 
-    media_name: str
+    media_name: MediaNameInput
+
+
+class SignupDto(BaseModel):
+    """注册媒体账号的请求体"""
+
+    media_name: MediaNameInput = ""
+    verification_input: Annotated[str, Field(max_length=2000)] = ""
+
+
+class RedeemCodeDto(BaseModel):
+    """使用激活码的请求体；兑换注册码时须附带用户名"""
+
+    code: Annotated[str, Field(min_length=1, max_length=64)]
+    media_name: MediaNameInput = ""
 
 
 class AutoRenewToggleDto(BaseModel):
@@ -1591,7 +1616,6 @@ class MiniAppNotificationsResponse(BaseModel):
     has_unread_mandatory: bool
     preferences: UserNotificationPreferencesDto
     is_admin: bool = False
-    ops_logs: list[OpsAlertLogDto] = Field(default_factory=list)
 
 
 class NotificationMarkReadDto(BaseModel):

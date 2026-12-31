@@ -19,10 +19,7 @@ from repositories.media_repo import MediaRepository
 from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
 from services.notification_renderer import NotificationPayload
-from services.notification_service import (
-    emit_notification_safely,
-    resolve_tg_display_name,
-)
+from services.notification_service import emit_notification_safely
 from services.traffic_service import flush_app_traffic
 
 
@@ -122,10 +119,6 @@ class AccountBase:
                 server_id=item.server_id,
                 source_key=item.source_key,
             )
-
-    async def _safe_resolve_user_name(self, user_id: int) -> str:
-        """安全查询 Telegram 用户展示名，测试替身未配置或异常时返回空串。"""
-        return await resolve_tg_display_name(self.app, user_id)
 
     async def _fetch_external_user(
         self, client: MediaService, media_id: str

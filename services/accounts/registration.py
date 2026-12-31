@@ -37,6 +37,7 @@ from services.notification_renderer import (
     SelfActionReceiptPayload,
 )
 from services.registration_announcement_service import (
+    CloseReason,
     parse_registration_deadline,
     sync_registration_announcement,
 )
@@ -142,7 +143,10 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
         if skip_checks or mode == RegistrationMode.OPEN:
             pass
         elif mode == RegistrationMode.COUNT:
-            if not await self.server_repo.take_registration_slot(server_id):
+            slot = await self.server_repo.take_registration_slot(server_id, user_id)
+            if slot == "used":
+                return Result(False, "本次开放注册，您已经用过一个名额。")
+            if slot == "full":
                 await self._close_registration(server_id, "count_exhausted")
                 return Result(False, "该服务器注册名额已满。")
             reserved_count = True
@@ -152,7 +156,7 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
                 await self._close_registration(server_id, "time_expired")
                 return Result(False, "该服务器开放注册时间已截止。")
         elif mode == RegistrationMode.DEFAULT:
-            allowed, reason = await self.config_repo.check_points_feature(
+            allowed, reason = self.config_repo.check_points_feature(
                 ConfigRepository.KEY_ENABLE_POINTS_REGISTER
             )
             if not allowed:
@@ -331,14 +335,7 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
         self,
         server_id: int,
         *,
-        close_reason: Literal[
-            "manual",
-            "count_exhausted",
-            "time_expired",
-            "server_disabled",
-            "server_deleted",
-            "pin_disabled",
-        ] = "manual",
+        close_reason: CloseReason = "manual",
     ) -> None:
         """非致命同步服务器开放注册主群置顶公告状态，避免 Telegram 异常影响注册主流程。"""
         try:
@@ -382,7 +379,7 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
                 detail=server_name,
             )
         if reserved_count:
-            await self.server_repo.return_registration_slot(server_id)
+            await self.server_repo.return_registration_slot(server_id, user_id)
         if reserved_verification is not None:
             await self.server_repo.release_verification(
                 server_id, reserved_verification

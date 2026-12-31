@@ -37,7 +37,7 @@ async def checkin_handler(
         return
 
     # 同时校验全局积分总开关（一票否决）与签到积分子开关
-    allowed, reason = await ConfigRepository(session).check_points_feature(
+    allowed, reason = ConfigRepository.check_points_feature(
         ConfigRepository.KEY_ENABLE_POINTS_CHECKIN
     )
     if not allowed:

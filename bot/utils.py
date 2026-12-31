@@ -33,47 +33,36 @@ def has_attachment(message) -> bool:
 
 
 async def safe_respond(
-    event, msg: str, delete_after: int | None = 10, *, topic_id: int | None = None
+    event,
+    msg: str,
+    delete_after: int | None = 10,
+    *,
+    buttons: Any = None,
+    topic_id: int | None = None,
 ):
     """安全发送消息并在指定时间后删除；``topic_id`` 指定要发到的话题"""
     try:
-        message = await event.respond(msg, parse_mode="markdown", reply_to=topic_id)
-        _schedule_delayed_delete(message, delete_after)
-        return message
-    except (errors.FloodWaitError, errors.RPCError) as e:
+        message = await event.respond(
+            msg, buttons=buttons, parse_mode="markdown", reply_to=topic_id
+        )
+    except errors.RPCError as e:
         logger.warning("发送消息失败: {}", e)
+        return None
+    _schedule_delayed_delete(message, delete_after)
+    return message
 
 
-async def safe_reply(event, msg: str, delete_after: int | None = 10):
+async def safe_reply(
+    event, msg: str, delete_after: int | None = 10, *, buttons: Any = None
+):
     """安全回复消息并在指定时间后删除"""
     try:
-        message = await event.reply(msg, parse_mode="markdown")
-        _schedule_delayed_delete(message, delete_after)
-        return message
-    except (errors.FloodWaitError, errors.RPCError) as e:
+        message = await event.reply(msg, buttons=buttons, parse_mode="markdown")
+    except errors.RPCError as e:
         logger.warning("发送消息失败: {}", e)
-
-
-async def safe_respond_keyboard(
-    event, msg: str, keyboard, delete_after: int | None = 60
-):
-    """安全发送带按钮的消息并在指定时间后删除"""
-    try:
-        message = await event.respond(msg, buttons=keyboard, parse_mode="markdown")
-        _schedule_delayed_delete(message, delete_after)
-        return message
-    except (errors.FloodWaitError, errors.RPCError) as e:
-        logger.warning("发送消息失败: {}", e)
-
-
-async def safe_reply_keyboard(event, msg: str, keyboard, delete_after: int | None = 60):
-    """安全回复带按钮的消息并在指定时间后删除"""
-    try:
-        message = await event.reply(msg, buttons=keyboard, parse_mode="markdown")
-        _schedule_delayed_delete(message, delete_after)
-        return message
-    except (errors.FloodWaitError, errors.RPCError) as e:
-        logger.warning("发送消息失败: {}", e)
+        return None
+    _schedule_delayed_delete(message, delete_after)
+    return message
 
 
 async def safe_delete(message) -> None:

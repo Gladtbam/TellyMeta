@@ -242,7 +242,7 @@ class TelegramRepository:
             int: 计算后的积分门槛。
         """
         config_repo = ConfigRepository(self.session)
-        points_cfg = await config_repo.get_points_config()
+        points_cfg = config_repo.get_points_config()
         if points_cfg["points_renew_mode"] == "fixed":
             base_score = int(points_cfg["points_renew_fixed"])
         else:
@@ -261,7 +261,7 @@ class TelegramRepository:
 
         if scope is None:
             return base_score
-        points_enabled = await config_repo.is_points_enabled()
+        points_enabled = config_repo.is_points_enabled()
         discount = evaluate_points_discount(points_cfg, points_enabled=points_enabled)
         return discount.effective_score(base_score, scope)
 

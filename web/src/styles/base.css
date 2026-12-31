@@ -487,6 +487,13 @@ textarea.input {
   white-space: pre-wrap;
 }
 
+.tos {
+  padding: 14px var(--cell-x);
+  color: var(--muted);
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

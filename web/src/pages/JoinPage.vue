@@ -46,7 +46,14 @@ const confirmNotice = (answer: string, isLinkOpened: boolean) =>
 
 const answerCaptcha = (answer: string) =>
   run(`captcha-${answer}`, async () => {
-    const outcome = await call('post', '/api/miniapp/join/captcha', { body: { answer }, allowFailure: true })
+    let outcome: { success: boolean; message: string }
+    try {
+      outcome = await call('post', '/api/miniapp/join/captcha', { body: { answer }, allowFailure: true })
+    } catch (e) {
+      // 没收到结果时可能已经处理完毕，重新读取进度，不能直接当作失败
+      await load()
+      throw e
+    }
     if (outcome.success) haptic.success()
     else {
       haptic.error()

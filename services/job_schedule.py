@@ -406,7 +406,7 @@ CRONTAB_JOBS = {
 
 def get_ops_triggers(ops_cfg: dict[str, Any] | None = None) -> dict[str, BaseTrigger]:
     """根据运维配置生成各定时任务的触发器。"""
-    cfg = ops_cfg or ConfigRepository.get_ops_config_from_cache()
+    cfg = ops_cfg or ConfigRepository.get_ops_config()
     timezone = get_configured_timezone()
     hour, minute = _split_hhmm(cfg["schedule_watch_time_leaderboard_time"])
     return {

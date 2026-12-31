@@ -31,3 +31,7 @@ export function useFieldError() {
     },
   }
 }
+
+/** 供 `TextField` 的 `validate` 使用：限制字数，并说明现在有多少字。 */
+export const maxLength = (limit: number) => (value: string) =>
+  value.trim().length > limit ? `最多 ${limit} 个字，现在有 ${value.trim().length} 个` : ''

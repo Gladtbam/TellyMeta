@@ -272,9 +272,7 @@ class RequestRepository:
             IntegrityError: 同一 Arr 实例已有相同媒体的待审核求片；会话已回滚，积分未扣除。
         """
         created_at = to_utc(now) if now is not None else utc_now()
-        expire_days = (await ConfigRepository(self.session).get_policy_config())[
-            "request_expire_days"
-        ]
+        expire_days = ConfigRepository.get_policy_config()["request_expire_days"]
         req = MediaRequest(
             user_id=user_id,
             media_server_id=media_server_id,
@@ -407,6 +405,21 @@ class RequestRepository:
                 select(MediaRequest.id).where(MediaRequest.status == "processing")
             )
         )
+
+    async def list_unsettled(self, server_id: int) -> list[tuple[int, str]]:
+        """返回使用指定服务器、积分仍处于预留状态的求片 ID 与状态。"""
+        rows = await self.session.execute(
+            select(MediaRequest.id, MediaRequest.status)
+            .where(
+                or_(
+                    MediaRequest.arr_id == server_id,
+                    MediaRequest.media_server_id == server_id,
+                ),
+                MediaRequest.status.in_(("pending", "processing")),
+            )
+            .order_by(MediaRequest.id)
+        )
+        return [(request_id, status) for request_id, status in rows]
 
     async def find_expired_pending(
         self, now: datetime | None = None

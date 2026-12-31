@@ -5,6 +5,12 @@ import { createResource } from '@/lib/resource'
 /** 当前用户数据，由个人中心、账号详情、求片与通知页共用。 */
 export const me = createResource(() => call('get', '/api/miniapp/me'))
 
+/** 扣除积分前重新读取，避免按打开页面时的旧价格确认。 */
+export async function refreshPrices(): Promise<void> {
+  await me.load()
+  if (me.error.value) throw new Error(`没能读取最新价格：${me.error.value}`)
+}
+
 export const activeDiscount = computed(() => {
   const discount = me.data.value?.points_discount
   return discount?.active ? discount : null

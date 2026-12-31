@@ -11,12 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.telegram_message import TelegramMessage
 from core.url_utils import is_http_url, is_same_host
+from models.blind_boxes import BLANKS, DEFAULT_BLIND_BOX_CONFIG
 from models.events import (
     NotificationRouteCategory,
     NotificationRouteScope,
     NotificationTargetType,
 )
-from models.orm import MEDIA_SERVER_TYPES, ServerInstance, ServerType
+from models.orm import MEDIA_SERVER_TYPES, RegistrationMode, ServerInstance, ServerType
 from models.schemas import (
     DefaultUserPolicyDto,
     PathMapping,
@@ -24,8 +25,10 @@ from models.schemas import (
     ServerUpdate,
 )
 from models.user_policy import serialize_server_default_user_policy
+from repositories.config_repo import ConfigRepository
 from repositories.notification_repo import NotificationRouteRepository
 from repositories.server_repo import ServerRepository
+from repositories.settings_schema import GAMES
 from services.account_service import AccountService
 from services.accounts.traffic import format_traffic_release_summary
 from services.job_schedule import (
@@ -37,9 +40,11 @@ from services.registration_announcement_service import (
     close_pinned_announcement_before_delete,
     sync_registration_announcement,
 )
+from services.request_service import RequestService
 from services.result import Result
 from services.server_clients import register_server_client, release_server_client
 from services.traffic_service import invalidate_traffic_server_cache
+from services.trash_guides import relocate_backup
 from services.watch_time.heartbeat import remove_emby_heartbeat_job
 from services.watch_time_service import stop_watch_time_tracking
 
@@ -191,12 +196,10 @@ class ServerService:
 
         invalidate_traffic_server_cache(self.app)
         notes = ""
-        if server.server_type in MEDIA_SERVER_TYPES:
-            pin_sync = await sync_registration_announcement(
-                self.app, self.session, server.id
-            )
-            if warning := pin_sync.get("warning"):
-                notes = f"（{warning}）"
+        if warning := await sync_registration_announcement(
+            self.app, self.session, server.id
+        ):
+            notes = f"（{warning}）"
         return Result(
             True,
             TelegramMessage.render_markdown(
@@ -259,6 +262,8 @@ class ServerService:
             return Result(False, str(exc))
 
         server_id = server.id
+        previous_url = server.url
+        same_server = data.api_key in (None, _MASKED_API_KEY, server.api_key)
         was_enabled = server.is_enabled
         previous_topics = (server.notify_topic_id, server.request_notify_topic_id)
         quota_changed = data.traffic_quota_bytes is not None and (
@@ -266,6 +271,14 @@ class ServerService:
         )
         nsfw_changed = data.nsfw_enabled is not None and (
             data.nsfw_enabled != bool(server.nsfw_enabled)
+        )
+
+        reopens_registration = changes.get(
+            "registration_mode", server.registration_mode
+        ) == RegistrationMode.COUNT and (
+            server.registration_mode != RegistrationMode.COUNT
+            or changes.get("registration_count_limit", 0)
+            > (server.registration_count_limit or 0)
         )
 
         if data.enable_traffic is False or quota_changed:
@@ -278,6 +291,10 @@ class ServerService:
                 await self.session.rollback()
                 return Result(False, "服务器名称已存在，请更换名称。")
             invalidate_traffic_server_cache(self.app)
+        if same_server and server.url != previous_url:
+            await relocate_backup(self.session, server_id, previous_url, server.url)
+        if reopens_registration:
+            await self.server_repo.forget_registration_slots(server_id)
         await self._sync_changed_topic_routes(server_id, data, previous_topics)
 
         notes = ""
@@ -307,15 +324,12 @@ class ServerService:
             notes += f"（⚠️ 但连接服务器失败：{error}）"
 
         if server.server_type in MEDIA_SERVER_TYPES:
-            close_reason: CloseReason = "manual"
-            if data.is_enabled is False:
-                close_reason = "server_disabled"
-            elif data.registration_pin_announcement is False:
-                close_reason = "pin_disabled"
-            pin_sync = await sync_registration_announcement(
-                self.app, self.session, server_id, close_reason=close_reason
+            close_reason: CloseReason = (
+                "server_disabled" if data.is_enabled is False else "manual"
             )
-            if warning := pin_sync.get("warning"):
+            if warning := await sync_registration_announcement(
+                self.app, self.session, server_id, close_reason=close_reason
+            ):
                 notes += f"（{warning}）"
 
         if nsfw_changed:
@@ -482,8 +496,29 @@ class ServerService:
         remove_server_translate_jobs(self._scheduler, server_id)
         # 删除服务器记录前先取消其主群开放注册置顶公告并标记已关闭
         await close_pinned_announcement_before_delete(self.app, self.session, server_id)
+        await RequestService(self.app, self.session).close_for_server(server_id)
         await release_server_client(self.app, server_id)
         self._discard_pending_nsfw_revokes(server_id)
         await self.server_repo.delete(server_id)
+        await self._forget_in_settings(server_id)
         invalidate_traffic_server_cache(self.app)
         return Result(True, "服务器已删除")
+
+    async def _forget_in_settings(self, server_id: int) -> None:
+        """从设置中移除已删除的服务器；SQLite 会重用编号，留着会指向之后添加的服务器。"""
+        config = ConfigRepository(self.session)
+        box = config.get_blind_box_config()
+        prizes = [prize for prize in box.prizes if prize.server_id != server_id]
+        if len(prizes) < len(box.prizes):
+            changes: dict[str, Any] = {"prizes": prizes}
+            if all(prize.kind in BLANKS for prize in prizes):
+                # 没有奖品了：先关闭，等管理员重新设置
+                changes = {"prizes": DEFAULT_BLIND_BOX_CONFIG.prizes, "enabled": False}
+            await config.set_settings(
+                config.KEY_BLIND_BOX, box.model_copy(update=changes).model_dump_json()
+            )
+        quiz_ids = config.read_group(GAMES)["quiz_server_ids"]
+        remaining = [quiz_id for quiz_id in quiz_ids if quiz_id != server_id]
+        # 清空表示使用全部服务器，因此只剩它一个时保留
+        if remaining and len(remaining) < len(quiz_ids):
+            await config.save_group(GAMES, {"quiz_server_ids": remaining})

@@ -219,19 +219,19 @@ class LotteryRepository:
             )
         ).all()
 
-    async def fail_interrupted(self, detail: str) -> int:
-        """把发放到一半时中断的奖品标为失败，返回数量。"""
-        ids = (
+    async def fail_interrupted(self, detail: str) -> Sequence[int]:
+        """把发放到一半时中断的奖品标为失败，返回每份奖品所属的抽奖。"""
+        lottery_ids = (
             await self.session.scalars(
                 update(LotteryWinner)
                 .where(LotteryWinner.status == PrizeStatus.DELIVERING)
                 .values(status=PrizeStatus.FAILED, detail=detail)
-                .returning(LotteryWinner.id)
+                .returning(LotteryWinner.lottery_id)
                 .execution_options(synchronize_session=False)
             )
         ).all()
         await self.session.commit()
-        return len(ids)
+        return lottery_ids
 
     async def update_winner(
         self,

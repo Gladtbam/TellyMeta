@@ -9,7 +9,8 @@ import StatGrid from '@/components/StatGrid.vue'
 import StateView from '@/components/StateView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useAction } from '@/lib/action'
-import { showDialog, showResult } from '@/lib/feedback'
+import { showPrizeCode } from '@/lib/credentials'
+import { showResult } from '@/lib/feedback'
 import { formatShortDateTime } from '@/lib/format'
 import { BLIND_BOX_STATUS } from '@/lib/giveaways'
 import { createResource } from '@/lib/resource'
@@ -36,10 +37,10 @@ const describe = (box: BlindBox) =>
 const { busy, run } = useAction()
 const showCode = (box: BlindBox) =>
   run(`code-${box.id}`, async () => {
-    const { code, message } = await call('get', '/api/miniapp/blind_boxes/{box_id}/code', {
+    const prize = await call('get', '/api/miniapp/blind_boxes/{box_id}/code', {
       path: { box_id: box.id },
     })
-    await showDialog(`${code}\n\n${message}`, { title: box.label, copyText: code })
+    await showPrizeCode(box.label, prize)
   })
 const handleFailure = (boxId: number, action: 'retry' | 'delivered') =>
   run(`${action}-${boxId}`, async () => {

@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import time
+from typing import Annotated
 from urllib.parse import parse_qsl
 
 from fastapi import Depends, Header, HTTPException, Request
@@ -12,7 +13,9 @@ from core.config import get_settings
 from core.database import get_db
 from core.telegram_manager import TelethonClientWarper
 from repositories.media_repo import MediaRepository
+from repositories.verification_repo import VerificationRepository
 from routes.dependencies import get_telethon_client
+from services.group_members import resolve_tg_display_name
 
 settings = get_settings()
 
@@ -85,8 +88,9 @@ async def get_current_user_id(x_telegram_init_data: str = Header(...)) -> int:
 async def require_group_member(
     user_id: int = Depends(get_current_user_id),
     client: TelethonClientWarper = Depends(get_telethon_client),
+    session: AsyncSession = Depends(get_db),
 ) -> int:
-    """验证当前用户属于主 Telegram 群组成员，否则拒绝成员自助操作。"""
+    """验证当前用户是主群成员且已通过入群验证，否则拒绝成员自助操作。"""
     try:
         participant = await client.get_participant(user_id)
     except (errors.RPCError, ConnectionError, TimeoutError, ValueError) as e:
@@ -98,6 +102,9 @@ async def require_group_member(
         raise HTTPException(
             status_code=403, detail="您当前不在主群组中，无法使用自助服务"
         )
+    # 不能以是否禁言判断：被管理员禁言的成员仍可管理自己的账号
+    if await VerificationRepository(session).is_unverified_member(user_id):
+        raise HTTPException(status_code=403, detail="请先完成入群验证")
     return user_id
 
 
@@ -127,3 +134,14 @@ async def validate_admin_access(
         raise HTTPException(status_code=403, detail="未授权: 需要管理员权限")
 
     return user_id
+
+
+async def get_operator_name(
+    request: Request, admin_id: int = Depends(validate_admin_access)
+) -> str:
+    """执行操作的管理员的显示名称，用于通知与操作记录。"""
+    return await resolve_tg_display_name(request.app, admin_id) or "管理员"
+
+
+# 只允许管理员调用，并取得其显示名称
+Operator = Annotated[str, Depends(get_operator_name)]

@@ -86,7 +86,7 @@ const remove = () =>
     const confirmed = await confirmDialog({
       title: `删除 ${props.server.name}？`,
       message:
-        'Bot 中与这台服务器有关的账号绑定、媒体库绑定和通知设置会一并删除，无法恢复。服务器上的账号和文件不受影响。',
+        'Bot 中与这台服务器有关的账号绑定、媒体库绑定和通知设置会一并删除，无法恢复；还没处理的求片会关闭并退回积分。服务器上的账号和文件不受影响。',
       confirmText: '删除服务器',
       danger: true,
     })

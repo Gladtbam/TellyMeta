@@ -60,12 +60,19 @@ class RedPacketRepository:
         return None
 
     async def sum_sent_since(self, user_id: int, since: datetime) -> int:
-        """统计成员用自己的积分发出的总数，不含已退回的部分。"""
+        """统计成员用自己的积分发出的总数。
+
+        发到群里后提前结束的也算全额，否则可以反复发出、结束来刷屏；没能发出的不算。
+        """
         total = await self.session.scalar(
             select(
                 func.sum(
                     case(
-                        (RedPacket.status.in_(_KEPT), RedPacket.total_points),
+                        (
+                            RedPacket.status.in_(_KEPT)
+                            | RedPacket.message_id.is_not(None),
+                            RedPacket.total_points,
+                        ),
                         else_=RedPacket.claimed_points,
                     )
                 )

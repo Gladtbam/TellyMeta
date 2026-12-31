@@ -2,7 +2,9 @@
 
 import sqlite3
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from apscheduler.jobstores.memory import MemoryJobStore
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
@@ -90,6 +92,30 @@ def resolve_job_store_url(database_url: str) -> str:
         make_url(sync_url)
         .set(database=str(jobs_db))
         .render_as_string(hide_password=False)
+    )
+
+
+def schedule_once(
+    app: Any, job_id: str, func: str, run_date: datetime, *args: Any
+) -> None:
+    """登记只保存在内存中的单次任务，取代同名任务；重启后由各功能的启动恢复重新登记。
+
+    Args:
+        app: 应用实例，作为任务的第一个参数。
+        job_id: 任务 ID。
+        func: 任务函数的位置，例如 ``jobs.games:run_game_round_timeout``。
+        run_date: 执行时间；已经过去时立即执行。
+        args: 传给任务的其余参数。
+    """
+    app.state.scheduler.add_job(
+        func,
+        "date",
+        run_date=run_date,
+        args=[app, *args],
+        id=job_id,
+        replace_existing=True,
+        jobstore="memory",
+        misfire_grace_time=None,
     )
 
 

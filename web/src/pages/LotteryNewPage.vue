@@ -10,9 +10,10 @@ import NumberField from '@/components/NumberField.vue'
 import SelectField from '@/components/SelectField.vue'
 import TextField from '@/components/TextField.vue'
 import { showResult } from '@/lib/feedback'
+import { maxLength } from '@/lib/fieldError'
 import { useForm } from '@/lib/form'
 import { hoursLaterInput } from '@/lib/format'
-import { AUDIENCES, maxLength, needsAccount, needsServer, PRIZE_KINDS, useCodeServers } from '@/lib/giveaways'
+import { AUDIENCES, needsAccount, needsServer, PRIZE_KINDS, useCodeServers } from '@/lib/giveaways'
 
 const MAX_PRIZES = 10
 
@@ -44,6 +45,7 @@ const state = useForm(
   },
   async ({ prizes, max_entrants, draw_at, ...form }) => {
     const created = await call('post', '/api/miniapp/lotteries', {
+      idempotent: true,
       body: {
         ...form,
         audience: audience.value,

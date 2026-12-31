@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, watch } from 'vue'
+import { computed } from 'vue'
 import { call } from '@/api/client'
 import type { LotteryWinner } from '@/api/types'
 import AppCell from '@/components/AppCell.vue'
@@ -11,30 +11,22 @@ import { useAction } from '@/lib/action'
 import { confirmDialog, showResult } from '@/lib/feedback'
 import { formatDateTime } from '@/lib/format'
 import { AUDIENCES, LOTTERY_STATUS } from '@/lib/giveaways'
-import { createResource } from '@/lib/resource'
+import { createResource, useAutoRefresh } from '@/lib/resource'
 import { openLink } from '@/lib/telegram'
 
 const props = defineProps<{ lotteryId: number }>()
-const {
-  data: lottery,
-  error,
-  loading,
-  load,
-} = createResource(() =>
+const resource = createResource(() =>
   call('get', '/api/miniapp/lotteries/{lottery_id}', { path: { lottery_id: props.lotteryId } }),
 )
+const { data: lottery, error, loading, load } = resource
+// 开奖与发奖在后台进行，完成前定时刷新
+useAutoRefresh(
+  resource,
+  ({ status, winners }) =>
+    status === 'drawing' || winners.some((winner) => winner.status === 'pending' || winner.status === 'delivering'),
+  2000,
+)
 void load()
-
-/** 开奖与发奖在后台进行，完成前定时刷新。 */
-let timer = 0
-watch(lottery, (data) => {
-  window.clearTimeout(timer)
-  const isBusy =
-    data?.status === 'drawing' ||
-    data?.winners.some(({ status }) => status === 'pending' || status === 'delivering')
-  if (isBusy) timer = window.setTimeout(load, 2000)
-})
-onScopeDispose(() => window.clearTimeout(timer))
 
 const audience = computed(() => AUDIENCES.find(({ value }) => value === lottery.value?.audience)?.label)
 const drawRule = computed(() => {

@@ -4,7 +4,6 @@ import json
 import re
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
-from typing import Any
 
 import httpx2
 import pytest
@@ -16,31 +15,24 @@ import main
 from core.database import async_session
 from core.static_files import mount_miniapp
 from models.orm import ServerInstance
-from routes.giveaways_api import router as giveaways_router
-from routes.member_services_api import router as member_services_router
-from routes.miniapp_api import router as miniapp_router
+from routes.registry import MINIAPP_ROUTERS
 from routes.request_guard import MAX_API_BODY_BYTES
-from routes.settings_api import router as settings_router
 from tests.support import AppEnv, login, sign_init_data
 
 ADMIN_URL = "/api/settings/system"
 
 
-def endpoints(router: Any) -> Iterator[tuple[str, str]]:
-    """列出路由器内的全部接口，路径参数统一替换为 1。"""
-    for route in router.routes:
-        if isinstance(route, APIRoute):
+def endpoints(prefix: str) -> Iterator[tuple[str, str]]:
+    """列出以 ``prefix`` 开头的全部接口，路径参数统一替换为 1。"""
+    for route in (route for router in MINIAPP_ROUTERS for route in router.routes):
+        if isinstance(route, APIRoute) and route.path.startswith(prefix):
             path = re.sub(r"\{[^}]+\}", "1", route.path)
             for method in sorted(route.methods or ()):
                 yield method, path
 
 
-SETTINGS_ENDPOINTS = list(endpoints(settings_router))
-MINIAPP_ENDPOINTS = [
-    *endpoints(miniapp_router),
-    *endpoints(member_services_router),
-    *endpoints(giveaways_router),
-]
+SETTINGS_ENDPOINTS = list(endpoints("/api/settings"))
+MINIAPP_ENDPOINTS = list(endpoints("/api/miniapp"))
 
 
 @pytest.fixture

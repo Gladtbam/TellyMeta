@@ -33,11 +33,13 @@ from models.orm import (
     RedPacketClaim,
     ScoreReason,
     ScoreRecord,
+    ServerInstance,
     TelegramUser,
 )
 from repositories.config_repo import ConfigRepository
 from repositories.lottery_repo import LotteryRepository
 from repositories.red_packet_repo import RedPacketRepository
+from repositories.score_repo import ScoreRepository
 from services.giveaways import common
 from services.giveaways.lotteries import LotteryService
 from services.giveaways.prizes import INTERRUPTED
@@ -175,24 +177,35 @@ async def test_member_limits(group: AppEnv):
     assert (await send(group)).success
     assert "额度不够" in (await send(group, total_points=21)).message
     assert await scores(SENDER) == [70]
-    # 退回的积分不占用当天的额度
+    # 提前结束会退回积分，但仍占用当天的额度，否则可以反复发出、结束来刷屏
     assert (await close(group, SENDER)).success
-    assert (await send(group, total_points=50)).success
-    assert await scores(SENDER) == [50]
+    assert await scores(SENDER) == [100]
+    assert "额度不够" in (await send(group, total_points=21)).message
+    assert (await send(group, total_points=20)).success
     # 管理员不受限制
     assert (await send(group, ADMIN, total_points=100, shares=1)).success
 
 
 @pytest.mark.parametrize(
-    "note", ["看 https://a.test", "t.me/abc", "加 @someone", "买粉丝"]
+    "note",
+    [
+        "看 https://a.test",
+        "t.me/abc",
+        "加 @someone",
+        "买粉丝",
+        "访问spam.com领取",
+        "SHOP.Example.xyz",
+        "tg://resolve?domain=x",
+    ],
 )
 async def test_notes_cannot_bypass_group_rules(group: AppEnv, note: str):
     await configure(group, red_packet_members_can_send=True)
     async with async_session() as session:
         repo = ConfigRepository(session)
-        await repo.set_settings(repo.KEY_BLOCKED_KEYWORDS, "买粉")
+        await repo.set_settings("moderation:blocked_keywords", "买粉")
     assert not (await send(group, note=note)).success
     assert await scores(SENDER) == [100]
+    assert (await send(group, note="祝大家 2.0 时代...happy!")).success
 
 
 async def test_everyone_gets_one_share(group: AppEnv):
@@ -218,6 +231,19 @@ async def test_everyone_gets_one_share(group: AppEnv):
     assert "已抢完" in text
     assert "👑" in text
     assert buttons is None
+
+
+async def test_double_click_reports_the_share(
+    group: AppEnv, monkeypatch: pytest.MonkeyPatch
+):
+    """两次点击同时进行时，后完成的那次也应告知抢到多少。"""
+    assert (await send(group, ADMIN, shares=1)).success
+    monkeypatch.setattr(
+        RedPacketRepository, "find_claim", late := AsyncMock(side_effect=[None, None])
+    )
+    assert (await claim(group, 100)).success
+    late.side_effect = [None, await fetch(RedPacketClaim, (1, 100))]
+    assert "您已经抢过了，抢到 30 积分" in (await claim(group, 100)).message
 
 
 async def test_expiry_returns_the_rest_once(group: AppEnv):
@@ -609,6 +635,7 @@ async def test_half_delivered_prizes_wait_for_an_admin(
     await group.settle()
     winner = await fetch(LotteryWinner, winner.id)
     assert (winner.status, winner.detail) == (PrizeStatus.FAILED, INTERRUPTED)
+    assert "没有发放成功" in dms[ADMIN][-1], "要告诉发起者去核对"
     assert (await fetch_all(MediaUser))[0].expires_at == granted
 
     path = f"/api/miniapp/lottery_prizes/{winner.id}"
@@ -621,6 +648,50 @@ async def test_half_delivered_prizes_wait_for_an_admin(
         again = await api.post(f"{path}/{action}", headers=login(ADMIN))
         assert again.status_code == 400
     assert (await fetch_all(MediaUser))[0].expires_at == granted + timedelta(days=7)
+
+
+async def test_one_failure_does_not_stop_the_others(
+    group: AppEnv, dms: Dms, monkeypatch: pytest.MonkeyPatch
+):
+    await create(group, POINTS | {"quantity": 3})
+    await join_all(group)
+    pay = ScoreRepository.change
+    broken: list[int] = []
+
+    async def change(self: Any, user_id: int, *args: Any, **kwargs: Any) -> Any:
+        if not broken or user_id in broken:
+            broken.append(user_id)
+            raise RuntimeError("database is locked")
+        return await pay(self, user_id, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ScoreRepository, "change", change)
+        winners = await draw(group)
+    states = {winner.user_id: winner.status for winner in winners}
+    [failed] = {*broken}
+    assert states.pop(failed) == PrizeStatus.FAILED
+    assert set(states.values()) == {PrizeStatus.DELIVERED}
+    assert "没有发放成功" in dms[ADMIN][0]
+    [winner_id] = [item.id for item in winners if item.user_id == failed]
+    async with async_session() as session:
+        assert (await LotteryService(group.app, session).retry_prize(winner_id)).success
+    assert await scores(*states, failed) == [150] * 3
+
+
+async def test_leftover_prizes_are_reported(group: AppEnv, dms: Dms):
+    """没有人能领的奖品不会抽出，要让发起者知道，否则像是凭空消失。"""
+    server_id, _ = await group.add_media_server("emby")
+    await group.add_account(100, server_id, "m")
+    extend = {"kind": "extend", "amount": 7, "quantity": 2}
+    await create(group, extend, POINTS, audience="media")
+    await join(group, 100)
+    async with async_session() as session:
+        await session.execute(update(ServerInstance).values(is_enabled=False))
+        await session.commit()
+    assert len(await draw(group)) <= 1
+    [report] = dms[ADMIN]
+    assert "没有抽出" in report
+    assert "× 2" in report
 
 
 async def test_failed_prize_is_reported(group: AppEnv, dms: Dms):

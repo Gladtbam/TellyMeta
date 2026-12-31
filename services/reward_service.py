@@ -26,6 +26,7 @@ from core.economy_policy import (
     traffic_target_tier,
 )
 from core.media_utils import get_account_lock
+from core.telegram_message import TelegramMessage
 from core.time_utils import format_local, utc_now
 from models.nginx import format_traffic_bytes
 from models.orm import (
@@ -40,7 +41,7 @@ from repositories.media_repo import MediaRepository
 from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
 from services.external_accounts import (
-    compute_external_disabled_state,
+    must_stay_disabled,
     sync_external_disabled_state,
 )
 from services.job_schedule import (
@@ -137,6 +138,21 @@ class GrantedReward:
     upstream_error: bool = False
 
 
+def render_code_message(
+    title: str, server_name: str, code_type: str, code: str, expires_at: datetime
+) -> str:
+    """私聊发送激活码的消息；激活码不得出现在群里或站内通知中。"""
+    code_name = "注册码" if code_type == "signup" else "续期码"
+    expiry = format_local(expires_at, "%Y-%m-%d")
+    return TelegramMessage.render_markdown(t"""\
+        🎁 **{title}·{code_name}！**
+        服务器: {server_name}
+        类型: {code_name}
+        代码: `{code}`
+        有效期至: {expiry}
+        请妥善保管！""")
+
+
 class CommunityRewardService:
     """通用四类真实资产资格评估与发奖服务。
 
@@ -201,7 +217,7 @@ class CommunityRewardService:
         if not active_options:
             return False
 
-        points_enabled = await self.config_repo.is_points_enabled()
+        points_enabled = self.config_repo.is_points_enabled()
         if (
             any(
                 opt.category == LuckyRewardCategory.POINTS
@@ -221,7 +237,7 @@ class CommunityRewardService:
         if not media_servers:
             return False
 
-        global_traffic_on = await self.config_repo.is_traffic_enabled()
+        global_traffic_on = self.config_repo.is_traffic_enabled()
         for opt in active_options:
             if opt.category == LuckyRewardCategory.CODE:
                 if opt.code_type == "signup" and any(
@@ -271,7 +287,7 @@ class CommunityRewardService:
         else:
             resolved_pairs = list(target_pairs)
 
-        points_enabled = await self.config_repo.is_points_enabled()
+        points_enabled = self.config_repo.is_points_enabled()
         enabled_servers = await self.server_repo.get_all_enabled()
         enabled_media_servers: dict[int, ServerInstance] = {
             int(s.id): s
@@ -289,8 +305,8 @@ class CommunityRewardService:
             and sid not in registered_server_ids
         ]
 
-        global_traffic_on = await self.config_repo.is_traffic_enabled()
-        policy_cfg = await self.config_repo.get_policy_config()
+        global_traffic_on = self.config_repo.is_traffic_enabled()
+        policy_cfg = self.config_repo.get_policy_config()
         renew_advance_days = int(policy_cfg["account_renew_advance_days"])
 
         has_potential_traffic = any(
@@ -321,12 +337,7 @@ class CommunityRewardService:
             # 若账号仅因过期封禁且需外部解封，必须保证所属服务器客户端已连接才纳入直接延寿候选
             needs_external_unban = bool(
                 mu.is_banned or mu.delete_at is not None
-            ) and not compute_external_disabled_state(
-                is_banned=False,
-                is_traffic_suspended=bool(mu.is_traffic_suspended),
-                is_security_locked=mu.is_security_locked,
-                is_admin_suspended=bool(mu.is_admin_suspended),
-            )
+            ) and not must_stay_disabled(mu, lifting="is_banned")
             if not needs_external_unban or sid in self.media_clients:
                 extend_targets.append(
                     (uid, sid, mu.expires_at, bool(mu.is_banned), srv_name)
@@ -361,7 +372,7 @@ class CommunityRewardService:
         label: str = "积分奖励",
     ) -> GrantedReward | None:
         """为小游戏获奖者增加社区积分（仅在全局积分启用且分值 > 0 时生效）。"""
-        if amount <= 0 or not await self.config_repo.is_points_enabled():
+        if amount <= 0 or not self.config_repo.is_points_enabled():
             return None
         await self.telegram_repo.update_score(
             user_id, int(amount), reason=ScoreReason.GAME, detail=label
@@ -483,12 +494,7 @@ class CommunityRewardService:
                 media_id = str(fresh_mu.media_id)
                 media_name = str(fresh_mu.media_name)
                 # 仅当清除过期封禁且账号无其他禁用原因时才解封外部账户（ADR-0002）
-                keep_disabled = compute_external_disabled_state(
-                    is_banned=False,
-                    is_traffic_suspended=bool(fresh_mu.is_traffic_suspended),
-                    is_security_locked=fresh_mu.is_security_locked,
-                    is_admin_suspended=bool(fresh_mu.is_admin_suspended),
-                )
+                keep_disabled = must_stay_disabled(fresh_mu, lifting="is_banned")
                 if (
                     fresh_mu.is_banned or fresh_mu.delete_at is not None
                 ) and not keep_disabled:
@@ -578,7 +584,7 @@ class CommunityRewardService:
                 await self.media_repo.end_clean_read_tx()
                 fresh_mu = await self.media_repo.get_by_id(uid, sid, fresh=True)
                 fresh_srv = await self.server_repo.get_by_id(sid, fresh=True)
-                global_traffic_on = await self.config_repo.is_traffic_enabled()
+                global_traffic_on = self.config_repo.is_traffic_enabled()
                 if fresh_mu is None or not is_traffic_quota_limited(
                     global_traffic_on, fresh_srv
                 ):

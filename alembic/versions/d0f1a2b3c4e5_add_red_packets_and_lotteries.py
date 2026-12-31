@@ -165,7 +165,15 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """移除红包与抽奖的全部记录。"""
+    """移除红包与抽奖的全部记录；旧版本不认识这些积分明细，改记为管理员调整。"""
+    op.execute(
+        sa.text(
+            "UPDATE score_records SET detail = substr("
+            "CASE reason WHEN 'lottery' THEN '抽奖 ' ELSE '红包 ' END || detail, 1, 256"
+            "), reason = 'admin' "
+            "WHERE reason IN ('red_packet', 'red_packet_send', 'lottery')"
+        )
+    )
     op.drop_table("lottery_winners")
     op.drop_table("lottery_entries")
     op.drop_table("lottery_prizes")

@@ -213,3 +213,50 @@ def test_startup_registers_everything(package: str, decorator: str):
     assert len(registering) >= 3
     assert registering <= IMPORTS[package]
     assert package in IMPORTS["bootstrap.lifespan"]
+
+
+def _code_lines(function: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    """函数的行数，不含文档字符串。"""
+    documentation = ast.get_docstring(function, clean=False)
+    total = (function.end_lineno or 0) - function.lineno + 1
+    return total - (documentation.count("\n") + 1 if documentation else 0)
+
+
+@pytest.mark.parametrize(("package", "limit"), [("routes", 90), ("", 200)])
+def test_functions_stay_readable(package: str, limit: int):
+    """接口只解析请求并调用服务；其他过长的函数也应当拆开。"""
+    too_long = {
+        f"{name}.{node.name}": lines
+        for name, tree in MODULES.items()
+        if name.startswith(package)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and (lines := _code_lines(node)) > limit
+    }
+    assert not too_long
+
+
+def test_routes_leave_unexpected_errors_to_the_shared_handler():
+    """接口不自行捕获所有异常，否则程序错误会以英文原文显示给用户。"""
+    offenders = {
+        name
+        for name, tree in MODULES.items()
+        if name.startswith("routes.")
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ExceptHandler)
+        and (node.type is None or ast.unparse(node.type) == "Exception")
+    }
+    assert not offenders
+
+
+def test_every_miniapp_router_is_registered():
+    """没有在 routes.registry 登记的接口不会生效，也不会生成前端类型。"""
+    routers = {
+        name
+        for name, tree in MODULES.items()
+        if name.startswith("routes.") and "/api/" in ast.unparse(tree)
+        for node in tree.body
+        if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "router"
+    }
+    assert len(routers) >= 10
+    assert routers <= IMPORTS["routes.registry"]

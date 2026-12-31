@@ -22,7 +22,21 @@
 | `core/` | 配置、数据库连接、加密、时间等基础设施 |
 
 * 分层、循环导入与查询位置由 `tests/test_architecture.py` 自动检查。新建顶层目录时，需要在其中登记所属的层。
+* 接口不自行捕获所有异常：业务上的失败返回 `Result` 或抛出 `ApiError`，连接外部服务器失败与其他意外错误由 `core/errors.py` 统一处理。
 * 持久化的定时任务以 `模块:函数` 的形式存入数据库。移动或改名这些函数时，必须在原位置保留可导入的旧名称，否则升级后任务会被调度器删除。
+
+## 常见改动从哪里开始
+
+| 要做的事 | 位置 |
+| :--- | :--- |
+| 新增设置项 | `repositories/settings_schema.py` 中加一行，读取、保存和默认值都以它为准。键名发布后不能修改，并要登记到 `tests/test_settings_safety.py` |
+| 新增接口 | 在 `routes/` 中编写，新文件要登记到 `routes/registry.py`，再重新生成前端类型 |
+| 会扣积分或发放奖励的接口 | 使用 `routes/idempotency.py`，网络重试时不会重复执行 |
+| 新增定时任务 | 在 `jobs/` 中编写，用 `jobs/session.py` 打开数据库会话 |
+| 处理 Emby、Jellyfin 的新事件 | `workers/media_events.py`，两种服务器先整理成相同的内容再处理 |
+| 通知的内容与去向 | 内容在 `services/notification_renderer/`，管理员看到和修改的路由在 `services/notification_route_service.py` |
+| 用户资料与首页入口 | `services/user_profile.py`，成员首页、管理员的用户卡片和 `/info` 共用 |
+| 群内置顶公告 | `services/pinned_announcement.py`，限时折扣与开放注册共用 |
 
 ## 实现要点
 

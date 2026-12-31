@@ -5,10 +5,11 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
 from core.database import async_session
 from core.time_utils import utc_now
-from models.orm import GameType
+from models.orm import GameAwardRecord, GameRound, GameType, TelegramUser
 from repositories.config_repo import ConfigRepository
 from repositories.game_repo import GameRepository
 from services.game_service import GameService
@@ -178,3 +179,29 @@ async def test_new_range_applies_from_the_next_round(games: AppEnv, api: Any):
         await player.say(FIRST, "60")
         await player.say(THIRD, str(bomb))
         assert (await player.awards())[FIRST] == expected
+
+
+async def test_leaving_the_group_keeps_the_award_records(env: AppEnv):
+    """离群会删除成员资料；获奖记录若一并删除，重新入群就能清零当天的次数。"""
+    await env.add_user(9)
+    async with async_session() as session:
+        now = utc_now()
+        game = GameRound(
+            game_type="chest", chat_id=-1, status="settled", expires_at=now
+        )
+        session.add(game)
+        await session.flush()
+        session.add(
+            GameAwardRecord(
+                round_id=game.id,
+                user_id=9,
+                reward_category="points",
+                reward_summary="5 积分",
+            )
+        )
+        await session.commit()
+        await session.delete(await session.get(TelegramUser, 9))
+        await session.commit()
+    async with async_session() as session:
+        [record] = await session.scalars(select(GameAwardRecord))
+        assert record.user_id == 9

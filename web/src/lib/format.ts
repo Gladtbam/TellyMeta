@@ -81,10 +81,13 @@ export function hoursLaterInput(hours: number): string {
   return timestampToLocalInput(seconds)
 }
 
-/** 解析以逗号、空白或换行分隔的正整数列表。 */
-export function parseIdList(raw: string): number[] {
-  return raw
-    .split(/[,，\s]+/)
-    .map((part) => Number.parseInt(part, 10))
-    .filter((id) => Number.isInteger(id) && id > 0)
+const splitIds = (raw: string) => raw.split(/[,，、;；\s]+/).filter(Boolean)
+
+/** 解析以逗号、空白或换行分隔的正整数列表；先用 `checkIdList` 确认格式。 */
+export const parseIdList = (raw: string): number[] => splitIds(raw).map(Number)
+
+/** 指出列表中不是正整数的内容，空字符串表示全部有效。 */
+export function checkIdList(raw: string): string {
+  const invalid = splitIds(raw).find((part) => !/^[1-9]\d*$/.test(part))
+  return invalid ? `「${invalid}」不是有效的 ID，只能填写正整数` : ''
 }

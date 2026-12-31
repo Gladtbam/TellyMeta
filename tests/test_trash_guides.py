@@ -1477,7 +1477,8 @@ async def test_unsupported_guide_is_reported_once_until_it_recovers(
         await check_for_updates(sync.env.app)
     # 重启后内存中的状态会丢失
     sync.env.app.state.trash_guides = GuideStore()
-    ConfigRepository.cache.clear()
+    async with async_session() as session:
+        await ConfigRepository.load_all_to_cache(session)
     await check_for_updates(sync.env.app)
     [sent] = sync.env.notifications
     assert isinstance(sent.payload, TrashGuidesUnsupportedPayload)
@@ -1582,3 +1583,114 @@ async def test_endpoints_are_for_admins_and_arr_servers_only(sync: Sync) -> None
     arr.down = True
     page = await sync.ok("GET", f"/servers/{server_id}/trash")
     assert page["server_error"] == "无法连接服务器"
+
+
+def _answer(sync: Sync, server_id: int, **response: Any) -> None:
+    """让服务器对任何请求都返回指定内容，例如反向代理的登录页。"""
+    sync.env.app.state.radarr_clients[server_id]._client = httpx2.AsyncClient(
+        base_url="http://arr.test",
+        transport=httpx2.MockTransport(lambda _: httpx2.Response(200, **response)),
+    )
+
+
+@pytest.mark.parametrize(
+    "response", [{"text": "<html>login</html>"}, {"content": b""}, {"json": {"a": 1}}]
+)
+async def test_unrecognized_answers(sync: Sync, response: dict[str, Any]):
+    broken, _ = await sync.add_server()
+    healthy, _ = await sync.add_server()
+    for server_id in (broken, healthy):
+        profile_id = sync.servers[server_id].add_profile("mine")
+        await sync.save(server_id, profiles=[_choose(profile_id)])
+        await sync.apply_ok(server_id)
+    _answer(sync, broken, **response)
+
+    page = await sync.ok("GET", f"/servers/{broken}/trash")
+    assert "无法识别" in page["server_error"]
+    refused = await sync.call("POST", f"/servers/{broken}/trash/preview")
+    assert (refused.status_code, "无法识别" in refused.text) == (502, True)
+
+    # 每日检查不受影响，另一台照常通知
+    sync.github.publish(
+        {f"{RADARR}/cf/tier.json": _format("cf-tier", "Tier 1", default=777)}
+    )
+    await check_for_updates(sync.env.app)
+    [note] = sync.env.notified("TrashGuidesUpdatePayload")
+    assert [text.split("：")[0] for text in note.payload.servers] == ["radarr1"]
+
+
+async def test_unexpected_error_does_not_stop_the_daily_check(
+    sync: Sync, monkeypatch: pytest.MonkeyPatch
+):
+    for _ in range(2):
+        server_id, fake = await sync.add_server()
+        await sync.save(server_id, profiles=[_choose(fake.add_profile("mine"))])
+        await sync.apply_ok(server_id)
+    build = service_module.build_plan
+    calls: list[int] = []
+
+    def fail_once(*args: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            raise KeyError("formatItems")
+        return build(*args)
+
+    sync.github.publish(
+        {f"{RADARR}/cf/tier.json": _format("cf-tier", "Tier 1", default=777)}
+    )
+    monkeypatch.setattr(service_module, "build_plan", fail_once)
+    await check_for_updates(sync.env.app)
+    assert len(sync.env.notified("TrashGuidesUpdatePayload")) == 1
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+async def test_backup_follows_a_new_address(sync: Sync, replaced: bool):
+    """只更换地址时仍是同一台服务器，之前的备份必须保留，否则会被同步后的状态覆盖。"""
+    server_id, fake = await sync.add_server()
+    profile_id = fake.add_profile("mine")
+    before = copy.deepcopy(fake.profiles[profile_id])
+    await sync.save(server_id, profiles=[_choose(profile_id)])
+    await sync.apply_ok(server_id)
+    async with async_session() as session:
+        server = await session.get(ServerInstance, server_id)
+        assert server is not None
+        key = "another-server" if replaced else server.api_key
+    body = {"url": "https://radarr.example.com", "api_key": key}
+    client = sync.env.app.state.radarr_clients.pop(server_id)
+    await sync.ok("PATCH", f"/servers/{server_id}", body)
+    sync.env.app.state.radarr_clients[server_id] = client
+    page = await sync.ok("GET", f"/servers/{server_id}/trash")
+    assert page["can_restore"] is not replaced
+    if replaced:
+        return
+    await sync.update_guide(
+        {f"{RADARR}/cf/tier.json": _format("cf-tier", "Tier 1", default=101)}
+    )
+    await sync.apply_ok(server_id)
+    await sync.ok("POST", f"/servers/{server_id}/trash/restore")
+    after = fake.profiles[profile_id]
+    assert (after["cutoff"], after["items"]) == (before["cutoff"], before["items"])
+    assert fake.scores(profile_id) == {}
+
+
+async def test_rename_followed_by_a_failure(sync: Sync):
+    """改名后其余写入失败，再取消选择时，改了名的格式仍应归零。"""
+    server_id, fake = await sync.add_server()
+    profile_id = fake.add_profile("mine")
+
+    def choose(*formats: str) -> dict[str, Any]:
+        return {"profiles": [_choose(profile_id, "", extra_formats=[*formats])]}
+
+    await sync.save(server_id, **choose("cf-tier", "cf-hdr"))
+    await sync.apply_ok(server_id)
+    await sync.update_guide(
+        {f"{RADARR}/cf/tier.json": _format("cf-tier", "Tier One", default=100)}
+    )
+    await sync.save(server_id, **choose("cf-tier", "cf-hdr", "cf-lq"))
+    fake.fail_after = len(fake.writes) + 1
+    assert (await sync.apply(server_id)).status_code == 502
+    fake.fail_after = None
+    await sync.save(server_id, **choose("cf-hdr"))
+    await sync.apply_ok(server_id)
+    assert "Tier One" in fake.format_names()
+    assert fake.scores(profile_id) == {"HDR": 500}

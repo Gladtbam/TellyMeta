@@ -1,5 +1,6 @@
 """统一 HTTP 错误定义与异常处理器"""
 
+import httpx2
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -93,6 +94,32 @@ def register_exception_handlers(app: FastAPI) -> None:
     ) -> JSONResponse:
         return http_error_response(exc)
 
+    @app.exception_handler(httpx2.HTTPError)
+    async def external_error_handler(
+        request: Request, exc: httpx2.HTTPError
+    ) -> JSONResponse:
+        """Emby、Sonarr 等外部服务器没有正常响应。"""
+        logger.warning(
+            "外部服务器请求失败: {} {}: {}", request.method, request.url.path, exc
+        )
+        return JSONResponse(
+            status_code=502,
+            content=build_error_payload(
+                "SERVER_UNREACHABLE", "连接服务器失败，请确认它在线后重试"
+            ),
+        )
+
+    @app.exception_handler(Exception)
+    async def unexpected_error_handler(
+        request: Request, exc: Exception
+    ) -> JSONResponse:
+        """程序出错时只告诉用户稍后重试；详细原因由 Uvicorn 写入日志。"""
+        logger.error("处理请求时出错: {} {}", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content=build_error_payload("INTERNAL_ERROR", "操作失败，请稍后重试"),
+        )
+
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(
         request: Request, exc: RequestValidationError
@@ -102,7 +129,15 @@ def register_exception_handlers(app: FastAPI) -> None:
         logger.error(
             "请求参数校验失败: {} {}: {}", request.method, request.url.path, errors
         )
+        # 请求模型中自定义的校验规则已写明原因，其余是格式错误，正常使用不会遇到
+        reasons = [
+            str(error["ctx"]["error"])
+            for error in exc.errors()
+            if error["type"] == "value_error" and "error" in error.get("ctx", {})
+        ]
         return JSONResponse(
             status_code=422,
-            content=build_error_payload("VALIDATION_ERROR", "请求参数校验失败"),
+            content=build_error_payload(
+                "VALIDATION_ERROR", "；".join(reasons) or "请求参数校验失败"
+            ),
         )

@@ -14,22 +14,38 @@ DATA_DIR = get_data_dir()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 
+_POSTGRES_SCHEMES = (
+    "postgres://",
+    "postgresql://",
+    "postgresql+asyncpg://",
+    "postgresql+psycopg://",
+    "postgresql+psycopg2://",
+)
+
+
+def _use_driver(url: str, driver: str) -> str:
+    """改用指定的 PostgreSQL 驱动；两种驱动的 SSL 参数名不同，但取值相同。"""
+    scheme = next((item for item in _POSTGRES_SCHEMES if url.startswith(item)), None)
+    if scheme is None:
+        return url
+    base, _, query = url.removeprefix(scheme).partition("?")
+    source, target = ("sslmode", "ssl") if driver == "asyncpg" else ("ssl", "sslmode")
+    params = [
+        target + item.removeprefix(source) if item.startswith(f"{source}=") else item
+        for item in query.split("&")
+        if item
+    ]
+    return f"postgresql+{driver}://{base}" + (f"?{'&'.join(params)}" if params else "")
+
+
 def normalize_async_database_url(raw_url: str | None) -> str:
     """规范化异步数据库连接字符串，未配置时默认回退到本地 SQLite"""
     url = (raw_url or "").strip()
     if not url:
         return f"sqlite+aiosqlite:///{DATA_DIR / 'tellymeta.db'}"
-    if url.startswith("postgres://"):
-        return "postgresql+asyncpg://" + url[len("postgres://") :]
-    if url.startswith("postgresql://"):
-        return "postgresql+asyncpg://" + url[len("postgresql://") :]
-    if url.startswith("postgresql+psycopg://"):
-        return "postgresql+asyncpg://" + url[len("postgresql+psycopg://") :]
-    if url.startswith("postgresql+psycopg2://"):
-        return "postgresql+asyncpg://" + url[len("postgresql+psycopg2://") :]
-    if url.startswith("sqlite://") and not url.startswith("sqlite+aiosqlite://"):
-        return "sqlite+aiosqlite://" + url[len("sqlite://") :]
-    return url
+    if url.startswith("sqlite://"):
+        return "sqlite+aiosqlite://" + url.removeprefix("sqlite://")
+    return _use_driver(url, "asyncpg")
 
 
 def is_sqlite_url(url: str) -> bool:
@@ -40,14 +56,8 @@ def is_sqlite_url(url: str) -> bool:
 def get_sync_database_url(url: str) -> str:
     """将异步连接字符串转换为 APScheduler 等组件所需的同步 SQLAlchemy URL"""
     if url.startswith("sqlite+aiosqlite://"):
-        return "sqlite://" + url[len("sqlite+aiosqlite://") :]
-    if url.startswith("postgresql+asyncpg://"):
-        return "postgresql+psycopg://" + url[len("postgresql+asyncpg://") :]
-    if url.startswith("postgres://"):
-        return "postgresql+psycopg://" + url[len("postgres://") :]
-    if url.startswith("postgresql://"):
-        return "postgresql+psycopg://" + url[len("postgresql://") :]
-    return url
+        return "sqlite://" + url.removeprefix("sqlite+aiosqlite://")
+    return _use_driver(url, "psycopg")
 
 
 DATABASE_URL = normalize_async_database_url(get_settings().database_url)

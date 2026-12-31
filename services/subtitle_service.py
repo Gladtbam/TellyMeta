@@ -72,7 +72,9 @@ class SubtitleService:
         self.sonarr_clients: dict[int, SonarrClient] = sonarr_clients
         self.allowance = allowance
         self.writer = SubtitleWriter()
-        self.formats = frozenset(ConfigRepository.get_subtitle_formats())
+        self.formats = frozenset(
+            ConfigRepository.get_subtitle_config()["subtitle_formats"]
+        )
 
     @staticmethod
     def parse_subtitle_zip_filename(file_name: str) -> tuple[str, int] | None:
@@ -96,39 +98,45 @@ class SubtitleService:
             labels.append((arr_id, name))
         return labels
 
+    async def _find_media(
+        self, media_type: str, media_id: int, arr_ids: list[int]
+    ) -> list[tuple[int, SeriesResource | MovieResource]]:
+        """返回收录了该影片的实例。
+
+        Raises:
+            HTTPError: 没有找到，且有实例无法连接，因此不能断定影片不存在。
+        """
+        matches: list[tuple[int, SeriesResource | MovieResource]] = []
+        failure: HTTPError | None = None
+        for arr_id in arr_ids:
+            media: SeriesResource | MovieResource | None = None
+            try:
+                if media_type == "tvdb" and (sonarr := self.sonarr_clients.get(arr_id)):
+                    media = await sonarr.get_series_by_tvdb(media_id)
+                if media_type == "tmdb" and (radarr := self.radarr_clients.get(arr_id)):
+                    media = await radarr.get_movie_by_tmdb(media_id)
+            except HTTPError as exc:
+                failure = exc
+                logger.warning("查询 Arr 实例 {} 失败: {}", arr_id, exc)
+            except ValueError as exc:
+                logger.warning("Arr 实例 {} 返回的内容无法识别: {}", arr_id, exc)
+            if media and media.id:
+                matches.append((arr_id, media))
+        if failure and not matches:
+            raise failure
+        return matches
+
     async def find_matching_arr_targets(
         self, media_server_id: int, media_type: str, media_id: int
     ) -> list[tuple[int, str]]:
         """在媒体服务器已绑定的 Arr 实例中查找匹配外部媒体 ID 的实例列表"""
-        bound_arr_ids = await self._get_bound_arr_ids(media_server_id)
-        if not bound_arr_ids:
+        arr_ids = await self._get_bound_arr_ids(media_server_id)
+        try:
+            matches = await self._find_media(media_type, media_id, arr_ids)
+        except HTTPError:
+            # 处理文件时会再次查询并说明原因
             return []
-
-        matched_ids: list[int] = []
-        if media_type == "tvdb":
-            for arr_id in bound_arr_ids:
-                client = self.sonarr_clients.get(arr_id)
-                if not client:
-                    continue
-                try:
-                    series = await client.get_series_by_tvdb(media_id)
-                    if series and series.id:
-                        matched_ids.append(arr_id)
-                except (HTTPError, ValueError) as e:
-                    logger.warning("查询绑定 Sonarr 实例 {} 失败: {}", arr_id, e)
-        elif media_type == "tmdb":
-            for arr_id in bound_arr_ids:
-                client = self.radarr_clients.get(arr_id)
-                if not client:
-                    continue
-                try:
-                    movie = await client.get_movie_by_tmdb(media_id)
-                    if movie and movie.id:
-                        matched_ids.append(arr_id)
-                except (HTTPError, ValueError) as e:
-                    logger.warning("查询绑定 Radarr 实例 {} 失败: {}", arr_id, e)
-
-        return await self._format_arr_labels(matched_ids)
+        return await self._format_arr_labels([arr_id for arr_id, _ in matches])
 
     async def handle_file_upload(
         self,
@@ -146,7 +154,7 @@ class SubtitleService:
         if self.allowance and (reason := self.allowance.begin()):
             return Result(False, reason)
 
-        # 1. 检查文件名格式（兼容 Telegram 重传时附加的 (1) 等副本后缀）
+        # 检查文件名格式（兼容 Telegram 重传时附加的 (1) 等副本后缀）
         parsed = self.parse_subtitle_zip_filename(file_name)
         if not parsed:
             return Result(
@@ -176,13 +184,16 @@ class SubtitleService:
                 await self.upload_repo.get_by_user(user_id),
                 can_replace_any=self.allowance is not None and self.allowance.is_admin,
             )
-            # 2. 根据类型分发处理
-            handle = self._handle_series if media_type == "tvdb" else self._handle_movie
-            result = await handle(
-                user_id, media_id, file_path, bound_arr_ids, target_arr_id
+            result = await self._write_subtitles(
+                media_type, media_id, file_path, bound_arr_ids, target_arr_id
             )
             await self._remember_uploads(user_id)
             return result
+        except HTTPError as e:
+            # 异常内容带有内网地址，只写入日志
+            logger.warning("上传字幕时无法连接 Arr: {}", e)
+            app = "Sonarr" if media_type == "tvdb" else "Radarr"
+            return Result(False, f"暂时无法连接 {app}，请稍后再试。")
         except (OSError, ValueError, TypeError) as e:
             logger.exception(t"处理字幕时发生系统错误: {e}")
             return Result(False, "处理过程中发生系统错误，请联系管理员查看日志。")
@@ -197,55 +208,67 @@ class SubtitleService:
             # 字幕已经写入，不能因此提示上传失败；只是之后无法自行替换
             logger.error("保存字幕上传记录失败: {}", e)
 
-    async def _handle_series(
+    async def _write_subtitles(
         self,
-        user_id: int,
-        tvdb_id: int,
+        media_type: str,
+        media_id: int,
         zip_path: str,
         bound_arr_ids: list[int],
-        target_arr_id: int | None = None,
+        target_arr_id: int | None,
     ) -> Result:
-        """处理剧集字幕 (仅限已绑定的 Sonarr 实例)"""
-        candidate_ids = [aid for aid in bound_arr_ids if aid in self.sonarr_clients]
-        if not candidate_ids:
-            return Result(
-                False, "该媒体服务器未绑定可用的 Sonarr 实例，无法上传剧集字幕。"
+        """在已绑定的实例中找到影片，再将压缩包中的字幕写到视频旁边。"""
+        if media_type == "tvdb":
+            app, id_name, noun, connected = (
+                "Sonarr",
+                "TVDB",
+                "剧集",
+                self.sonarr_clients,
+            )
+        else:
+            app, id_name, noun, connected = (
+                "Radarr",
+                "TMDB",
+                "电影",
+                self.radarr_clients,
             )
 
+        arr_ids = [arr_id for arr_id in bound_arr_ids if arr_id in connected]
+        if not arr_ids:
+            return Result(
+                False, f"该媒体服务器未绑定可用的 {app} 实例，无法上传{noun}字幕。"
+            )
         if target_arr_id is not None:
-            if target_arr_id not in candidate_ids:
-                return Result(False, "指定的 Sonarr 实例未绑定到该媒体服务器或未连接。")
-            candidate_ids = [target_arr_id]
+            if target_arr_id not in arr_ids:
+                return Result(False, f"指定的 {app} 实例未绑定到该媒体服务器或未连接。")
+            arr_ids = [target_arr_id]
 
-        matches: list[tuple[int, SonarrClient, SeriesResource]] = []
-        for arr_id in candidate_ids:
-            client = self.sonarr_clients[arr_id]
-            try:
-                series = await client.get_series_by_tvdb(tvdb_id)
-                if series and series.id:
-                    matches.append((arr_id, client, series))
-            except (HTTPError, ValueError) as e:
-                logger.warning("查询 Sonarr 实例 {} 失败: {}", arr_id, e)
-                continue
-
+        matches = await self._find_media(media_type, media_id, arr_ids)
         if not matches:
             return Result(
                 False,
-                f"未在该媒体服务器已绑定的 Sonarr 实例中找到 TVDB ID 为 {tvdb_id} 的剧集。",
+                f"未在该媒体服务器已绑定的 {app} 实例中找到 {id_name} ID 为 {media_id} 的{noun}。",
             )
-
         if len(matches) > 1:
-            labels = await self._format_arr_labels([m[0] for m in matches])
+            labels = await self._format_arr_labels([arr_id for arr_id, _ in matches])
             desc = "、".join(f"{name}(ID:{aid})" for aid, name in labels)
             return Result(
                 False,
-                f"多个已绑定的 Sonarr 实例均匹配 TVDB ID {tvdb_id}（{desc}），请先明确目标实例后再处理。",
+                f"多个已绑定的 {app} 实例均匹配 {id_name} ID {media_id}（{desc}），请先明确目标实例后再处理。",
             )
 
-        _, target_client, series = matches[0]
-        assert series.id is not None
+        [(arr_id, media)] = matches
+        if isinstance(media, SeriesResource):
+            return await self._handle_series(
+                self.sonarr_clients[arr_id], media, zip_path
+            )
+        return await self._handle_movie(media, zip_path)
 
-        episodes = await target_client.get_episode_by_series_id(series.id)
+    async def _handle_series(
+        self, client: SonarrClient, series: SeriesResource, zip_path: str
+    ) -> Result:
+        """处理剧集字幕，按 SxxExx 对应到各集的视频文件"""
+        assert series.id is not None
+        episodes = await client.get_episode_by_series_id(series.id)
         if not episodes:
             return Result(False, "未找到该剧集的集数信息。")
 
@@ -299,53 +322,8 @@ class SubtitleService:
 
         return self.writer.write(sub_file_path, new_sub_path)
 
-    async def _handle_movie(
-        self,
-        user_id: int,
-        tmdb_id: int,
-        zip_path: str,
-        bound_arr_ids: list[int],
-        target_arr_id: int | None = None,
-    ) -> Result:
-        """处理电影字幕 (仅限已绑定的 Radarr 实例)"""
-        candidate_ids = [aid for aid in bound_arr_ids if aid in self.radarr_clients]
-        if not candidate_ids:
-            return Result(
-                False, "该媒体服务器未绑定可用的 Radarr 实例，无法上传电影字幕。"
-            )
-
-        if target_arr_id is not None:
-            if target_arr_id not in candidate_ids:
-                return Result(False, "指定的 Radarr 实例未绑定到该媒体服务器或未连接。")
-            candidate_ids = [target_arr_id]
-
-        matches: list[tuple[int, RadarrClient, MovieResource]] = []
-        for arr_id in candidate_ids:
-            client = self.radarr_clients[arr_id]
-            try:
-                movie = await client.get_movie_by_tmdb(tmdb_id)
-                if movie and movie.id:
-                    matches.append((arr_id, client, movie))
-            except (HTTPError, ValueError) as e:
-                logger.warning("查询 Radarr 实例 {} 失败: {}", arr_id, e)
-                continue
-
-        if not matches:
-            return Result(
-                False,
-                f"未在该媒体服务器已绑定的 Radarr 实例中找到 TMDB ID 为 {tmdb_id} 的电影。",
-            )
-
-        if len(matches) > 1:
-            labels = await self._format_arr_labels([m[0] for m in matches])
-            desc = "、".join(f"{name}(ID:{aid})" for aid, name in labels)
-            return Result(
-                False,
-                f"多个已绑定的 Radarr 实例均匹配 TMDB ID {tmdb_id}（{desc}），请先明确目标实例后再处理。",
-            )
-
-        _, _, movie = matches[0]
-
+    async def _handle_movie(self, movie: MovieResource, zip_path: str) -> Result:
+        """处理电影字幕"""
         if not movie.hasFile or not movie.movieFile or not movie.movieFile.path:
             return Result(False, "该电影在库中尚无视频文件，无法上传字幕。")
 
@@ -353,7 +331,6 @@ class SubtitleService:
         media_dir = movie_path.parent
         media_basename = movie_path.stem
 
-        # 2. 解压并处理
         return await self._extract_and_process(
             zip_path,
             movie.title,

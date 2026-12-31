@@ -14,9 +14,9 @@ from models.schemas import ServerBlock
 from services.accounts.base import AccountBase
 from services.accounts.login_lock import forget_login_locked
 from services.external_accounts import (
-    compute_external_disabled_state,
     sync_external_disabled_state,
 )
+from services.group_members import resolve_tg_display_name
 from services.job_schedule import schedule_account_lifecycle_jobs
 from services.notification_renderer import AdminUserActionPayload
 from services.result import Result
@@ -103,11 +103,8 @@ class AccountModeration(AccountBase):
                     f"该账号{remaining[0]}。" if remaining else "该账号没有被停用。",
                 )
 
-            if not compute_external_disabled_state(
-                is_banned=account.is_banned and not extend,
-                is_traffic_suspended=bool(account.is_traffic_suspended),
-                is_security_locked=account.is_security_locked,
-                is_admin_suspended=False,
+            if (extend or not account.is_banned) and not (
+                account.is_traffic_suspended or account.is_security_locked
             ):
                 error = await self._sync(account, disabled=False)
                 if error:
@@ -243,7 +240,7 @@ class AccountModeration(AccountBase):
             AdminUserActionPayload(
                 action_type=action,
                 target_user_id=user_id,
-                target_user_name=await self._safe_resolve_user_name(user_id),
+                target_user_name=await resolve_tg_display_name(self.app, user_id),
                 operator_name=operator_name,
                 server_name=server.name if server else None,
                 media_name=media_name,

@@ -2,7 +2,7 @@ import { type ComputedRef, computed, watch } from 'vue'
 import { call } from '@/api/client'
 import type { SystemConfig } from '@/api/types'
 import { showDialog, showResult } from '@/lib/feedback'
-import { useForm } from '@/lib/form'
+import { mergeChanges, useForm } from '@/lib/form'
 import { createResource } from '@/lib/resource'
 
 /** 管理员设置数据，由各设置页共用。 */
@@ -35,14 +35,15 @@ export async function toggleSystemSwitch(key: SystemSwitchKey): Promise<void> {
   void settings.system.load()
 }
 
-/** 基于系统配置的设置表单：保存后重新读取，未修改时跟随最新配置。 */
+/** 基于系统配置的设置表单：只提交改过的内容，保存后重新读取，未修改时跟随最新配置。 */
 export function useSystemForm<T extends object>(
   pick: (system: SystemConfig) => T,
   submit: (form: T) => Promise<{ message?: string | null }>,
 ) {
   const system = useSystem()
-  const state = useForm(pick(system.value), async (form) => {
-    const result = await submit(form)
+  const state = useForm(pick(system.value), async (form, saved) => {
+    const latest = pick(await call('get', '/api/settings/system'))
+    const result = await submit(mergeChanges(form, saved, latest))
     void settings.system.load()
     showResult(result.message, '已保存')
   })

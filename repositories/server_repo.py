@@ -1,74 +1,31 @@
 import secrets
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
-import core.database as _db_module
 from core.crypto import hash_token
+from core.database import async_session
 from models.orm import MEDIA_SERVER_TYPES, ServerInstance, UsedVerification
 
-_ORIG_DB_ASYNC_SESSION = _db_module.async_session
+# 限量注册名额与外部验证记录在同一张表，以此前缀区分
+_SLOT_PREFIX = "count:"
 
-# 定义一个唯一的哨兵对象，用于区分 "未传参" 和 "传了 None"
 
-
-def resolve_runtime_session_factory(
-    app_or_state: Any,
-) -> async_sessionmaker[AsyncSession] | None:
-    """从 FastAPI 应用或 state 解析可用于后台 Worker 的异步会话工厂。
-
-    优先读取测试或运行时注入的 ``notification_session_factory`` / ``session_factory``，
-    仅当应用已绑定 ``db_engine`` 或全局 ``async_session`` 被测试替换时才回退至默认会话工厂，
-    避免无数据库隔离单元测试误连本地持久化 SQLite。
+async def is_server_feature_enabled(server_id: int | None, feature: str) -> bool:
+    """后台任务的服务器是否仍在启用，且开启了某项功能。
 
     Args:
-        app_or_state: FastAPI 应用实例、``app.state`` 或其替身对象。
-
-    Returns:
-        异步会话工厂；无可用数据库上下文时返回 ``None``。
-    """
-    state = getattr(app_or_state, "state", app_or_state)
-    if state is not None:
-        injected = getattr(state, "notification_session_factory", None) or getattr(
-            state, "session_factory", None
-        )
-        if injected is not None:
-            return injected
-        if getattr(state, "db_engine", None) is not None:
-            return _db_module.async_session
-    if _db_module.async_session is not _ORIG_DB_ASYNC_SESSION:
-        return _db_module.async_session
-    return None
-
-
-async def is_server_feature_enabled(
-    app_or_state: Any,
-    server_id: int | None,
-    feature_attr: str,
-) -> bool:
-    """查询后台任务目标服务器的启用状态及指定服务器级子开关。
-
-    Args:
-        app_or_state: FastAPI 应用实例或 ``app.state``。
-        server_id: 目标服务器 ID；为 ``None``（如历史无归属队列任务）时默认放行。
-        feature_attr: ``ServerInstance`` 上的布尔开关字段名（如 ``enable_llm_translate``）。
-
-    Returns:
-        无数据库上下文时安全放行返回 ``True``；存在数据库上下文时仅当服务器存在、已启用且子开关为 ``True`` 时返回 ``True``。
+        server_id: 目标服务器 ID；为 ``None`` 表示任务不属于任何服务器，视为已开启。
+        feature: ``ServerInstance`` 上的开关字段名，例如 ``enable_llm_translate``。
     """
     if server_id is None:
         return True
-    session_factory = resolve_runtime_session_factory(app_or_state)
-    if session_factory is None:
-        return True
-    async with session_factory() as session:
+    async with async_session() as session:
         server = await ServerRepository(session).get_by_id(server_id, fresh=True)
-    return bool(
-        server is not None and server.is_enabled and getattr(server, feature_attr, True)
-    )
+    return server is not None and server.is_enabled and bool(getattr(server, feature))
 
 
 class ServerRepository:
@@ -177,8 +134,28 @@ class ServerRepository:
         await self.session.refresh(server)
         return server
 
-    async def take_registration_slot(self, server_id: int) -> bool:
-        """原子占用一个限量注册名额，名额不足时返回 ``False``。"""
+    async def take_registration_slot(
+        self, server_id: int, user_id: int
+    ) -> Literal["taken", "full", "used"]:
+        """占用一个限量注册名额。
+
+        每次开放注册，每人只能占用一次；否则反复注册再删除，一个人就能用完全部名额。
+
+        Returns:
+            ``taken`` 表示占用成功，``full`` 表示名额已用完，``used`` 表示此人已经占用过。
+        """
+        self.session.add(
+            UsedVerification(
+                server_id=server_id,
+                verification_hash=f"{_SLOT_PREFIX}{user_id}",
+                user_id=user_id,
+            )
+        )
+        try:
+            await self.session.flush()
+        except IntegrityError:
+            await self.session.rollback()
+            return "used"
         taken = await self.session.scalar(
             update(ServerInstance)
             .where(
@@ -191,11 +168,25 @@ class ServerRepository:
             .returning(ServerInstance.id)
             .execution_options(synchronize_session="fetch")
         )
+        if taken is None:
+            await self.session.rollback()
+            return "full"
         await self.session.commit()
-        return taken is not None
+        return "taken"
 
-    async def return_registration_slot(self, server_id: int) -> None:
+    async def forget_registration_slots(self, server_id: int) -> None:
+        """重新开放限量注册时调用，之前占用过名额的人可以再次注册。"""
+        await self.session.execute(
+            delete(UsedVerification).where(
+                UsedVerification.server_id == server_id,
+                UsedVerification.verification_hash.startswith(_SLOT_PREFIX),
+            )
+        )
+        await self.session.commit()
+
+    async def return_registration_slot(self, server_id: int, user_id: int) -> None:
         """归还一个因注册失败而占用的限量名额。"""
+        await self.release_verification(server_id, f"{_SLOT_PREFIX}{user_id}")
         await self.session.execute(
             update(ServerInstance)
             .where(ServerInstance.id == server_id)

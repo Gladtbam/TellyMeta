@@ -82,7 +82,7 @@ def evaluate_watch_time_renewal(
         包含开放状态、达标标志、门槛/当前秒数及展示文案的 ``WatchTimeRenewalStatus``。
     """
     global_on = (
-        ConfigRepository.is_watch_time_enabled_from_cache()
+        ConfigRepository.is_watch_time_enabled()
         if global_watch_time_enabled is None
         else global_watch_time_enabled
     )

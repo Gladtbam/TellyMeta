@@ -81,7 +81,7 @@ class ServerStatusService:
         self, now: datetime | None = None
     ) -> AnnouncementDto | None:
         """返回当前公告；没有公告或已过预计结束时间时返回 ``None``。"""
-        raw = await self.config_repo.get_settings(ConfigRepository.KEY_ANNOUNCEMENT)
+        raw = ConfigRepository.get_state(ConfigRepository.KEY_ANNOUNCEMENT)
         if not raw:
             return None
         try:

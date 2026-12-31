@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, watch } from 'vue'
+import { computed } from 'vue'
 import { call } from '@/api/client'
 import AppCell from '@/components/AppCell.vue'
 import AppSection from '@/components/AppSection.vue'
@@ -7,20 +7,13 @@ import MeterCell from '@/components/MeterCell.vue'
 import StateView from '@/components/StateView.vue'
 import { useAction } from '@/lib/action'
 import { confirmDialog, showDialog } from '@/lib/feedback'
+import { useAutoRefresh } from '@/lib/resource'
 import { settings } from '@/stores/settings'
 
-const POLL_INTERVAL = 5000
-
 const { data: lock, error, loading, load } = settings.securityLock
-void load()
-
 // 仍有账号等待媒体服务器执行停用时持续刷新
-let timer = 0
-watch(lock, (next) => {
-  window.clearTimeout(timer)
-  if (next?.pending) timer = window.setTimeout(load, POLL_INTERVAL)
-})
-onScopeDispose(() => window.clearTimeout(timer))
+useAutoRefresh(settings.securityLock, ({ pending }) => pending > 0, 5000)
+void load()
 
 const percent = computed(() => (lock.value?.total ? (lock.value.locked / lock.value.total) * 100 : 0))
 

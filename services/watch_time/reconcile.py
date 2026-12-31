@@ -68,7 +68,7 @@ class SessionReconciler(WatchTimeLedger):
             or not server.is_enabled
             or not server.enable_watch_time
             or server.server_type != ServerType.EMBY
-            or not await self.config_repo.is_watch_time_enabled()
+            or not self.config_repo.is_watch_time_enabled()
             or media_client is None
         ):
             await self.deactivate_server_sessions(server_id, commit=commit)
@@ -102,7 +102,7 @@ class SessionReconciler(WatchTimeLedger):
                     fresh_server is None
                     or not fresh_server.is_enabled
                     or not fresh_server.enable_watch_time
-                    or not await self.config_repo.is_watch_time_enabled()
+                    or not self.config_repo.is_watch_time_enabled()
                 ):
                     if commit and self.session.in_transaction():
                         await self.session.commit()
@@ -159,7 +159,7 @@ class SessionReconciler(WatchTimeLedger):
             post_server is None
             or not post_server.is_enabled
             or not post_server.enable_watch_time
-            or not await self.config_repo.is_watch_time_enabled()
+            or not self.config_repo.is_watch_time_enabled()
         ):
             await self.deactivate_server_sessions(server_id, commit=commit)
             async with get_server_heartbeat_lock(server_id):
@@ -306,7 +306,7 @@ class SessionReconciler(WatchTimeLedger):
         Returns:
             本次巡检截断关闭的孤立活跃会话数量。
         """
-        if not await self.config_repo.is_watch_time_enabled():
+        if not self.config_repo.is_watch_time_enabled():
             closed = await self.deactivate_server_sessions(None, commit=commit)
             clear_all_emby_heartbeat_jobs(scheduler)
             return closed

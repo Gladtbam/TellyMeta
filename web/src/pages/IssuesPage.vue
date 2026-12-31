@@ -12,6 +12,7 @@ import StateView from '@/components/StateView.vue'
 import TextField from '@/components/TextField.vue'
 import { useAction } from '@/lib/action'
 import { showResult } from '@/lib/feedback'
+import { maxLength } from '@/lib/fieldError'
 import { findInvalidControl } from '@/lib/form'
 import { ISSUE_KINDS } from '@/lib/issues'
 import { createResource } from '@/lib/resource'
@@ -60,8 +61,6 @@ const submit = () =>
     void load()
     showResult(result.message, '已提交')
   })
-const maxLength = (limit: number) => (value: string) =>
-  value.length > limit ? `最多 ${limit} 个字，现在有 ${value.length} 个` : ''
 </script>
 
 <template>

@@ -61,6 +61,7 @@ class FakeTelegram:
         self.client = MagicMock()
         self.client.send_message = AsyncMock(return_value=SimpleNamespace(id=1))
         self.connected = True
+        self.receiving = False
         self.creator_id = 42
         self.group_admins: list[int] = []
         self.members: set[int] = set()  # 可按昵称或用户名搜索到的群成员
@@ -74,6 +75,12 @@ class FakeTelegram:
 
     async def is_connected(self) -> bool:
         return self.connected
+
+    def start_receiving(self) -> None:
+        self.receiving = True
+
+    def stop_receiving(self) -> None:
+        self.receiving = False
 
     async def keep_connected(self) -> None:
         await asyncio.Event().wait()

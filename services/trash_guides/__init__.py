@@ -5,6 +5,7 @@ from services.trash_guides.service import (
     TrashGuidesService,
     TrashSyncError,
     check_for_updates,
+    relocate_backup,
 )
 
 __all__ = [
@@ -13,4 +14,5 @@ __all__ = [
     "TrashSyncError",
     "check_for_updates",
     "get_guide_store",
+    "relocate_backup",
 ]

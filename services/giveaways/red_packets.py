@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import async_session
+from core.job_store import schedule_once
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local, local_day_start_utc, utc_now
 from models.giveaways import (
@@ -29,15 +30,14 @@ from services.giveaways.common import (
     Card,
     build_message_url,
     find_audience_refusal,
-    find_member_refusal,
     get_card_updater,
     get_member_name,
-    schedule_once,
     send_to_group,
     target_chat,
     target_topic,
 )
 from services.group_filter import current_rules
+from services.group_members import find_member_refusal
 from services.result import Result
 
 DEFAULT_NOTE = "恭喜发财，大吉大利"
@@ -46,7 +46,7 @@ _EXPIRE_JOB = "jobs.giveaways:expire_red_packet"
 _LISTED_CLAIMS = 20
 _LISTED_PACKETS = 20
 # 祝福语由 Bot 发到群里，不能被用来绕过群规发广告
-_LINK = re.compile(r"(?i)https?:|t\.me|telegram\.|@\w{3,}")
+_LINK = re.compile(r"(?i)\w+://|@\w{3,}|[a-z0-9-]\.[a-z]{2,}(?![a-z0-9])")
 _ENDED_LABELS = {
     GiveawayStatus.FINISHED: "已抢完",
     GiveawayStatus.EXPIRED: "已到期",
@@ -94,7 +94,7 @@ class RedPacketService:
         return user_id in self.app.state.admin_ids
 
     def _find_sender_refusal(self, user_id: int) -> str | None:
-        if not ConfigRepository.is_points_enabled_from_cache():
+        if not ConfigRepository.is_points_enabled():
             return "积分功能已关闭，暂时不能发红包。"
         config = ConfigRepository.get_giveaway_config()
         if not self._is_admin(user_id) and not config.red_packet_members_can_send:
@@ -193,6 +193,9 @@ class RedPacketService:
                 return Result(True, f"🎉 抢到 {points} 积分！")
         # 卡片可能还没来得及更新，顺便刷新，让按钮消失
         self.refresh_card(packet_id)
+        # 连续点击时，另一次点击可能刚好抢到
+        if claimed := await self.repo.find_claim(packet_id, user_id):
+            return Result(False, f"您已经抢过了，抢到 {claimed.points} 积分。")
         latest = await self.repo.get(packet_id)
         if latest and latest.status == GiveawayStatus.FINISHED:
             return Result(False, "手慢了，红包已经抢完。")

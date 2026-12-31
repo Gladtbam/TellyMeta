@@ -28,6 +28,7 @@ from services.accounts.base import (
     AccountBase,
     PendingNotification,
 )
+from services.group_members import resolve_tg_display_name
 from services.job_schedule import (
     clear_traffic_unsuspend_job,
     remove_account_lifecycle_jobs,
@@ -41,6 +42,7 @@ from services.notification_renderer import (
     EffectiveEconomyContext,
     TrafficUnsuspendedPayload,
 )
+from services.notification_renderer.account import UnsuspendReason
 from services.result import Result
 from services.traffic_suspension import (
     SuspensionRelease,
@@ -76,6 +78,36 @@ def format_traffic_release_summary(
     return ""
 
 
+def _unsuspended_notice(
+    account: MediaUser,
+    server: ServerInstance | None,
+    reason: UnsuspendReason,
+    *,
+    still_expiry_banned: bool,
+    **details: Any,
+) -> TrafficUnsuspendedPayload:
+    """构造解除超流停用的通知，并说明账号是否还因其他原因不能使用。
+
+    Args:
+        account: 已提交最新状态的媒体账号。
+        server: 所属服务器；已被删除时为 ``None``。
+        reason: 解除停用的原因。
+        still_expiry_banned: 账号是否仍因过期而封禁。
+        details: 流量包或管理员调整的具体数值。
+    """
+    return TrafficUnsuspendedPayload(
+        server_name=server.name if server else f"Server {account.server_id}",
+        media_name=account.media_name,
+        recovery_reason=reason,
+        next_reset_at=account.next_reset_at,
+        still_expiry_banned=still_expiry_banned,
+        still_security_locked=account.is_security_locked,
+        still_admin_suspended=bool(account.is_admin_suspended),
+        economy=EffectiveEconomyContext.from_cache(server),
+        **details,
+    )
+
+
 class AccountTraffic(AccountBase):
     """管理账号的流量额度，并在恢复额度后解除超流停用。"""
 
@@ -98,14 +130,13 @@ class AccountTraffic(AccountBase):
         if quantity < 1:
             return Result(False, "兑换数量至少为 1 份。")
 
-        allowed, reason = await self.config_repo.check_points_feature(
+        allowed, reason = self.config_repo.check_points_feature(
             ConfigRepository.KEY_ENABLE_POINTS_TRAFFIC_PACK
         )
-        global_traffic_on = await self.config_repo.is_traffic_enabled()
+        global_traffic_on = self.config_repo.is_traffic_enabled()
 
         should_unban_external = False
         server_name = ""
-        media_name = ""
         new_pack_bytes = 0
         remaining_score = 0
         still_banned = False
@@ -144,7 +175,6 @@ class AccountTraffic(AccountBase):
             added_bytes = unit_bytes * quantity
 
             server_name = server.name
-            media_name = media_user.media_name
 
             deducted = await self.telegram_repo.deduct_score_if_sufficient(
                 user_id,
@@ -214,15 +244,13 @@ class AccountTraffic(AccountBase):
                 tg_user = await self.telegram_repo.get_or_create(user_id)
                 remaining_score = int(tg_user.score)
                 if should_unban_external:
-                    unsuspended_payload = TrafficUnsuspendedPayload(
-                        server_name=server_name,
-                        media_name=media_name,
-                        recovery_reason="traffic_pack",
+                    unsuspended_payload = _unsuspended_notice(
+                        fresh_mu,
+                        server,
+                        "traffic_pack",
+                        still_expiry_banned=False,
                         added_bytes=added_bytes,
                         total_pack_bytes=new_pack_bytes,
-                        next_reset_at=next_reset_at,
-                        still_expiry_banned=False,
-                        economy=EffectiveEconomyContext.from_cache(server),
                     )
             except (SQLAlchemyError, ValueError, RuntimeError) as exc:
                 logger.exception(
@@ -336,7 +364,7 @@ class AccountTraffic(AccountBase):
             fresh_srv = await self.server_repo.get_by_id(server_id, fresh=True)
             if fresh_srv is None:
                 return Result(False, "所属媒体服务器不存在。")
-            global_traffic_on = ConfigRepository.is_traffic_enabled_from_cache()
+            global_traffic_on = ConfigRepository.is_traffic_enabled()
             if not global_traffic_on:
                 return Result(False, "全局流量采集总开关已关闭，不支持当期流量调额。")
             if not fresh_srv.is_enabled or not fresh_srv.enable_traffic:
@@ -393,17 +421,13 @@ class AccountTraffic(AccountBase):
 
             economy = EffectiveEconomyContext.from_cache(fresh_srv)
             if unsuspended or cleared_while_banned:
-                unsuspended_payload = TrafficUnsuspendedPayload(
-                    server_name=fresh_srv.name,
-                    media_name=fresh_mu.media_name,
-                    recovery_reason="admin_adjust",
+                unsuspended_payload = _unsuspended_notice(
+                    fresh_mu,
+                    fresh_srv,
+                    "admin_adjust",
+                    still_expiry_banned=cleared_while_banned,
                     adjustment_bytes=delta_bytes,
                     reset_cycle_usage=reset_cycle_usage,
-                    next_reset_at=fresh_mu.next_reset_at,
-                    still_expiry_banned=cleared_while_banned,
-                    still_security_locked=fresh_mu.is_security_locked,
-                    still_admin_suspended=bool(fresh_mu.is_admin_suspended),
-                    economy=economy,
                 )
             admin_payload = AdminUserActionPayload(
                 action_type="traffic_adjust",
@@ -478,7 +502,7 @@ class AccountTraffic(AccountBase):
                 source_key=f"traffic_unsuspended:{user_id}:{server_id}:admin_adjust",
             )
         if admin_payload is not None:
-            target_name = await self._safe_resolve_user_name(user_id)
+            target_name = await resolve_tg_display_name(self.app, user_id)
             if target_name:
                 admin_payload = dataclass_replace(
                     admin_payload, target_user_name=target_name
@@ -521,7 +545,7 @@ class AccountTraffic(AccountBase):
         skipped_banned_count = 0
         released_accounts: list[str] = []
         pending_user_notices: list[PendingNotification] = []
-        global_traffic_on = ConfigRepository.is_traffic_enabled_from_cache()
+        global_traffic_on = ConfigRepository.is_traffic_enabled()
 
         for uid, sid in target_pairs:
             async with get_account_lock(uid, sid):
@@ -550,24 +574,17 @@ class AccountTraffic(AccountBase):
                 if status == SuspensionStatus.CLEARED:
                     await self.media_repo.session.commit()
                     released_count += 1
-                    srv_name = (
-                        fresh_srv.name if fresh_srv is not None else f"Server {sid}"
-                    )
                     if was_banned:
                         skipped_banned_count += 1
                     else:
                         released_accounts.append(str(fresh_mu.media_name))
                     pending_user_notices.append(
                         PendingNotification(
-                            payload=TrafficUnsuspendedPayload(
-                                server_name=srv_name,
-                                media_name=fresh_mu.media_name,
-                                recovery_reason="server_policy_change",
-                                next_reset_at=fresh_mu.next_reset_at,
+                            payload=_unsuspended_notice(
+                                fresh_mu,
+                                fresh_srv,
+                                "server_policy_change",
                                 still_expiry_banned=was_banned,
-                                still_security_locked=fresh_mu.is_security_locked,
-                                still_admin_suspended=bool(fresh_mu.is_admin_suspended),
-                                economy=EffectiveEconomyContext.from_cache(fresh_srv),
                             ),
                             user_id=uid,
                             server_id=sid,
@@ -640,7 +657,7 @@ class AccountTraffic(AccountBase):
             was_banned = bool(fresh_mu.is_banned)
             # 重试登记后账号可能已再度耗尽当期流量，仅在仍满足释放条件时解除
             should_release, _ = self._should_release_suspension_locked(
-                ConfigRepository.is_traffic_enabled_from_cache(), fresh_srv, fresh_mu
+                ConfigRepository.is_traffic_enabled(), fresh_srv, fresh_mu
             )
             if was_suspended and not should_release:
                 return "skipped"
@@ -656,15 +673,11 @@ class AccountTraffic(AccountBase):
                 await self.media_repo.session.refresh(fresh_mu)
                 schedule_account_lifecycle_jobs(scheduler, fresh_mu, now=now)
                 if was_suspended:
-                    unsuspended_payload = TrafficUnsuspendedPayload(
-                        server_name=fresh_srv.name,
-                        media_name=fresh_mu.media_name,
-                        recovery_reason="cycle_reset",
-                        next_reset_at=fresh_mu.next_reset_at,
+                    unsuspended_payload = _unsuspended_notice(
+                        fresh_mu,
+                        fresh_srv,
+                        "cycle_reset",
                         still_expiry_banned=was_banned,
-                        still_security_locked=fresh_mu.is_security_locked,
-                        still_admin_suspended=bool(fresh_mu.is_admin_suspended),
-                        economy=EffectiveEconomyContext.from_cache(fresh_srv),
                     )
                 result_status = "released"
             elif status == SuspensionStatus.RETRYABLE_ERROR:
@@ -907,15 +920,11 @@ class AccountTraffic(AccountBase):
             if was_suspended and unsuspend_status == SuspensionStatus.CLEARED:
                 pending_notifications.append(
                     PendingNotification(
-                        payload=TrafficUnsuspendedPayload(
-                            server_name=fresh_srv.name,
-                            media_name=fresh_mu.media_name,
-                            recovery_reason="cycle_reset",
-                            next_reset_at=fresh_mu.next_reset_at,
+                        payload=_unsuspended_notice(
+                            fresh_mu,
+                            fresh_srv,
+                            "cycle_reset",
                             still_expiry_banned=was_banned,
-                            still_security_locked=fresh_mu.is_security_locked,
-                            still_admin_suspended=bool(fresh_mu.is_admin_suspended),
-                            economy=economy,
                         ),
                         user_id=uid,
                         server_id=sid,
@@ -964,7 +973,7 @@ class AccountTraffic(AccountBase):
             )
             return False
 
-        global_traffic_on = ConfigRepository.is_traffic_enabled_from_cache()
+        global_traffic_on = ConfigRepository.is_traffic_enabled()
         should_release, bal = self._should_release_suspension_locked(
             global_traffic_on, fresh_srv, fresh_mu
         )
@@ -1027,15 +1036,11 @@ class AccountTraffic(AccountBase):
                 sid = int(fresh_mu.server_id)
                 pending_notifications.append(
                     PendingNotification(
-                        payload=TrafficUnsuspendedPayload(
-                            server_name=fresh_srv.name,
-                            media_name=fresh_mu.media_name,
-                            recovery_reason="server_policy_change",
-                            next_reset_at=fresh_mu.next_reset_at,
+                        payload=_unsuspended_notice(
+                            fresh_mu,
+                            fresh_srv,
+                            "server_policy_change",
                             still_expiry_banned=was_banned,
-                            still_security_locked=fresh_mu.is_security_locked,
-                            still_admin_suspended=bool(fresh_mu.is_admin_suspended),
-                            economy=EffectiveEconomyContext.from_cache(fresh_srv),
                         ),
                         user_id=uid,
                         server_id=sid,

@@ -6,8 +6,7 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import FastAPI
 from loguru import logger
@@ -16,49 +15,20 @@ from telethon import Button, errors
 
 from core.config import get_settings
 from core.task_utils import create_background_task
-from core.telegram_manager import is_muted
 from models.orm import GiveawayAudience
 from repositories.config_repo import ConfigRepository
 from repositories.media_repo import MediaRepository
 from services.external_accounts import is_account_unavailable
-from services.notification_service import resolve_tg_display_names
+from services.group_members import TELEGRAM_ERRORS, resolve_tg_display_names
 
 # 群里更新同一张卡片的最短间隔（秒），避免很多人同时点击时触发 Telegram 限流
 CARD_INTERVAL = 3.0
 _NAME_LENGTH = 32
 
-TELEGRAM_ERRORS = (errors.RPCError, ConnectionError, TimeoutError, ValueError)
-
 AUDIENCE_LABELS = {
     GiveawayAudience.ALL: "所有群成员",
     GiveawayAudience.MEDIA: "有可用媒体账号的成员",
 }
-
-
-type MemberState = Literal["ok", "unknown", "left", "muted"]
-
-_MEMBER_REFUSALS: dict[MemberState, str] = {
-    "unknown": "暂时无法核验您的群成员身份，请稍后再试。",
-    "left": "加入群组后才能参与。",
-    "muted": "您目前被禁言，不能参与。",
-}
-
-
-async def get_member_state(app: FastAPI, user_id: int) -> MemberState:
-    """查询成员在群里的状态；还没通过入群验证的人同样处于禁言状态。"""
-    try:
-        member = await app.state.telethon_client.get_participant(user_id)
-    except TELEGRAM_ERRORS as exc:
-        logger.warning("无法核验用户 {} 的群成员身份: {}", user_id, exc)
-        return "unknown"
-    if member is None:
-        return "left"
-    return "muted" if is_muted(member) else "ok"
-
-
-async def find_member_refusal(app: FastAPI, user_id: int) -> str | None:
-    """返回不是正常群成员的原因。"""
-    return _MEMBER_REFUSALS.get(await get_member_state(app, user_id))
 
 
 async def has_usable_account(session: AsyncSession, user_id: int) -> bool:
@@ -194,8 +164,8 @@ async def send_to_group(
 
 async def edit_in_group(
     app: FastAPI, chat_id: int, message_id: int, card: Card
-) -> None:
-    """更新群消息；内容没有变化或更新失败时不影响调用方。"""
+) -> bool:
+    """更新群消息，返回是否已是最新内容；更新失败时不影响调用方。"""
     try:
         await app.state.telethon_client.edit_message(
             chat_id,
@@ -209,6 +179,8 @@ async def edit_in_group(
         pass
     except TELEGRAM_ERRORS as exc:
         logger.warning("更新群消息 {} 失败: {}", message_id, exc)
+        return False
+    return True
 
 
 async def delete_from_group(app: FastAPI, chat_id: int, message_id: int) -> None:
@@ -217,19 +189,3 @@ async def delete_from_group(app: FastAPI, chat_id: int, message_id: int) -> None
         await app.state.telethon_client.delete_messages(chat_id, [message_id])
     except TELEGRAM_ERRORS as exc:
         logger.warning("删除群消息 {} 失败: {}", message_id, exc)
-
-
-def schedule_once(
-    app: FastAPI, job_id: str, func: str, run_date: datetime, item_id: int
-) -> None:
-    """登记只保存在内存中的单次任务；重启时由启动恢复重新登记。"""
-    app.state.scheduler.add_job(
-        func,
-        "date",
-        run_date=run_date,
-        args=[app, item_id],
-        id=job_id,
-        replace_existing=True,
-        jobstore="memory",
-        misfire_grace_time=None,
-    )

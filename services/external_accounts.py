@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from httpx2 import HTTPError, HTTPStatusError
 from loguru import logger
@@ -13,27 +13,23 @@ if TYPE_CHECKING:
 from clients.media_service import MediaService
 from core.time_utils import utc_now
 
+type DisableReason = Literal[
+    "is_banned", "is_traffic_suspended", "is_security_locked", "is_admin_suspended"
+]
+_DISABLE_REASONS: tuple[DisableReason, ...] = get_args(DisableReason.__value__)
 
-def compute_external_disabled_state(
-    *,
-    is_banned: bool,
-    is_traffic_suspended: bool,
-    is_security_locked: bool,
-    is_admin_suspended: bool,
+
+def must_stay_disabled(
+    account: MediaUser, *, lifting: DisableReason | None = None
 ) -> bool:
-    """计算外部媒体服务器账号组合禁用状态：任一停用原因成立即须禁用（遵循 ADR-0002）
+    """账号在媒体服务器上是否须保持停用：任一停用原因成立即是（ADR-0002）。
 
     Args:
-        is_banned: 账号是否处于过期封禁状态。
-        is_traffic_suspended: 账号是否处于超流停用状态。
-        is_security_locked: 账号是否处于安全锁定状态。
-        is_admin_suspended: 账号是否被管理员停用。
-
-    Returns:
-        外部服务器 ``IsDisabled`` 应保持的目标布尔状态。
+        account: 媒体账号。
+        lifting: 即将解除的原因，不计入判断。
     """
-    return bool(
-        is_banned or is_traffic_suspended or is_security_locked or is_admin_suspended
+    return any(
+        getattr(account, reason) for reason in _DISABLE_REASONS if reason != lifting
     )
 
 
@@ -41,12 +37,7 @@ def is_account_unavailable(account: MediaUser) -> bool:
     """账号是否因过期或任一停用原因而无法使用；绑定的服务器管理员账号始终可用。"""
     if account.is_admin_bound:
         return False
-    return account.expires_at <= utc_now() or compute_external_disabled_state(
-        is_banned=account.is_banned,
-        is_traffic_suspended=account.is_traffic_suspended,
-        is_security_locked=account.is_security_locked,
-        is_admin_suspended=account.is_admin_suspended,
-    )
+    return account.expires_at <= utc_now() or must_stay_disabled(account)
 
 
 async def delete_external_account(

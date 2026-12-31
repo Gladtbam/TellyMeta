@@ -3,7 +3,6 @@
 import asyncio
 from collections import defaultdict
 from datetime import datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -110,21 +109,16 @@ async def apply(env: AppEnv, user_id: int = MEMBER, peer: Any = PEER) -> None:
 async def fire(env: AppEnv, update: Any) -> int:
     """派发一个真实的成员变动更新，返回群内新增的验证提示数量。"""
     group: Any = env.telegram
+    before = group.sent_to_group
+    # 与 Telethon 一样，同一个更新会交给每个匹配的处理器
     event: Any = ChatAction.build(update)
-    if event is None:
-        return 0
-    event.original_update = update
-    event._entities = {}
-    prompts = 0
-
-    async def respond(text: str, **_: Any) -> SimpleNamespace:
-        nonlocal prompts
-        prompts += 1
-        return group.post(GROUP, text)
-
-    event.respond = respond
-    await membership.user_join_handler(env.app, event)
-    return prompts
+    if event is not None:
+        event.original_update = update
+        event._entities = {}
+        await membership.user_join_handler(env.app, event)
+    if isinstance(update, t.UpdateChannelParticipant):
+        await membership.member_update_handler(env.app, update)
+    return group.sent_to_group - before
 
 
 def notice(message_id: int, action: Any, at: datetime, sender: int = MEMBER) -> Any:
@@ -173,7 +167,7 @@ async def is_pending() -> bool:
 async def set_limit(limit: int) -> None:
     async with async_session() as session:
         await ConfigRepository(session).set_settings(
-            ConfigRepository.KEY_VERIFICATION_MAX_FAILURES, str(limit)
+            "policy:verification_max_failures", str(limit)
         )
 
 
@@ -696,3 +690,111 @@ async def test_client_answers_join_requests(
 
     assert await wrapper.get_chat_title() == await wrapper.get_chat_title() == "群组"
     client.get_entity.assert_awaited_once()
+
+
+# ------------------------------------------------------------------ 只有成员状态更新
+
+
+def muted_by(actor: int, *, left: bool = False) -> Any:
+    rights = t.ChatBannedRights(None, send_messages=True)
+    return t.ChannelParticipantBanned(
+        t.PeerUser(MEMBER), actor, None, rights, left=left
+    )
+
+
+async def join_silently(env: AppEnv, group: GatedGroup) -> None:
+    """群组隐藏了成员：入群时没有群内提示，只有成员状态更新。"""
+    group.inside.add(MEMBER)
+    assert await fire(env, state_change(None, participant(), utc_now())) == 1
+    assert await is_pending()
+
+
+async def test_lifting_an_automatic_ban_keeps_the_account(
+    env: AppEnv, group: GatedGroup
+):
+    """不在群内的用户多次申请失败被封禁，管理员解封时不能当作其退群而删除账号。"""
+    server_id, media = await env.add_media_server("emby")
+    media_id = media.add_user("u9")
+    await env.add_account(MEMBER, server_id, media_id)
+    for _ in range(3):
+        await apply(env)
+        assert await kick_unverified_user(MEMBER)
+    assert group.banned == {MEMBER}
+    await fire(env, state_change(kicked_out(BOT), None, utc_now(), actor=ADMIN))
+    assert media.has_user(media_id)
+
+
+@pytest.mark.parametrize("before", [participant, lambda: muted_by(BOT)])
+async def test_admin_ban_without_a_notice_ends_verification(
+    env: AppEnv, group: GatedGroup, before: Any
+):
+    """超时移出以“封禁后立即解封”实现，不结束验证的话会解除管理员的封禁。"""
+    await join_silently(env, group)
+    await fire(env, state_change(before(), kicked_out(ADMIN), utc_now(), actor=ADMIN))
+    assert not await is_pending()
+    assert await kick_unverified_user(MEMBER)
+    assert not group.kicked
+
+
+async def test_removed_member_loses_account_without_a_notice(
+    env: AppEnv, group: GatedGroup
+):
+    server_id, media = await env.add_media_server("emby")
+    media_id = media.add_user("u9")
+    await env.add_account(MEMBER, server_id, media_id)
+    muted = state_change(participant(), muted_by(ADMIN), utc_now(), actor=ADMIN)
+    await fire(env, muted)
+    assert media.has_user(media_id), "禁言不是离群"
+    await fire(
+        env, state_change(participant(), kicked_out(ADMIN), utc_now(), actor=ADMIN)
+    )
+    assert not media.has_user(media_id)
+
+
+@pytest.mark.parametrize("after", [participant, lambda: t.ChannelParticipantAdmin])
+async def test_unmuting_by_an_admin_counts_as_approval(
+    env: AppEnv, group: GatedGroup, after: Any
+):
+    await join_silently(env, group)
+    # Bot 自己禁言产生的更新不算
+    await fire(env, state_change(participant(), muted_by(BOT), utc_now(), actor=BOT))
+    assert await is_pending()
+
+    group.muted_by.clear()
+    await fire(env, state_change(muted_by(BOT), after(), utc_now(), actor=ADMIN))
+    assert not await is_pending()
+    assert group.left_in(GROUP) == [], "验证提示随之删除"
+    assert await kick_unverified_user(MEMBER)
+    assert not group.kicked
+
+
+async def test_muted_member_rejoining_silently_stays_muted(
+    env: AppEnv, group: GatedGroup
+):
+    group.inside.add(MEMBER)
+    group.muted_by[MEMBER] = ADMIN
+    before, after = muted_by(ADMIN, left=True), muted_by(ADMIN)
+    assert await fire(env, state_change(before, after, utc_now())) == 0
+    assert group.muted_by == {MEMBER: ADMIN}
+
+
+async def test_invitation_by_an_anonymous_admin_is_exempt(
+    env: AppEnv, group: GatedGroup
+):
+    """匿名管理员拉人时，提示的操作者是群组本身，随后的状态更新才带有真实身份。"""
+    group.inside.add(MEMBER)
+    now = utc_now()
+    message = t.MessageService(
+        1, PEER, now, t.MessageActionChatAddUser([MEMBER]), from_id=PEER
+    )
+    assert await fire(env, t.UpdateNewChannelMessage(message, 1, 1)) == 0
+    assert await fire(env, state_change(None, participant(), now, ADMIN)) == 0
+    assert not await is_pending()
+    assert not group.muted_by
+
+
+def test_only_the_main_group_is_watched(monkeypatch: pytest.MonkeyPatch):
+    update = state_change(None, participant(), utc_now())
+    assert not membership._is_main_group(update)
+    monkeypatch.setattr(membership.settings, "telegram_chat_id", -1000000000001)
+    assert membership._is_main_group(update)

@@ -36,6 +36,7 @@ import {
 } from '@/lib/account'
 import { useAction } from '@/lib/action'
 import { confirmDialog, showResult, showToast } from '@/lib/feedback'
+import { findInvalidControl } from '@/lib/form'
 import { formatBytes, formatDate, formatDuration, formatPercent } from '@/lib/format'
 import { createResource } from '@/lib/resource'
 
@@ -119,8 +120,8 @@ const perform = (key: keyof typeof ACTIONS) =>
   run(key, async () => {
     const { url, done, ...dialog } = ACTIONS[key]
     if (!(await confirmDialog({ ...dialog, danger: true }))) return
-    const result = await call('post', url, { path: path.value })
-    void load()
+    // 操作可能只完成了一部分，失败时也要重新读取
+    const result = await call('post', url, { path: path.value }).finally(() => void load())
     showResult(result.message, done)
   })
 
@@ -204,6 +205,7 @@ function submitStatus() {
 }
 
 const scoreOpen = ref(false)
+const scoreFields = ref<HTMLElement | null>(null)
 const scoreChange = ref<number | null>(null)
 function openScore() {
   scoreChange.value = null
@@ -212,7 +214,8 @@ function openScore() {
 const submitScore = () =>
   run('score', async () => {
     const change = scoreChange.value
-    if (change === null || !Number.isInteger(change)) return showToast('请输入整数')
+    const invalid = scoreFields.value && findInvalidControl(scoreFields.value)
+    if (invalid || change === null) return invalid?.focus()
     const result = await call('post', '/api/miniapp/admin/user/{target_user_id}/change_score', {
       path: path.value,
       body: { score_change: change },
@@ -223,6 +226,7 @@ const submitScore = () =>
   })
 
 const trafficOpen = ref(false)
+const trafficFields = ref<HTMLElement | null>(null)
 const trafficAccount = ref<MediaAccount | null>(null)
 const trafficDelta = ref<number | null>(0)
 const resetUsage = ref(false)
@@ -235,7 +239,8 @@ function openTraffic(account: MediaAccount) {
 const submitTraffic = () =>
   run('traffic', async () => {
     const delta = trafficDelta.value ?? 0
-    if (!trafficAccount.value) return
+    const invalid = trafficFields.value && findInvalidControl(trafficFields.value)
+    if (invalid || !trafficAccount.value) return invalid?.focus()
     if (delta === 0 && !resetUsage.value) return showToast('请填写调额，或选择清零已用流量')
     const result = await call(
       'post',
@@ -364,7 +369,7 @@ const submitTraffic = () =>
 
     <BottomSheet v-model="scoreOpen" title="修改积分">
       <AppSection footer="正数增加积分，负数扣除积分。">
-        <NumberField v-model="scoreChange" label="变动积分" placeholder="0" />
+        <div ref="scoreFields"><NumberField v-model="scoreChange" label="变动积分" placeholder="0" /></div>
         <QuickValues v-model="scoreChange" :values="[10, 50, 100, -10, -50]" />
       </AppSection>
       <template #footer>
@@ -377,7 +382,9 @@ const submitTraffic = () =>
         :title="trafficAccount?.server_name"
         footer="只影响本周期，重置后失效。若流量恢复到配额内，超流停用会自动解除。"
       >
-        <NumberField v-model="trafficDelta" label="增减额度" unit="GiB" step="any" />
+        <div ref="trafficFields">
+          <NumberField v-model="trafficDelta" label="增减额度" unit="GiB" step="any" />
+        </div>
         <QuickValues v-model="trafficDelta" :values="[5, 10, 50, -5, 0]" unit="GiB" />
         <SwitchCell v-model="resetUsage" title="同时清零本周期已用流量" />
       </AppSection>

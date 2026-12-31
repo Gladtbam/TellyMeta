@@ -73,6 +73,7 @@ async def bot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     monkeypatch.setattr(telegram.client._sender, "_delay", 0.005)
     async with asyncio.timeout(10):
         await telegram.connect()
+    telegram.start_receiving()
     worker = asyncio.create_task(telegram.keep_connected())
     yield Bot(server, telegram, worker, received)
     async with asyncio.timeout(10):
@@ -214,3 +215,18 @@ async def test_stops_promptly(bot: Bot, online: bool) -> None:
     connections = len(bot.server.requests)
     await asyncio.sleep(0.4)
     assert len(bot.server.requests) == connections, "停止后不应再次连接"
+
+
+async def test_events_wait_for_the_program_and_stop_before_it(bot: Bot) -> None:
+    """启动期间收到的消息等程序就绪后处理，停机后收到的不再处理。"""
+    bot.telegram._ready.clear()
+    bot.server.deliver("during startup")
+    await asyncio.sleep(0.2)
+    assert not bot.received
+    bot.telegram.start_receiving()
+    await _wait_for(lambda: bot.received == ["during startup"])
+
+    bot.telegram.stop_receiving()
+    bot.server.deliver("during shutdown")
+    await asyncio.sleep(0.2)
+    assert bot.received == ["during startup"]

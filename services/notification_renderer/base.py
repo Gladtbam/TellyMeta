@@ -136,12 +136,12 @@ class EffectiveEconomyContext:
         Returns:
             计算完成一票否决后的 ``EffectiveEconomyContext`` 实例。
         """
-        points_enabled = ConfigRepository.is_points_enabled_from_cache()
-        points_pack = ConfigRepository.is_points_feature_enabled_from_cache(
+        points_enabled = ConfigRepository.is_points_enabled()
+        points_pack = ConfigRepository.is_points_feature_enabled(
             ConfigRepository.KEY_ENABLE_POINTS_TRAFFIC_PACK
         )
-        global_watch = ConfigRepository.is_watch_time_enabled_from_cache()
-        global_traffic = ConfigRepository.is_traffic_enabled_from_cache()
+        global_watch = ConfigRepository.is_watch_time_enabled()
+        global_traffic = ConfigRepository.is_traffic_enabled()
 
         watch_time_effective = (
             is_watch_time_effective(global_watch, server)
@@ -181,29 +181,29 @@ class EffectiveEconomyContext:
 
         return cls(
             points_enabled=points_enabled,
-            points_renew_enabled=ConfigRepository.is_points_feature_enabled_from_cache(
+            points_renew_enabled=ConfigRepository.is_points_feature_enabled(
                 ConfigRepository.KEY_ENABLE_POINTS_RENEW
             ),
-            points_request_enabled=ConfigRepository.is_points_feature_enabled_from_cache(
+            points_request_enabled=ConfigRepository.is_points_feature_enabled(
                 ConfigRepository.KEY_ENABLE_POINTS_REQUEST
             ),
             points_traffic_pack_enabled=points_pack,
-            points_warn_enabled=ConfigRepository.is_points_feature_enabled_from_cache(
+            points_warn_enabled=ConfigRepository.is_points_feature_enabled(
                 ConfigRepository.KEY_ENABLE_POINTS_WARN
             ),
-            points_spam_enabled=ConfigRepository.is_points_feature_enabled_from_cache(
+            points_spam_enabled=ConfigRepository.is_points_feature_enabled(
                 ConfigRepository.KEY_ENABLE_POINTS_SPAM
             ),
-            points_checkin_enabled=ConfigRepository.is_points_feature_enabled_from_cache(
+            points_checkin_enabled=ConfigRepository.is_points_feature_enabled(
                 ConfigRepository.KEY_ENABLE_POINTS_CHECKIN
             ),
-            points_chat_enabled=ConfigRepository.is_points_feature_enabled_from_cache(
+            points_chat_enabled=ConfigRepository.is_points_feature_enabled(
                 ConfigRepository.KEY_ENABLE_POINTS_CHAT
             ),
-            points_register_enabled=ConfigRepository.is_points_feature_enabled_from_cache(
+            points_register_enabled=ConfigRepository.is_points_feature_enabled(
                 ConfigRepository.KEY_ENABLE_POINTS_REGISTER
             ),
-            points_generate_code_enabled=ConfigRepository.is_points_feature_enabled_from_cache(
+            points_generate_code_enabled=ConfigRepository.is_points_feature_enabled(
                 ConfigRepository.KEY_ENABLE_POINTS_GENERATE_CODE
             ),
             watch_time_enabled=watch_time_effective,

@@ -1,5 +1,3 @@
-import base64
-
 from fastapi import FastAPI
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,7 +6,6 @@ from telethon.errors import RPCError
 from telethon.extensions import html as telethon_html
 
 from bot.decorators import provide_db_session, require_admin
-from bot.utils import safe_delete
 from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
 from core.telegram_message import TelegramMessage
@@ -18,14 +15,6 @@ from services.request_service import RequestService
 from services.user_service import UserService
 
 settings = get_settings()
-
-
-@TelethonClientWarper.handler(events.CallbackQuery(data=b"req_cancel"))
-async def request_cancel_handler(
-    app: FastAPI, event: events.CallbackQuery.Event
-) -> None:
-    """求片-取消处理器"""
-    await safe_delete(event)
 
 
 @TelethonClientWarper.handler(events.CallbackQuery(pattern=b"^issue_(ok|no)_(\\d+)$"))
@@ -132,40 +121,6 @@ async def request_approve_by_id_handler(
         )
     else:
         # 回调只能应答一次，进度提示已占用，失败原因改为回复消息
-        await event.reply(result.message)
-
-
-@TelethonClientWarper.handler(
-    events.CallbackQuery(pattern=b"^req_ap_(\\d+)_([^_]+)_(\\d+)")
-)
-@provide_db_session
-@require_admin
-async def request_approve_handler(
-    app: FastAPI, event: events.CallbackQuery.Event, session: AsyncSession
-) -> None:
-    """求片-批准处理器（兼容旧版回调格式）"""
-    media_server_id = int(event.pattern_match.group(1).decode("utf-8"))  # type: ignore
-    library_name_base64 = event.pattern_match.group(2).decode("utf-8")  # type: ignore
-    media_id = int(event.pattern_match.group(3).decode("utf-8"))  # type: ignore
-
-    library_name = base64.b64decode(library_name_base64.encode("utf-8")).decode("utf-8")
-
-    request_service = RequestService(app, session)
-    # Give admin immediate feedback
-    await event.answer("正在添加中...", alert=False)
-
-    result = await request_service.handle_approval(
-        media_server_id, library_name, media_id
-    )
-
-    if result.success:
-        # Edit the message to show approved status and remove buttons
-        original_text = (await event.get_message()).text  # type: ignore
-        new_text = original_text + TelegramMessage.render_markdown(
-            t"\n\n✅ **已批准**: {result.message:raw}"
-        )
-        await event.edit(new_text, buttons=None)
-    else:
         await event.reply(result.message)
 
 

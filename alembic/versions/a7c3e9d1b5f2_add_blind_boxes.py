@@ -51,5 +51,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """移除全部盲盒记录。"""
+    """移除全部盲盒记录；旧版本不认识这些积分明细，改记为管理员调整。"""
+    op.execute(
+        sa.text(
+            "UPDATE score_records SET detail = substr('盲盒 ' || detail, 1, 256), "
+            "reason = 'admin' WHERE reason IN ('blind_box', 'blind_box_prize')"
+        )
+    )
     op.drop_table("blind_boxes")

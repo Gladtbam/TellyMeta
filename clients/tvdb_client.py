@@ -3,7 +3,7 @@ from typing import override
 import httpx2
 
 from clients.metadata_client import MetadataClient
-from models.tvdb import TvdbData, TvdbEpisodesData, TvdbPayload, TvdbSeriesData
+from models.tvdb import TvdbData, TvdbEpisodesData, TvdbPayload
 
 
 class TvdbClient(MetadataClient):
@@ -64,27 +64,6 @@ class TvdbClient(MetadataClient):
             response_model=TvdbPayload,
         )
         if response is not None and isinstance(response.data, TvdbEpisodesData):
-            return response.data
-        return None
-
-    async def series_extended(
-        self, series_id: int, meta: str = "translations"
-    ) -> TvdbSeriesData | None:
-        """获取指定剧集的扩展信息
-
-        Args:
-            series_id (int): 剧集ID
-            meta (str): 扩展信息类型，默认为 'translations'，可选 'episodes'
-        Returns:
-            TvdbPayload (TvdbSeriesData): 包含扩展信息的响应数据
-        """
-        response = await self.get(
-            f"/series/{series_id}/extended",
-            params={"meta": f"{meta}"},
-            headers={"Accept": "application/json"},
-            response_model=TvdbPayload,
-        )
-        if response is not None and isinstance(response.data, TvdbSeriesData):
             return response.data
         return None
 

@@ -2,11 +2,13 @@
 
 from dataclasses import dataclass
 from random import sample
+from typing import Any
 from urllib.parse import urlsplit
 
 from core.config import get_settings
 from models.schemas import JoinNoticeConfigUpdateDto
 from repositories.config_repo import ConfigRepository
+from repositories.settings_schema import MAX_JOIN_NOTICE_SECONDS
 
 _MAX_TEXT_LENGTH = 4000
 _MAX_URL_LENGTH = 1000
@@ -70,8 +72,8 @@ def _is_web_url(url: str) -> bool:
 
 def normalize_join_notice(
     payload: JoinNoticeConfigUpdateDto, timeout_minutes: int
-) -> dict[str, str]:
-    """校验管理员填写的须知，返回要保存的配置。
+) -> dict[str, Any]:
+    """校验管理员填写的须知，返回整理后的内容。
 
     Raises:
         ValueError: 内容无效，说明可直接展示给管理员。
@@ -95,10 +97,8 @@ def normalize_join_notice(
         raise ValueError(f"须知正文不能超过 {_MAX_TEXT_LENGTH} 字")
     if url and not (len(url) <= _MAX_URL_LENGTH and _is_web_url(url)):
         raise ValueError("链接无效，请填写以 http:// 或 https:// 开头的完整地址")
-    if not 0 <= seconds <= ConfigRepository.MAX_JOIN_NOTICE_SECONDS:
-        raise ValueError(
-            f"最短阅读时长应为 0 到 {ConfigRepository.MAX_JOIN_NOTICE_SECONDS} 秒"
-        )
+    if not 0 <= seconds <= MAX_JOIN_NOTICE_SECONDS:
+        raise ValueError(f"最短阅读时长应为 0 到 {MAX_JOIN_NOTICE_SECONDS} 秒")
     if payload.join_notice_enabled and seconds > timeout_minutes * 60 - _ANSWER_SECONDS:
         raise ValueError(
             f"验证时限是 {timeout_minutes} 分钟，最短阅读时长至少要给答题留出 1 分钟"
@@ -117,16 +117,12 @@ def normalize_join_notice(
         if max(map(len, (question, answer, *wrong_answers))) > _MAX_OPTION_LENGTH:
             raise ValueError(f"题目和每个答案不能超过 {_MAX_OPTION_LENGTH} 字")
 
-    repo = ConfigRepository
     return {
-        repo.KEY_JOIN_NOTICE_TEXT: text,
-        repo.KEY_JOIN_NOTICE_URL: url,
-        repo.KEY_JOIN_NOTICE_SECONDS: str(seconds),
-        repo.KEY_JOIN_NOTICE_QUESTION: question,
-        repo.KEY_JOIN_NOTICE_ANSWER: answer,
-        repo.KEY_JOIN_NOTICE_WRONG_ANSWERS: "\n".join(wrong_answers),
-        # 最后启用，避免新成员看到只更新了一半的内容
-        repo.KEY_JOIN_NOTICE_ENABLED: "true"
-        if payload.join_notice_enabled
-        else "false",
+        "join_notice_enabled": payload.join_notice_enabled,
+        "join_notice_text": text,
+        "join_notice_url": url,
+        "join_notice_seconds": seconds,
+        "join_notice_question": question,
+        "join_notice_answer": answer,
+        "join_notice_wrong_answers": "\n".join(wrong_answers),
     }

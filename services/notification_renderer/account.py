@@ -226,6 +226,11 @@ class TrafficAutoSuspendedPayload:
     action_url: str | None = None
 
 
+UnsuspendReason = Literal[
+    "traffic_pack", "cycle_reset", "admin_adjust", "server_policy_change"
+]
+
+
 @dataclass(frozen=True, slots=True)
 class TrafficUnsuspendedPayload:
     """超流停用解除通知载荷（TRAFFIC_UNSUSPENDED，覆盖四条恢复路径）。"""
@@ -234,12 +239,7 @@ class TrafficUnsuspendedPayload:
 
     server_name: str
     media_name: str
-    recovery_reason: Literal[
-        "traffic_pack",
-        "cycle_reset",
-        "admin_adjust",
-        "server_policy_change",
-    ]
+    recovery_reason: UnsuspendReason
     added_bytes: int = 0
     total_pack_bytes: int = 0
     adjustment_bytes: int = 0
