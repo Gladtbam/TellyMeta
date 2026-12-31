@@ -8,7 +8,7 @@ import zlib
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from xml.etree import ElementTree as ET
 
 import httpx2
@@ -22,6 +22,7 @@ from models.sonarr import EpisodeResource, SeriesResource
 from models.tmdb import TmdbFindPayload, TmdbSeason
 from services.arr_events import resolve_mkv_task_target
 from services.subtitle_service import MAX_ZIP_ENTRIES, SubtitleService
+from services.subtitle_upload import INTRO_MSG
 from workers import nfo_worker, translator_worker
 from workers.mkv_utils import mkv_merge
 
@@ -370,3 +371,25 @@ def test_subtitle_archive_names_and_entry_limit(tmp_path: Path):
             file.writestr(f"{number}.srt", "")
     reason = SubtitleService._extract_zip(str(archive), str(target))
     assert reason is not None and "文件过多" in reason
+
+
+def test_subtitle_names_from_the_upload_help_keep_group_and_language(tmp_path: Path):
+    """按上传说明的示例命名时，写入媒体库后语言代码仍紧挨着后缀。"""
+    example = "S1E2.字幕组.zh-Hans.ass"
+    assert f"`{example}`" in INTRO_MSG
+    assert "字幕组或来源.字幕语言.后缀" in INTRO_MSG
+
+    service = SubtitleService(cast(Any, None), {}, {})
+    episode, movie = tmp_path / example, tmp_path / "流浪地球2.字幕组.zh-Hant.srt"
+    episode.write_text("1", encoding="utf-8")
+    movie.write_text("2", encoding="utf-8")
+    library = tmp_path / "library"
+    library.mkdir()
+
+    video = str(library / "Show - S01E02.mkv")
+    assert service._process_series_file(episode, {"S1E2": video}) is None
+    assert service._process_movie_file(movie, library, "Movie (2023)") is None
+    assert {path.name for path in library.iterdir()} == {
+        "Show - S01E02.字幕组.zh-Hans.ass",
+        "Movie (2023).字幕组.zh-Hant.srt",
+    }
