@@ -862,7 +862,7 @@ async def test_command(group: AppEnv, monkeypatch: pytest.MonkeyPatch):
         return str(event.reply.await_args or event.respond.await_args or "")
 
     assert "box" in OWN_COMMANDS
-    assert await say() == ""
+    assert "盲盒没有开放" in await say()
     assert "/box" not in describe_commands(is_admin=False)
     await configure(group, POINTS)
     assert "/box - 花积分开盲盒" in describe_commands(is_admin=False)

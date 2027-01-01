@@ -9,11 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import errors, events
 
 from bot.decorators import provide_db_session, require_admin
-from bot.utils import command_pattern, safe_reply
+from bot.utils import safe_reply
 from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
 from models.orm import GameType
 from repositories.config_repo import ConfigRepository
+from services.bot_commands import command_pattern
 from services.game_service import GameService
 from services.games.common import extract_message_topic_id
 from services.group_members import display_name_or_id, find_member_refusal
@@ -29,10 +30,7 @@ _DROP_GAME_MAP: dict[str, GameType] = {
 
 
 @TelethonClientWarper.handler(
-    events.NewMessage(
-        pattern=command_pattern("drop", r"(?:\s+(\w+))?"),
-        incoming=True,
-    )
+    events.NewMessage(pattern=command_pattern("drop"), incoming=True)
 )
 @require_admin
 @provide_db_session
@@ -56,16 +54,7 @@ async def drop_command_handler(
         await safe_reply(event, msg)
         return
 
-    requested_type: GameType | None = None
-    if raw_arg:
-        requested_type = _DROP_GAME_MAP.get(raw_arg)
-        if requested_type is None:
-            await safe_reply(
-                event,
-                "参数无效，可选：`/drop`、`/drop chest`、`/drop quiz`、`/drop bomb`、`/drop sudoku` 或 `/drop cancel`。",
-            )
-            return
-
+    requested_type = _DROP_GAME_MAP[raw_arg] if raw_arg else None
     topic_id = extract_message_topic_id(event.message)
     ok, msg, _ = await game_service.start_round(
         requested_type,

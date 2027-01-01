@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import re
 from typing import Any
 
 from fastapi import FastAPI
@@ -9,7 +10,6 @@ from telethon import errors, events
 
 from bot.decorators import provide_db_session
 from bot.utils import (
-    command_pattern,
     has_attachment,
     safe_delete,
     safe_reply,
@@ -19,7 +19,11 @@ from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
 from core.telegram_message import TelegramMessage
 from repositories.config_repo import ConfigRepository
-from services.bot_commands import describe_commands, find_available
+from services.bot_commands import (
+    command_pattern,
+    describe_commands,
+    find_command,
+)
 from services.game_service import GameService
 from services.games.common import (
     extract_message_topic_id,
@@ -194,30 +198,30 @@ async def group_message_handler(
 
 
 @TelethonClientWarper.handler(
-    events.NewMessage(pattern=r"^/(\w+)(?:@(\w+))?$", incoming=True)
+    events.NewMessage(pattern=r"^/(\w+)(?:@(\w+))?(?:\s+(\S)|\s*$)", incoming=True)
 )
 async def unknown_command_handler(app: FastAPI, event: events.NewMessage.Event) -> None:
-    """未知命令处理器
-    忽略 @ 其它 Bot 的指令；对其余未知或已禁用体系指令提示 /help 并安全清理消息。
-    管理员漏写参数的指令不会由对应的处理器处理，在这里说明用法
+    """说明未知或写错的指令，并清理指令消息。
+
+    写法正确的指令由各自的处理器答复，包括对应的功能没有开启时，这里只清理消息。
     """
-    try:
-        command = event.pattern_match.group(1).lower()  # type: ignore
-        target_bot = event.pattern_match.group(2)  # type: ignore
-    except IndexError:
-        logger.warning("unknown_command_handler 正则分组缺失")
-        return
+    name, target_bot, args = event.pattern_match.groups()  # type: ignore
+    my_bot_name = settings.telegram_bot_name.lstrip("@").lower()
+    if target_bot and target_bot.lower() != my_bot_name:
+        return  # 发给其他 Bot 的
 
-    # 明确 @ 了其他 Bot 时直接忽略，不回复也不尝试删除
-    my_bot_name = (settings.telegram_bot_name or "").lstrip("@").lower()
-    if target_bot and my_bot_name and target_bot.lower() != my_bot_name:
-        return
-
-    known = find_available(command)
-    if known is None:
-        await safe_reply(event, f"未知命令: /{command}. 使用 /help 获取帮助。")
-    elif known.usage and event.sender_id in app.state.admin_ids:
-        await safe_reply(event, known.usage)
+    command = find_command(name)
+    if command is None:
+        if args and not target_bot and not event.is_private:
+            return  # 群里可能还有其他 Bot，例如发给音乐 Bot 的 /play 歌名
+        await safe_reply(event, f"未知命令: /{name.lower()}. 使用 /help 获取帮助。")
+    elif re.match(command.pattern, event.raw_text):
+        pass
+    elif not command.is_admin_only or event.sender_id in app.state.admin_ids:
+        is_enabled = command.is_enabled()
+        await safe_reply(
+            event, command.explain_usage() if is_enabled else "该功能没有开启。"
+        )
 
     await asyncio.sleep(1)
     await safe_delete(event.message)

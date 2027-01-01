@@ -7,7 +7,7 @@ from telethon import Button, events
 from telethon.tl.types import InlineButtonTypeWebView, KeyboardInlineButton
 
 from bot.decorators import provide_db_session, require_admin, require_real_reply
-from bot.utils import command_pattern, safe_reply, safe_respond
+from bot.utils import safe_reply, safe_respond
 from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
 from core.telegram_message import TelegramMessage
@@ -21,6 +21,7 @@ from models.events import (
 from repositories.config_repo import ConfigRepository
 from repositories.notification_repo import NotificationRouteRepository
 from repositories.server_repo import ServerRepository
+from services.bot_commands import command_pattern
 from services.notification_service import NotificationService
 from services.score_service import ScoreService, build_score_settlement_payload
 from services.user_profile import UserProfileService
@@ -163,7 +164,7 @@ async def warn_handler(
 
 
 @TelethonClientWarper.handler(
-    events.NewMessage(pattern=command_pattern("change", r"\s+(-?\d+)"), incoming=True)
+    events.NewMessage(pattern=command_pattern("change"), incoming=True)
 )
 @provide_db_session
 @require_admin
@@ -374,17 +375,8 @@ async def ban_handler(
         return
 
 
-_BIND_GLOBAL_CATEGORIES = "account_lifecycle|ops_alert|media_issue|community_announcement|community_score|community_watch_time|community_verification|community_leave_audit"
-
-
 @TelethonClientWarper.handler(
-    events.NewMessage(
-        pattern=(
-            rf"^/bind(@[A-Za-z0-9_]+)?"
-            rf"\s+(?:(\d+)\s+(notify|request|ops|lifecycle)|global\s+({_BIND_GLOBAL_CATEGORIES}))$"
-        ),
-        incoming=True,
-    )
+    events.NewMessage(pattern=command_pattern("bind"), incoming=True)
 )
 @provide_db_session
 @require_admin
@@ -398,17 +390,6 @@ async def bind_handler(
     - ``/bind global <account_lifecycle|ops_alert|media_issue|community_announcement|community_score|community_watch_time|community_verification|community_leave_audit>``：
       写入全局话题路由并保留既有高危抄送与可选事件开关
     """
-    match = getattr(event, "pattern_match", None)
-    if match is None:
-        return
-
-    # 支持可选 @botname 后缀，明确指向其他 Bot 时静默忽略
-    target_bot = match.group(1) or ""
-    clean_target = target_bot.lstrip("@").lower()
-    my_bot_name = (getattr(settings, "telegram_bot_name", "") or "").lstrip("@").lower()
-    if clean_target and my_bot_name and clean_target != my_bot_name:
-        return
-
     reply_to = getattr(getattr(event, "message", None), "reply_to", None)
     topic_id: int | None = None
     if reply_to and getattr(reply_to, "forum_topic", False):
@@ -441,10 +422,9 @@ async def bind_handler(
     )
 
     route_repo = NotificationRouteRepository(session)
-    groups = match.groups()
-    global_cat_raw = groups[3] if len(groups) >= 4 else None
-    if global_cat_raw:
-        category = NotificationRouteCategory(global_cat_raw)
+    server_ref, bind_type, global_category = event.pattern_match.groups()  # type: ignore
+    if global_category:
+        category = NotificationRouteCategory(global_category.lower())
         existing_global = await route_repo.get_route(
             scope_type=NotificationRouteScope.GLOBAL,
             category=category,
@@ -478,9 +458,8 @@ async def bind_handler(
         )
         return
 
-    server_id = int(match.group(2))
-    bind_type = match.group(3)
-
+    server_id = int(server_ref)
+    bind_type = bind_type.lower()
     server_repo = ServerRepository(session)
     server = await server_repo.get_by_id(server_id)
     if not server:

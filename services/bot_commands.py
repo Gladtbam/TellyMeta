@@ -1,10 +1,12 @@
 """本 Bot 的全部指令：帮助、Telegram 的指令菜单与指令名单都以这里为准。"""
 
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
 from core.config import get_settings
+from models.events import NotificationRouteCategory
 from repositories.config_repo import ConfigRepository
 from services.giveaways.blind_boxes import is_open as is_blind_box_open
 from services.group_filter import current_rules
@@ -23,7 +25,8 @@ class Command:
         places: 在哪些地方的菜单中显示。
         is_admin_only: 只有 Bot 管理员可以使用。
         is_enabled: 对应的功能是否开启。
-        usage: 管理员漏写参数时的提示，从菜单中点选的指令不带参数。
+        args: 匹配参数的正则表达式，包括前面的空白；留空表示不能带参数。
+        usage: 参数不对时的提示；从菜单中点选的指令不带参数。留空时提示单独发送。
     """
 
     name: str
@@ -31,7 +34,21 @@ class Command:
     places: tuple[Place, ...] = ("main_group",)
     is_admin_only: bool = False
     is_enabled: Callable[[], bool] = lambda: True
+    args: str = ""
     usage: str = ""
+
+    @property
+    def pattern(self) -> str:
+        """匹配正确写法的正则表达式，不区分大小写。
+
+        从菜单中点选时，Telegram 会加上 Bot 的用户名，大小写可能与设置中填写的不同。
+        """
+        bot_name = re.escape(get_settings().telegram_bot_name.lstrip("@"))
+        return rf"(?i)^/{self.name}(?:@{bot_name})?{self.args}$"
+
+    def explain_usage(self) -> str:
+        """说明正确的写法。"""
+        return self.usage or f"请单独发送 `/{self.name}`，后面不要写其他内容。"
 
 
 def _is_checkin_enabled() -> bool:
@@ -40,8 +57,20 @@ def _is_checkin_enabled() -> bool:
     )
 
 
+# 入库通知与求片审核按服务器设置，没有全局的
+_BIND_CATEGORIES = "|".join(
+    category
+    for category in NotificationRouteCategory
+    if category
+    not in (
+        NotificationRouteCategory.MEDIA_LIBRARY,
+        NotificationRouteCategory.MEDIA_REQUEST,
+    )
+)
+
 COMMANDS = (
-    Command("start", "开始使用，或继续入群验证", ("private",)),
+    # 通过 t.me 链接打开 Bot 时，Telegram 会在后面附带一段参数
+    Command("start", "开始使用，或继续入群验证", ("private",), args=r"(?:\s+\S+)?"),
     Command("help", "查看可用的指令", ("private", "main_group")),
     Command("checkin", "每日签到", is_enabled=_is_checkin_enabled),
     Command("box", "花积分开盲盒", is_enabled=is_blind_box_open),
@@ -53,6 +82,7 @@ COMMANDS = (
         "修改积分，需回复对方的消息并写上分数",
         is_admin_only=True,
         is_enabled=ConfigRepository.is_points_enabled,
+        args=r"\s+(-?\d+)",
         usage="请回复对方的消息，并在指令后写上分数，例如 `/change 10` 或 `/change -5`。",
     ),
     Command("kick", "踢出群组并删除媒体账号，需回复对方的消息", is_admin_only=True),
@@ -69,11 +99,14 @@ COMMANDS = (
         "立即开始一局小游戏，后面可写类型或 cancel",
         is_admin_only=True,
         is_enabled=ConfigRepository.is_chat_drop_games_enabled,
+        args=r"(?:\s+(chest|quiz|bomb|sudoku|cancel))?",
+        usage="参数无效，可选：`/drop`、`/drop chest`、`/drop quiz`、`/drop bomb`、`/drop sudoku` 或 `/drop cancel`。",
     ),
     Command(
         "bind",
         "把通知绑定到当前话题",
         is_admin_only=True,
+        args=rf"\s+(?:(\d+)\s+(notify|request|ops|lifecycle)|global\s+({_BIND_CATEGORIES}))",
         usage="请在话题中发送，并写上服务器 ID 与通知类型，例如 `/bind 1 notify` 或 `/bind global ops_alert`。",
     ),
     Command("cancel"),  # 只在上传字幕的对话中使用，由对话中的提示说明
@@ -83,9 +116,20 @@ COMMANDS = (
 OWN_COMMANDS = frozenset(command.name for command in COMMANDS)
 
 
-def find_available(name: str) -> Command | None:
-    """按名称查找指令；不是本 Bot 的指令或对应的功能已关闭时返回 ``None``。"""
-    return next((c for c in COMMANDS if c.name == name and c.is_enabled()), None)
+def find_command(name: str) -> Command | None:
+    """按名称查找指令，不区分大小写；不是本 Bot 的指令时返回 ``None``。"""
+    return next((c for c in COMMANDS if c.name == name.lower()), None)
+
+
+def command_pattern(name: str) -> str:
+    """返回指令正确写法的正则表达式，供登记处理器使用。
+
+    Raises:
+        LookupError: 指令没有登记。
+    """
+    if (command := find_command(name)) is None:
+        raise LookupError(f"指令没有登记: {name}")
+    return command.pattern
 
 
 def describe_commands(*, is_admin: bool) -> str:

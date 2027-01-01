@@ -18,19 +18,21 @@ from telethon.tl.types import (
     InputPeerChannel,
     InputPeerUser,
     InputUser,
+    PeerUser,
 )
 
 import bootstrap.lifespan
 import main
 from bot.system import help_handler, unknown_command_handler
-from bot.utils import command_pattern
 from core.database import async_session
 from core.telegram_manager import TelethonClientWarper
 from models.blind_boxes import DEFAULT_BLIND_BOX_CONFIG
 from repositories.config_repo import ConfigRepository
-from services.bot_commands import COMMANDS
+from repositories.settings_schema import SWITCHES
+from services.bot_commands import COMMANDS, command_pattern
+from services.score_service import MessageTrackingState
 from tests.support import AppEnv, FakeTelegram, login, wait_until
-from tests.test_group_filter import LISTS
+from tests.test_group_filter import LISTS, Group
 from workers import command_menu
 from workers.command_menu import CommandMenu
 
@@ -295,47 +297,101 @@ def test_commands_match_the_handlers():
         ("/drop", True),
         ("/drop@test_bot", True),
         ("/drop@Test_Bot quiz", True),
-        ("/DROP", True),
+        ("/DROP Quiz", True),
         ("/drop@other_bot", False),
+        ("/drop nope", False),
         ("/dropx", False),
     ],
 )
 def test_menu_clicks_are_recognized(text: str, matches: bool):
     """从菜单点选时会带上 Bot 的用户名，大小写以 Telegram 中的为准。"""
-    pattern = command_pattern("drop", r"(?:\s+(\w+))?")
-    assert bool(re.match(pattern, text)) == matches
+    assert bool(re.match(command_pattern("drop"), text)) == matches
+
+
+def test_unlisted_commands_cannot_be_registered():
+    with pytest.raises(LookupError):
+        command_pattern("nothing")
+
+
+@pytest.fixture
+async def chat(board: MenuBoard, monkeypatch: pytest.MonkeyPatch) -> Group:
+    """能收到 Bot 全部答复的主群；1 是管理员，9 是普通成员。"""
+    monkeypatch.setattr("bot.system.asyncio.sleep", AsyncMock())
+    board.env.app.state.admin_ids = {1}
+    board.env.app.state.message_tracker = MessageTrackingState()
+    return Group(board.env, board.api)
+
+
+WRONG = "后面不要写其他内容"
 
 
 @pytest.mark.parametrize(
-    ("text", "sender", "reply"),
+    ("text", "admin_reply", "member_reply"),
     [
-        ("/change", ADMIN, "写上分数"),
-        ("/bind@Test_Bot", ADMIN, "在话题中发送"),
-        ("/change", 9, ""),
-        ("/info", ADMIN, ""),
-        ("/nothing", 9, "未知命令"),
-        ("/change@other_bot", ADMIN, ""),
+        ("/change", "写上分数", ""),
+        ("/change abc", "写上分数", ""),
+        ("/change@Test_Bot 10 20", "写上分数", ""),
+        ("/bind 1 wrong", "在话题中发送", ""),
+        ("/drop nope", "参数无效，可选", ""),
+        ("/warn 刷屏", WRONG, ""),
+        ("/checkin abc", WRONG, WRONG),
+        ("/checkin\n大家好", WRONG, WRONG),
+        ("/foo", "未知命令: /foo", "未知命令: /foo"),
+        ("/foo@test_bot 123", "未知命令: /foo", "未知命令: /foo"),
+        ("/checkin", "签到成功", "签到成功"),
     ],
 )
-async def test_missing_arguments_are_explained(
-    board: MenuBoard,
-    monkeypatch: pytest.MonkeyPatch,
-    text: str,
-    sender: int,
-    reply: str,
+async def test_every_command_gets_one_answer(
+    chat: Group, text: str, admin_reply: str, member_reply: str
 ):
-    answer = AsyncMock()
-    monkeypatch.setattr("bot.system.safe_reply", answer)
-    monkeypatch.setattr("bot.system.safe_delete", AsyncMock())
-    monkeypatch.setattr("bot.system.asyncio.sleep", AsyncMock())
-    event = SimpleNamespace(
-        sender_id=sender,
-        message=None,
-        pattern_match=re.match(r"^/(\w+)(?:@(\w+))?$", text),
-    )
-    await unknown_command_handler(board.env.app, event)  # type: ignore[arg-type]
-    sent = str(answer.await_args.args[1]) if answer.await_args else ""
-    assert (reply in sent) if reply else not sent
+    """写错时说明用法并清理；没有权限的人只清理，不说明管理员指令的用法。"""
+    for sender, reply in ((1, admin_reply), (9, member_reply)):
+        chat.notices.clear()
+        assert await chat.say(text, sender=sender), "指令消息应清理"
+        answers = [notice for notice, _ in chat.notices]
+        assert len(answers) == bool(reply) and reply in "".join(answers)
+
+
+@pytest.mark.parametrize(
+    ("text", "reply"),
+    [
+        ("/checkin", "签到积分功能暂不可用"),
+        ("/checkin abc", "没有开启"),
+        ("/box", "盲盒没有开放"),
+        ("/settle", "暂不可用"),
+        ("/change abc", "没有开启"),
+        ("/drop", "未开启"),
+        ("/drop nope", "没有开启"),
+    ],
+)
+async def test_disabled_features_answer_once(
+    chat: Group, board: MenuBoard, text: str, reply: str
+):
+    for key in ("enable_points", "enable_chat_drop_games"):
+        async with async_session() as session:
+            repo = ConfigRepository(session)
+            await repo.set_switch(SWITCHES[key].key, False)
+    assert await chat.say(text, sender=1)
+    [(answer, _)] = chat.notices
+    assert reply in answer and "未知命令" not in answer
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["/play 歌名", "/play@music_bot 歌名", "/checkin@other_bot abc", "/home/a.txt"],
+)
+async def test_messages_for_other_bots_are_left_alone(chat: Group, text: str):
+    assert not await chat.say(text)
+    assert not chat.notices
+
+
+async def test_private_chat_explains_unknown_commands(chat: Group):
+    await chat.say("/play 歌名", chat=PeerUser(9))
+    assert "未知命令: /play" in chat.notices[0][0]
+    chat.notices.clear()
+    await chat.say("/start ref123", chat=PeerUser(9))
+    [(answer, _)] = chat.notices
+    assert answer.startswith("/start - "), "带参数打开 Bot 时同样显示帮助"
 
 
 async def test_help_lists_what_the_sender_can_use(

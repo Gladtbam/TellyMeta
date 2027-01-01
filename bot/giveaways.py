@@ -9,11 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import errors, events
 
 from bot.decorators import provide_db_session
-from bot.utils import command_pattern, safe_reply
+from bot.utils import safe_reply
 from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
+from services.bot_commands import command_pattern
 from services.games.common import extract_message_topic_id
-from services.giveaways.blind_boxes import OPEN_CALLBACK, BlindBoxService, is_open
+from services.giveaways.blind_boxes import OPEN_CALLBACK, BlindBoxService
 from services.giveaways.lotteries import JOIN_CALLBACK, LotteryService
 from services.giveaways.red_packets import CLAIM_CALLBACK, RedPacketService
 from services.result import Result
@@ -61,8 +62,6 @@ async def blind_box_handler(
     app: FastAPI, event: events.NewMessage.Event, session: AsyncSession
 ) -> None:
     """在群里请求一个盲盒。"""
-    if not is_open():
-        return  # 没有开启时按未知指令提示
     if event.chat_id != settings.telegram_chat_id:
         await safe_reply(event, "请在群组内发送 /box。")
         return

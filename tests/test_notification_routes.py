@@ -272,9 +272,8 @@ async def test_bind_command_keeps_selection(routes: RouteApi):
         )
     )
 
-    for groups in ((None, None, None, OPS), (None, str(server_id), "ops", None)):
+    for groups in ((None, None, OPS.upper()), (str(server_id), "OPS", None)):
         message = MagicMock(chat_id=-1007, reply=AsyncMock(), respond=AsyncMock())
-        message.pattern_match.group = lambda index, groups=groups: groups[index - 1]
         message.pattern_match.groups = lambda groups=groups: groups
         message.message.reply_to = SimpleNamespace(
             forum_topic=True, reply_to_top_id=8, reply_to_msg_id=8

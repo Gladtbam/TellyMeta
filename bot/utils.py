@@ -1,5 +1,4 @@
 import asyncio
-import re
 from types import NoneType
 from typing import Any
 
@@ -7,21 +6,7 @@ from loguru import logger
 from telethon import errors
 from telethon.tl.types import MessageMediaWebPage
 
-from core.config import get_settings
 from core.task_utils import create_background_task
-
-
-def command_pattern(name: str, args: str = "") -> str:
-    """生成匹配指令的正则表达式，不区分大小写。
-
-    从菜单中点选时，Telegram 会加上 Bot 的用户名，大小写可能与设置中填写的不同。
-
-    Args:
-        name: 指令名，不含 ``/``。
-        args: 匹配参数的正则表达式，包括前面的空白。
-    """
-    bot_name = re.escape(get_settings().telegram_bot_name.lstrip("@"))
-    return rf"(?i)^/{name}(?:@{bot_name})?{args}$"
 
 
 async def _delayed_delete(message, delay: int = 10) -> None:
