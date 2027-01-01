@@ -196,7 +196,7 @@ function createPrize(kind: BoxPrizeKind, weight = 10): BoxPrize {
           action
           tone="accent"
           title="使用推荐的价格与内容"
-          subtitle="亏的概率低于一半，平均略赚；会替换下面的全部内容，保存后生效"
+          subtitle="回本最多，赚其次，亏最少，平均略赚；会替换下面的全部内容，保存后生效"
           @click="applyRecommended"
         />
       </template>

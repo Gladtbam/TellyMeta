@@ -102,7 +102,7 @@ def _prize(kind: BoxPrizeKind, weight: int, low: int = 0, high: int = 0) -> BoxP
     )
 
 
-# 亏的概率低于一半，平均返还略高于价格；由每天的次数限制多发的积分
+# 回本的概率最高，其次是赚，亏最低；平均返还略高于价格，由每天的次数限制多发的积分
 DEFAULT_BLIND_BOX_CONFIG = BlindBoxConfigDto(
     enabled=False,
     points_mode="ratio",
@@ -110,11 +110,12 @@ DEFAULT_BLIND_BOX_CONFIG = BlindBoxConfigDto(
     daily_limit=3,
     keep_minutes=5,
     prizes=[
-        _prize(BoxPrizeKind.POINTS, 30, 10, 19),
-        _prize(BoxPrizeKind.POINTS, 45, 21, 30),
-        _prize(BoxPrizeKind.POINTS, 10, 40, 60),
-        _prize(BoxPrizeKind.EMPTY, 10),
-        _prize(BoxPrizeKind.PENALTY, 5, 5, 10),
+        _prize(BoxPrizeKind.POINTS, 50, 20, 20),  # 与价格相同
+        _prize(BoxPrizeKind.POINTS, 26, 21, 30),
+        _prize(BoxPrizeKind.POINTS, 4, 40, 60),
+        _prize(BoxPrizeKind.POINTS, 12, 10, 19),
+        _prize(BoxPrizeKind.EMPTY, 5),
+        _prize(BoxPrizeKind.PENALTY, 3, 5, 10),
     ],
 )
 

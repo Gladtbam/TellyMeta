@@ -540,11 +540,12 @@ def test_defaults_follow_the_renewal_price():
             (prize.min_amount, prize.max_amount) for prize in config.prizes
         ]
 
-    small, big = [(10, 19), (21, 30), (40, 60)], [(100, 190), (210, 300), (400, 600)]
+    small = [(20, 20), (21, 30), (40, 60), (10, 19)]
+    big = [(200, 200), (210, 300), (400, 600), (100, 190)]
     assert read(100) == (20, [*small, (0, 0), (5, 10)])
     assert read(1000) == (200, [*big, (0, 0), (50, 100)])
     # 很低时不会变成 0 分，空盒仍然没有数量
-    assert read(3) == (1, [(1, 1)] * 3 + [(0, 0), (1, 1)])
+    assert read(3) == (1, [(1, 1)] * 4 + [(0, 0), (1, 1)])
     # 其他奖品的数量不是积分，不能跟着变
     other = build_config(POINTS, EXTEND, points_mode="ratio").in_points(1000)
     assert [prize.max_amount for prize in other.prizes] == [300, 7]
@@ -552,10 +553,10 @@ def test_defaults_follow_the_renewal_price():
 
 @pytest.mark.parametrize("renew_score", [*range(100, 301), 555, 999, 1000])
 def test_defaults_are_worth_opening(renew_score: int):
-    """默认配置亏的概率低于一半，平均不亏，也不会多发太多积分。"""
+    """默认配置回本的概率最高，其次是赚，亏最低；平均不亏，也不会多发太多积分。"""
     config = DEFAULT_BLIND_BOX_CONFIG.in_points(renew_score)
     total = sum(prize.weight for prize in config.prizes)
-    average = loss = 0.0
+    average = win = even = lose = 0.0
     for prize in config.prizes:
         share = prize.weight / total
         sign = {"points": 1, "penalty": -1}.get(prize.kind, 0)
@@ -563,8 +564,10 @@ def test_defaults_are_worth_opening(renew_score: int):
             sign * amount for amount in range(prize.min_amount, prize.max_amount + 1)
         ]
         average += share * sum(gains) / len(gains)
-        loss += share * sum(gain < config.price for gain in gains) / len(gains)
-    assert loss < 0.5
+        win += share * sum(gain > config.price for gain in gains) / len(gains)
+        even += share * sum(gain == config.price for gain in gains) / len(gains)
+        lose += share * sum(gain < config.price for gain in gains) / len(gains)
+    assert even > win > lose
     assert config.price <= average <= config.price * 1.05
 
 
