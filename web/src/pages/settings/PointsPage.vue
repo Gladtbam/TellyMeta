@@ -101,7 +101,7 @@ const discountStatus = computed(() => {
             :min="0"
           />
         </template>
-        <SystemSwitch setting="enable_points_chat" title="群聊发言" subtitle="统计每天的发言，定时结算为积分" />
+        <SystemSwitch setting="enable_points_chat" title="群聊发言" subtitle="统计每天的发言，定时结算为积分；服务重启前会在群里说明" />
         <NumberField
           v-if="system.enable_points_chat"
           v-model="state.form.points_message_daily_cap"

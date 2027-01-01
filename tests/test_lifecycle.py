@@ -1,5 +1,6 @@
 """程序启动、健康检查与退出。"""
 
+import asyncio
 import os
 import signal
 import socket
@@ -9,14 +10,17 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
 from fastapi import FastAPI
 
 import bootstrap.lifespan
+from core.config import get_settings
 from core.database import async_session
 from models.orm import ServerInstance
+from repositories.config_repo import ConfigRepository
 from services.notification_renderer import VerificationRejectAuditPayload
 from services.verification_audit import get_rejection_digest
 from tests.support import AppEnv, FakeTelegram
@@ -86,6 +90,53 @@ async def test_chat_counts_survive_restart(monkeypatch: pytest.MonkeyPatch):
     app = FastAPI()
     async with bootstrap.lifespan.lifespan(app):
         assert not app.state.message_tracker.message_counts
+
+
+@pytest.mark.parametrize("is_enabled", [True, False])
+@pytest.mark.usefixtures("live_env")
+async def test_restart_is_announced_when_chat_earns_points(
+    monkeypatch: pytest.MonkeyPatch, is_enabled: bool
+):
+    """开启群聊发言积分时，停止前在主群说明；启动时不发送。"""
+    monkeypatch.setattr(bootstrap.lifespan, "TelethonClientWarper", FakeTelegram)
+    async with async_session() as session:
+        await ConfigRepository(session).set_switch(
+            ConfigRepository.KEY_ENABLE_POINTS_CHAT, is_enabled
+        )
+    app = FastAPI()
+    async with bootstrap.lifespan.lifespan(app):
+        telegram = app.state.telethon_client
+        await asyncio.sleep(0.1)
+        assert not [c for c in telegram.calls if c[0] == "send_message"]
+
+    sent = [kwargs for name, _, kwargs in telegram.calls if name == "send_message"]
+    assert len(sent) == is_enabled
+    if is_enabled:
+        assert sent[0]["chat_id"] == get_settings().telegram_chat_id
+        assert "即将重启" in sent[0]["message"]
+
+
+@pytest.mark.usefixtures("live_env")
+async def test_failed_announcement_does_not_stop_shutdown(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """通知发不出去时不再重试，照常退出并保存发言条数。"""
+    monkeypatch.setattr(bootstrap.lifespan, "TelethonClientWarper", FakeTelegram)
+    async with async_session() as session:
+        await ConfigRepository(session).set_switch(
+            ConfigRepository.KEY_ENABLE_POINTS_CHAT, True
+        )
+    app = FastAPI()
+    started = 0.0
+    async with bootstrap.lifespan.lifespan(app):
+        telegram = app.state.telethon_client
+        telegram.send_message = AsyncMock(side_effect=ConnectionError)
+        app.state.message_tracker.message_counts[7] = 3
+        started = time.monotonic()
+    assert time.monotonic() - started < 3
+    telegram.send_message.assert_awaited_once()
+    saved = ConfigRepository.get_state(ConfigRepository.KEY_MESSAGE_COUNTS)
+    assert saved == '{"7": 3}'
 
 
 @pytest.mark.usefixtures("live_env")

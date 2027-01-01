@@ -806,7 +806,7 @@ ROUTE_CATEGORY_LABELS: dict[NotificationRouteCategory, tuple[str, str]] = {
     ),
     NotificationRouteCategory.COMMUNITY_ANNOUNCEMENT: (
         "维护公告",
-        "管理员在小程序发布公告并选择同时通知群组时发送",
+        "管理员在小程序发布公告并选择同时通知群组时，以及开启群聊发言积分后服务重启前发送",
     ),
     NotificationRouteCategory.COMMUNITY_SCORE: (
         "每日发言积分结算榜单",

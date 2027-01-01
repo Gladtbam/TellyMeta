@@ -41,6 +41,8 @@ from repositories.server_repo import ServerRepository
 from services.backup_service import check_copy_dir
 from services.games.common import ChatDropState
 from services.job_schedule import get_ops_triggers
+from services.notification_renderer import ServiceAnnouncementPayload
+from services.notification_service import emit_notification_safely
 from services.request_service import RequestService
 from services.score_service import (
     MessageTrackingState,
@@ -166,11 +168,31 @@ async def _save_message_counts(app: FastAPI) -> None:
         await save_message_counts(session, app.state.message_tracker)
 
 
+async def _announce_restart(app: FastAPI) -> None:
+    """开启群聊发言积分时，告诉群成员停机期间的发言不计分。
+
+    停机期间的消息不会补收，而停机前尚未结算的发言会保存到重启之后。
+    """
+    if ConfigRepository.is_points_feature_enabled(
+        ConfigRepository.KEY_ENABLE_POINTS_CHAT
+    ):
+        await emit_notification_safely(
+            app,
+            ServiceAnnouncementPayload(
+                text="服务即将重启，期间的群聊发言不计入积分。\n"
+                "之前尚未结算的发言会保留，重启后继续累计。"
+            ),
+            source_key="restart",
+        )
+
+
 async def _shutdown(app: FastAPI) -> None:
     """按依赖顺序释放运行期资源。"""
     state = app.state
     # 之后关闭的调度器等都由事件处理器使用，因此最先停止接收
     state.telethon_client.stop_receiving()
+    # 尽早发出，其余资源释放期间即可送达
+    await _run_step("发送重启通知", _announce_restart(app))
     if (traffic_service := getattr(state, "traffic_service", None)) is not None:
         await _run_step("关闭流量监听", traffic_service.stop_listener())
     await _run_step("关闭 MKV 工作协程", _cancel_task(state.mkv_worker))
