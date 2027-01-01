@@ -259,7 +259,7 @@ class VerificationService:
         """
 
         if _was_just_admitted(user_id):
-            logger.info("用户 {} 刚通过入群申请的验证，无需再次验证。", user_id)
+            logger.debug("用户 {} 刚通过入群申请的验证，无需再次验证。", user_id)
             return Result(success=False, message="")
         url = f"https://t.me/{settings.telegram_bot_name.lstrip('@')}"
         try:
@@ -809,7 +809,7 @@ async def reject_unverified_user(
         # 以删除待验证记录作为执行凭据：等待期间用户可能已通过验证，此时不得再移出或删号
         messages = await service.verification_repo.delete(user_id)
         if messages is None:
-            logger.info("用户 {} 已无待验证记录，跳过移出。", user_id)
+            logger.debug("用户 {} 已无待验证记录，跳过移出。", user_id)
             return Rejection(True)
         is_join_request = messages.is_join_request
         is_timeout = reason == _REASON_TIMEOUT and not is_ban
@@ -844,7 +844,7 @@ async def reject_unverified_user(
             else:
                 notice_id = await client.kick_participant(user_id)
         except errors.UserNotParticipantError:
-            logger.info("用户 {} 已不在群内。", user_id)
+            logger.debug("用户 {} 已不在群内。", user_id)
         except (errors.RPCError, ConnectionError, ValueError) as e:
             is_transient = isinstance(e, _TRANSIENT_ERRORS)
             if is_join_request and not is_transient:

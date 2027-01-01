@@ -196,6 +196,7 @@ def running_server(directory: Path) -> Iterator[tuple[subprocess.Popen[str], str
         "DATA_DIR": str(directory / "data"),
         "LOG_DIR": str(directory / "logs"),
         "PORT": str(port),
+        "LOG_LEVEL": "INFO",
     }
     output = directory / "output.log"
     with output.open("w", encoding="utf-8") as log:
@@ -235,3 +236,7 @@ def test_process_starts_stops_and_restarts(tmp_path: Path):
             process.send_signal(signal.SIGTERM)
             assert process.wait(timeout=30) in (0, -signal.SIGTERM)
     assert (tmp_path / "data" / "tellymeta.db").exists()
+    # 第二次启动没有任何异常，日志应当只有寥寥几行，否则真正的问题会被淹没
+    lines = (tmp_path / "output.log").read_text(encoding="utf-8").splitlines()
+    assert any("Application startup complete" in line for line in lines)
+    assert len(lines) < 30, "\n".join(lines)

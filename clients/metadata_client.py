@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable
-from typing import ClassVar
+from typing import ClassVar, override
 
 import httpx2
 from loguru import logger
@@ -18,10 +18,18 @@ class MetadataClient(AuthenticatedClient):
     source_name: ClassVar[str]
     requests_per_second: ClassVar[int]
 
+    # 404 表示没有收录，429 会等待后重试
+    handled_statuses = frozenset({404, 429})
+
     def __init__(self, client: httpx2.AsyncClient, api_key: str) -> None:
         super().__init__(client)
         self.api_key = api_key
         self._limiter = RateLimiter(rate=self.requests_per_second, per=1.0)
+
+    @property
+    @override
+    def _log_name(self) -> str:
+        return self.source_name
 
     async def _request(self, *args, **kwargs):
         """附加限速与 404 / 429 处理；连续触发 429 超过上限时抛出最后一次异常。"""

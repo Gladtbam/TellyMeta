@@ -316,7 +316,7 @@ async def emby_webhook(
     """处理来自 Emby 的 Webhook"""
     if events is None:
         return Response(content="Webhook received (Client Not Found)", status_code=200)
-    logger.info(
+    logger.debug(
         "收到来自 {} 的 Webhook, 事件类型: {}", events.server_name, payload.event
     )
     await events.handle_emby(payload)
@@ -331,7 +331,7 @@ async def jellyfin_webhook(
     """处理来自 Jellyfin 的 Webhook"""
     if events is None:
         return Response(content="Webhook received (Client Not Found)", status_code=200)
-    logger.info(
+    logger.debug(
         "收到来自 {} 的 Webhook, 事件类型: {}",
         events.server_name,
         payload.notification_type,

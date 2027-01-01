@@ -97,11 +97,12 @@ async def get_mkv_info(
 ) -> dict[str, Any] | None:
     """获取 MKV 文件的轨道、附件信息与时长（秒），确保文件存在且大小稳定后再进行处理"""
     start_time = time.time()
+    if not await aio_os.path.exists(episode_path):
+        logger.debug("正在等待 {} 存在...", episode_path)
     while not await aio_os.path.exists(episode_path):
         if time.time() - start_time > timeout:
             logger.error("超时：文件 {} 从未出现。", episode_path)
             return None
-        logger.info("正在等待 {} 存在...", episode_path)
         await asyncio.sleep(min(5.0, max(0.05, stability_wait)))
 
     last_size = -1
@@ -290,7 +291,7 @@ async def _clean_subtitles(
     subtitle_tracks = [t for t in tracks if t.get("type") == "subtitles"]
     kept_tracks = [t for t in subtitle_tracks if _should_keep_subtitle(t)]
     if len(kept_tracks) == len(subtitle_tracks):
-        logger.info("{} 中没有需要清理的字幕，正在跳过合并", episode_path)
+        logger.debug("{} 中没有需要清理的字幕，正在跳过合并", episode_path)
         return None
 
     if kept_tracks:

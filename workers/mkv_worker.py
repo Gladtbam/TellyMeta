@@ -57,20 +57,20 @@ async def _process_mkv_task(task: MkvTask, app_state: Any) -> None:
     """校验全局与单服开关后执行单个 MKV 清理任务，失败时发射运维告警。"""
     path = task.file_path
     if not ConfigRepository.is_on(ConfigRepository.KEY_ENABLE_MKV_PROCESS):
-        logger.info("全局 MKV 清理开关已关闭，跳过队列任务: {}", path)
+        logger.debug("全局 MKV 清理开关已关闭，跳过队列任务: {}", path)
         return
     if not await is_server_feature_enabled(task.server_id, "enable_mkv_process"):
-        logger.info(
+        logger.debug(
             "服务器 [{}] 未启用或已关闭 MKV 清理子开关，跳过队列任务: {}",
             task.server_id,
             path,
         )
         return
 
-    logger.info("正在处理 {} 以进行 MKV 合并", path)
+    logger.debug("正在处理 {} 以进行 MKV 合并", path)
     ok, err_msg = await mkv_merge(path)
     if ok:
-        logger.info("{} 的 MKV 合并任务已完成", path)
+        logger.debug("{} 的 MKV 合并任务已完成", path)
     else:
         raise RuntimeError(err_msg or "MKV 合并失败")
 

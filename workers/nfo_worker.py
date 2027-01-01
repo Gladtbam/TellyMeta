@@ -305,7 +305,7 @@ async def _generate_and_save_nfo(
         async with aiofiles.open(tmp_path, "w", encoding="utf-8") as nfo_file:
             await nfo_file.write(nfo_content)
         await aio_os.replace(tmp_path, file_path)
-        logger.info("已创建 NFO 文件: {}", file_path)
+        logger.debug("已创建 NFO 文件: {}", file_path)
         return True
     except OSError as e:
         with contextlib.suppress(OSError):
@@ -418,7 +418,7 @@ async def create_series_nfo_from_resource(
         return
     if not await aio_os.path.isdir(series.path):
         # Sonarr 默认在首次导入时才创建剧集目录
-        logger.info("剧集目录尚不存在，跳过 NFO: {}", series.path)
+        logger.debug("剧集目录尚不存在，跳过 NFO: {}", series.path)
         return
 
     nfo_path = Path(series.path) / "tvshow.nfo"
@@ -606,7 +606,7 @@ async def rebuild_sonarr_metadata_task(
         for index, series in enumerate(all_series, 1):
             if series.id is None:
                 continue
-            logger.info("[{}/{}] 处理剧集: {}", index, total, series.title)
+            logger.debug("[{}/{}] 处理剧集: {}", index, total, series.title)
 
             try:
                 if not await _rebuild_series_nfo(
@@ -720,7 +720,7 @@ async def handle_series_add_metadata(
         )
         await asyncio.sleep(60)
 
-        logger.info("正在为新添加的剧集 {} 检查现有集数...", payload.series.title)
+        logger.debug("正在为新添加的剧集 {} 检查现有集数...", payload.series.title)
         try:
             episodes = await client.get_episode_by_series_id(payload.series.id)
             if episodes:
@@ -837,10 +837,10 @@ async def handle_movie_add_metadata(
     """处理电影添加事件"""
     folder_path = Path(payload.movie.folderPath)
     if not await aio_os.path.isdir(folder_path):
-        logger.info("电影目录尚不存在，跳过 NFO: {}", folder_path)
+        logger.debug("电影目录尚不存在，跳过 NFO: {}", folder_path)
         return
     async with _temporary_ignore_file(folder_path):
-        logger.info("正在为新添加的电影 {} 检查现有文件...", payload.movie.title)
+        logger.debug("正在为新添加的电影 {} 检查现有文件...", payload.movie.title)
         try:
             video_files = await asyncio.to_thread(_iter_video_files, folder_path)
             for file in video_files:
@@ -874,7 +874,7 @@ async def create_movie_nfo_from_resource(
         return
     folder_path = Path(movie.path)
     if not await aio_os.path.isdir(folder_path):
-        logger.info("电影目录尚不存在，跳过 NFO: {}", folder_path)
+        logger.debug("电影目录尚不存在，跳过 NFO: {}", folder_path)
         return
     async with _temporary_ignore_file(folder_path):
         try:
@@ -925,7 +925,7 @@ async def rebuild_radarr_metadata_task(
             if movie.hasFile and movie.path and not await aio_os.path.isdir(movie.path):
                 unreachable.append(movie.path)
                 continue
-            logger.info("[{}/{}] 处理电影: {}", index, total, movie.title)
+            logger.debug("[{}/{}] 处理电影: {}", index, total, movie.title)
             await create_movie_nfo_from_resource(
                 movie,
                 tmdb_client,

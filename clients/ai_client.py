@@ -97,7 +97,7 @@ class AIClientWarper:
                 {text}
             """).strip()
 
-            logger.info("AI翻译请求，字段：{}，内容：{}", key, text)
+            logger.debug("AI翻译请求，字段：{}，内容：{}", key, text)
             response = await self.client.chat.completions.create(
                 model=self.model,
                 messages=[

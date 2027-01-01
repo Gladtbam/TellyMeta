@@ -132,10 +132,10 @@ async def translate_media_item(server_id: int, item_id: str, attempt: int = 0) -
     media_clients: dict[int, MediaService] = getattr(app.state, "media_clients", {})
     ai_client: AIClientWarper | None = getattr(app.state, "ai_client", None)
     if not ai_client:
-        logger.info("LLM 翻译未启用或未配置，跳过翻译任务: {}", item_id)
+        logger.debug("LLM 翻译未启用或未配置，跳过翻译任务: {}", item_id)
         return
     if not await is_server_feature_enabled(server_id, "enable_llm_translate"):
-        logger.info(
+        logger.debug(
             "服务器 [{}] 未启用或已关闭 LLM 翻译子开关，跳过翻译任务: {}",
             server_id,
             item_id,
@@ -306,7 +306,7 @@ async def translate_media_item(server_id: int, item_id: str, attempt: int = 0) -
     if needs_retry:
         await _schedule_retry(server_id, item_id, attempt, days=1 if ai_failed else 8)
     elif not is_translated:
-        logger.info("[{}]无需翻译ID: {}", server_id, item_id)
+        logger.debug("[{}]无需翻译ID: {}", server_id, item_id)
 
 
 async def add_translate_media_item(
@@ -336,7 +336,7 @@ async def add_translate_media_item(
         misfire_grace_time=None,
         args=[server_id, item_id, attempt],
     )
-    logger.info("已为项目 {} 添加翻译任务，{} 天后执行", item_id, days)
+    logger.debug("已为项目 {} 添加翻译任务，{} 天后执行", item_id, days)
 
 
 async def cancel_translate_media_item(server_id: int, item_id: str) -> None:
@@ -356,6 +356,6 @@ async def cancel_translate_media_item(server_id: int, item_id: str) -> None:
     job = scheduler.get_job(job_id)
     if job:
         scheduler.remove_job(job_id)
-        logger.info("已取消项目 {} 的翻译任务", item_id)
+        logger.debug("已取消项目 {} 的翻译任务", item_id)
     else:
-        logger.info("项目 {} 没有计划的翻译任务", item_id)
+        logger.debug("项目 {} 没有计划的翻译任务", item_id)

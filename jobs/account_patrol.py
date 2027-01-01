@@ -52,7 +52,7 @@ async def ban_expired_users() -> None:
 
         users = await media_repo.find_expired_for_ban()
         if not users:
-            logger.info("没有需要封禁的媒体账号。")
+            logger.debug("没有需要封禁的媒体账号。")
             return
         target_accounts = [(int(u.id), int(u.server_id)) for u in users]
         # 释放列表扫描的只读快照，保证每个账号进入锁后都能读取到最新并发提交
@@ -98,7 +98,7 @@ async def delete_expired_banned_users() -> None:
 
         users = await media_repo.find_ban()
         if not users:
-            logger.info("没有需要删除的已过期封禁媒体账号。")
+            logger.debug("没有需要删除的已过期封禁媒体账号。")
             return
 
         target_pairs = [(int(u.id), int(u.server_id)) for u in users]
@@ -232,7 +232,7 @@ async def cleanup_inactive_users() -> None:
         client: TelethonClientWarper = app.state.telethon_client
 
         users = await telegram_repo.get_all_users()
-        logger.info("开始检查非群组成员清理任务，当前总用户数: {}", len(users))
+        logger.debug("开始检查非群组成员清理任务，当前总用户数: {}", len(users))
         # 循环内的删号可能回滚会话并使 ORM 对象过期，提前取出标量
         member_ids = [int(user.id) for user in users if not user.is_admin]
 
@@ -252,7 +252,7 @@ async def cleanup_inactive_users() -> None:
                 failed_users.append(f"{uid}: 无法核验成员身份")
                 continue
             if not participant:
-                logger.info("用户 {} 不在群组中，开始清理...", uid)
+                logger.debug("用户 {} 不在群组中，开始清理...", uid)
                 result = await user_service.delete_account(uid, "both")
                 if result.success:
                     logger.info("用户 {} 清理成功: {}", uid, result.message)

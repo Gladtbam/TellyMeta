@@ -200,7 +200,7 @@ async def _shutdown(app: FastAPI) -> None:
 
     if state.scheduler.running:
         state.scheduler.shutdown(wait=True)
-        logger.info("任务计划程序已关闭")
+        logger.debug("任务计划程序已关闭")
 
     for attr in ("ai_client", "tmdb_client", "tvdb_client"):
         if (client := getattr(state, attr, None)) is not None:
@@ -234,7 +234,7 @@ async def lifespan(app: FastAPI):
         check_sqlite_version()
     await protect_stored_secrets()
 
-    logger.info("启动应用程序生命周期上下文")
+    logger.debug("启动应用程序生命周期上下文")
     set_current_app(app)
     _init_app_state(app)
 
@@ -252,6 +252,6 @@ async def lifespan(app: FastAPI):
 
     yield
 
-    logger.info("关闭应用程序生命周期上下文")
+    logger.debug("关闭应用程序生命周期上下文")
     await _shutdown(app)
-    logger.info("应用程序生命周期上下文已关闭")
+    logger.debug("应用程序生命周期上下文已关闭")

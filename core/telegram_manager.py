@@ -188,9 +188,6 @@ class TelethonClientWarper:
         """注册所有处理器"""
         for func, event_builder in self._handlers:
             self.client.add_event_handler(partial(self._handle, func), event_builder)
-            logger.info(
-                "Registered handler: {} for event: {}", func.__name__, event_builder
-            )
 
     async def _handle(self, func: Callable, event: Any) -> None:
         await self._ready.wait()

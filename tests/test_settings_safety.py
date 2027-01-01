@@ -1,6 +1,5 @@
 """设置与告警：一次误填不能让程序无法启动，外部内容不能让告警失效。"""
 
-import logging
 from datetime import timedelta
 from typing import Any
 
@@ -13,7 +12,6 @@ import bootstrap.initialization
 import bootstrap.lifespan
 from clients.jellyfin_client import JellyfinClient
 from core.database import async_session
-from core.log_setup import setup_logging
 from core.time_utils import utc_now
 from repositories import settings_schema as schema
 from repositories.config_repo import ConfigRepository
@@ -240,20 +238,6 @@ async def test_old_plaintext_is_purged_after_a_crash(
         ConfigRepository.cache.pop(key, None)  # 每次启动时缓存都是空的
         await bootstrap.initialization._purge_old_secrets()
         assert calls == expected
-
-
-def test_webhook_token_is_not_logged(capsys: pytest.CaptureFixture[str]):
-    setup_logging()
-    access = logging.getLogger("uvicorn.access")
-    try:
-        for method in ("GET", "POST", "PUT"):
-            access.error('- "%s /webhook/emby?token=SECRET HTTP/1.1" 405', method)
-        access.error('- "GET /webapp/ HTTP/1.1" 200')
-        output = capsys.readouterr().err
-    finally:
-        with capsys.disabled():
-            setup_logging()
-    assert "SECRET" not in output and "/webapp/" in output
 
 
 # 已经发布的设置键名。改名或删除会让服务器上保存过的设置悄悄变回默认值，

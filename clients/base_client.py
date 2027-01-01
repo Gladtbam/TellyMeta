@@ -34,6 +34,16 @@ def is_cloudflare_block(response: httpx2.Response) -> bool:
     return "cloudflare" in body or "just a moment" in body
 
 
+def describe_error(exc: Exception) -> str:
+    """异常说明；部分网络异常没有文字说明，此时改用异常名称。"""
+    return str(exc) or type(exc).__name__
+
+
+def preview(response: httpx2.Response) -> str:
+    """响应开头的文字；合并换行，否则按行查找日志时只能看到第一行。"""
+    return " ".join(response.text.split())[:500]
+
+
 class RateLimiter:
     """速率限制器"""
 
@@ -68,6 +78,9 @@ class RateLimiter:
 class BaseClient:
     """HTTP 客户端基类，提供通用的请求发送、重试与响应解析能力"""
 
+    # 由子类自行处理、不算出错的状态码，不写入错误日志
+    handled_statuses: frozenset[int] = frozenset()
+
     def __init__(
         self,
         client: httpx2.AsyncClient,
@@ -86,6 +99,23 @@ class BaseClient:
         self._on_request_error: RequestErrorHook | None = on_request_error
         self._on_request_recovered: RequestRecoveredHook | None = on_request_recovered
         self._is_service_down = False
+        self._logged_failures: set[str] = set()
+
+    @property
+    def _log_name(self) -> str:
+        """日志中的名称，用于区分是哪台服务器。"""
+        name = getattr(self, "server_name", "")
+        return name or type(self).__name__.removesuffix("Client")
+
+    def _log_failure(self, message: str, *, level: str = "ERROR") -> None:
+        """记录请求失败。
+
+        服务器离线时，定时任务会反复遇到同样的错误；此时只写第一次，直到恢复正常。
+        """
+        if self._is_service_down and message in self._logged_failures:
+            level = "DEBUG"
+        self._logged_failures.add(message)
+        logger.opt(depth=1).log(level, "{}：{}", self._log_name, message)
 
     def set_request_hooks(
         self,
@@ -128,10 +158,12 @@ class BaseClient:
 
     async def _notify_request_recovered(self, *, operation: str) -> None:
         """若此前处于故障态则复位并触发一次恢复钩子。"""
+        self._logged_failures.clear()
         if not self._is_service_down:
             return
         # 先复位状态再 await，避免并发请求同时成功时重复发射恢复通知
         self._is_service_down = False
+        logger.info("{}：已恢复正常", self._log_name)
         if self._on_request_recovered is None:
             return
         try:
@@ -156,7 +188,7 @@ class BaseClient:
             await self._notify_request_error(
                 operation=operation,
                 status_code=None,
-                error_message=str(exc) or type(exc).__name__,
+                error_message=describe_error(exc),
                 # 能建立连接但响应过慢或本地连接池耗尽，不代表服务整体不可用
                 service_down=not isinstance(
                     exc, (httpx2.ReadTimeout, httpx2.WriteTimeout, httpx2.PoolTimeout)
@@ -219,12 +251,9 @@ class BaseClient:
                 response = await self._client.request(method, url, **kwargs)
 
                 if is_cloudflare_block(response):
-                    logger.error(
-                        "HTTP 错误 403：请求被 Cloudflare 拦截。这通常是因为站点启用了 WAF 机器人检测或“我在受攻击”模式。"
-                    )
-                    logger.error("URL: {}", url)
-                    logger.error(
-                        "提示：请尝试将运行该程序的服务器 IP 加入站点的 Cloudflare 白名单。"
+                    self._log_failure(
+                        f"请求被 Cloudflare 拦截（{operation}），通常是因为站点启用了 WAF 机器人检测"
+                        "或“我在受攻击”模式，请将运行本程序的服务器 IP 加入 Cloudflare 白名单"
                     )
 
                 response.raise_for_status()
@@ -248,7 +277,11 @@ class BaseClient:
                 return None
 
             except ValidationError as e:
-                logger.error("响应验证错误: {}", repr(e.errors()))
+                # 不写入响应内容：既冗长，又可能含有 API Key
+                errors = e.errors(
+                    include_url=False, include_context=False, include_input=False
+                )
+                self._log_failure(f"响应内容无法识别（{operation}）：{errors}")
                 raise
             except httpx2.TimeoutException as e:
                 # 写请求在读超时后可能已被服务端执行，仅在确定未发出时才重试
@@ -256,33 +289,34 @@ class BaseClient:
                     e, (httpx2.ConnectTimeout, httpx2.PoolTimeout)
                 )
                 if attempt == max_retries or not retryable:
-                    logger.error("请求超时（已重试{}次）：{}", attempt, e)
+                    self._log_failure(
+                        f"请求超时（{operation}，已重试 {attempt} 次）：{describe_error(e)}"
+                    )
                     await self._notify_http_exception(operation, e)
                     raise
-                logger.warning(
-                    t"请求超时，正在进行第 {attempt + 1}/{max_retries} 次重试... URL: {url}"
+                self._log_failure(
+                    f"请求超时（{operation}），正在进行第 {attempt + 1}/{max_retries} 次重试",
+                    level="WARNING",
                 )
                 await asyncio.sleep(1)
             except httpx2.HTTPStatusError as e:
-                if not is_cloudflare_block(e.response):
-                    # 折叠多行错误响应体中的空白字符，避免日志检索时仅截获首行 "{"
-                    response_preview = " ".join(e.response.text.split())[:500]
-                    logger.error(
-                        "HTTP 错误（{}）：{} - {}",
-                        operation,
-                        e.response.status_code,
-                        response_preview,
+                status_code = e.response.status_code
+                is_retried_login = _suppress_auth_error and status_code in (401, 403)
+                is_expected = status_code in self.handled_statuses or is_retried_login
+                if not is_expected and not is_cloudflare_block(e.response):
+                    self._log_failure(
+                        f"HTTP 错误（{operation}）：{status_code} - {preview(e.response)}"
                     )
                 await self._notify_http_exception(
                     operation, e, suppress_auth_error=_suppress_auth_error
                 )
                 raise
             except httpx2.RequestError as e:
-                logger.error("请求错误（{}）：{}", operation, e)
+                self._log_failure(f"请求错误（{operation}）：{describe_error(e)}")
                 await self._notify_http_exception(operation, e)
                 raise
             except Exception as e:  # pylint: disable=broad-exception-caught
-                logger.error("未知错误（{}）：{}", operation, e)
+                self._log_failure(f"未知错误（{operation}）：{describe_error(e)}")
                 raise
 
         return None
@@ -513,15 +547,17 @@ class AuthenticatedClient(BaseClient):
             try:
                 await self._login()
                 self._is_logged_in = True
-                logger.info("已成功登录 {}", self.__class__.__name__)
+                logger.debug("{}：已登录", self._log_name)
             except httpx2.HTTPStatusError as e:
-                logger.error("登录失败： {}", e.response.text)
+                self._log_failure(
+                    f"登录失败：{e.response.status_code} - {preview(e.response)}"
+                )
                 raise
             except httpx2.RequestError as e:
-                logger.error("登录期间请求错误：{}", e)
+                self._log_failure(f"登录时无法连接：{describe_error(e)}")
                 raise
             except Exception as e:  # pylint: disable=broad-exception-caught
-                logger.error("登录期间出现意外错误：{}", e)
+                self._log_failure(f"登录时出现意外错误：{describe_error(e)}")
                 raise
 
     async def _request(
@@ -560,10 +596,10 @@ class AuthenticatedClient(BaseClient):
                     raise
 
                 if _retry >= self._max_retries:
-                    logger.error("达到最大重试次数，无法重新登录")
+                    self._log_failure("重新登录后仍被拒绝")
                     raise
 
-                logger.warning("会话已过期，重新登录")
+                logger.debug("{}：会话已过期，重新登录", self._log_name)
                 self._is_logged_in = False
                 await self.login()
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+import httpx2
 from loguru import logger
 
 from core.media_utils import (
@@ -80,6 +81,9 @@ class SessionReconciler(WatchTimeLedger):
         snapshot_at = self._now()
         try:
             live_sessions = await media_client.get_active_sessions()
+        except httpx2.HTTPError:
+            # 客户端已记录原因；心跳很频繁，不再重复写一条
+            return 0
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.warning("Emby 服务器 {} 心跳拉取活跃会话失败: {}", server_id, exc)
             return 0

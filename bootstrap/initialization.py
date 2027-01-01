@@ -30,7 +30,7 @@ settings = get_settings()
 
 def run_db_migrations() -> None:
     """启动时升级数据库的表结构，失败则退出。"""
-    logger.info("正在检查并执行数据库迁移...")
+    logger.debug("正在检查并执行数据库迁移...")
     try:
         upgrade_schema(DATABASE_URL)
     except Exception as e:  # pylint: disable=broad-exception-caught
@@ -69,7 +69,7 @@ def check_required_settings():
             """)
         )
     else:
-        logger.info("所有必要的配置项均已设置。")
+        logger.debug("所有必要的配置项均已设置。")
 
 
 def check_sqlite_version():
@@ -103,7 +103,7 @@ def check_sqlite_version():
             """)
         )
     else:
-        logger.info("SQLite 版本检查通过，当前版本为 {}。", sqlite3.sqlite_version)
+        logger.debug("SQLite 版本检查通过，当前版本为 {}。", sqlite3.sqlite_version)
 
 
 async def protect_stored_secrets() -> None:
@@ -185,7 +185,7 @@ def check_mkvtoolnix() -> bool:
             check=True,
             capture_output=True,
         )
-        logger.info("mkvtoolnix 检查通过。")
+        logger.debug("mkvtoolnix 检查通过。")
         return True
     except subprocess.CalledProcessError:
         logger.error("mkvtoolnix 检查失败：命令执行返回非零状态。")

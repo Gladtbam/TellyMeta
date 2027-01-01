@@ -26,7 +26,7 @@
 | `listen_host` | `0.0.0.0` | 监听地址。用 Python 直接部署且 Nginx 在同一台机器时，建议改为 `127.0.0.1`；Docker 部署不要修改 |
 | `port` | `5080` | 监听端口 |
 | `timezone` | `Asia/Shanghai` | 定时任务、日期边界、日志与通知使用的时区 |
-| `log_level` | `INFO` | 日志级别，可选 `DEBUG`、`INFO`、`WARNING`、`ERROR` |
+| `log_level` | `INFO` | 日志级别，可选 `DEBUG`、`INFO`、`WARNING`、`ERROR`。默认只记录关键操作、警告和错误；排查问题时改为 `DEBUG`，可看到定时任务、网页访问和各步骤的细节 |
 
 ## 示例
 
