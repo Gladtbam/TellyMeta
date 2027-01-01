@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import errors, events
 
 from bot.decorators import provide_db_session, require_admin
-from bot.utils import safe_reply
+from bot.utils import command_pattern, safe_reply
 from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
 from models.orm import GameType
@@ -30,7 +30,7 @@ _DROP_GAME_MAP: dict[str, GameType] = {
 
 @TelethonClientWarper.handler(
     events.NewMessage(
-        pattern=rf"^/drop(?:{settings.telegram_bot_name})?(?:\s+(\w+))?$",
+        pattern=command_pattern("drop", r"(?:\s+(\w+))?"),
         incoming=True,
     )
 )

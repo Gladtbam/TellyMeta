@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import errors, events
 
 from bot.decorators import provide_db_session
-from bot.utils import safe_reply
+from bot.utils import command_pattern, safe_reply
 from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
 from repositories.config_repo import ConfigRepository
@@ -15,9 +15,7 @@ settings = get_settings()
 
 
 @TelethonClientWarper.handler(
-    events.NewMessage(
-        pattern=rf"^/checkin({settings.telegram_bot_name})?$", incoming=True
-    )
+    events.NewMessage(pattern=command_pattern("checkin"), incoming=True)
 )
 @provide_db_session
 async def checkin_handler(

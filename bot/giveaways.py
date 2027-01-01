@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import errors, events
 
 from bot.decorators import provide_db_session
-from bot.utils import safe_reply
+from bot.utils import command_pattern, safe_reply
 from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
 from services.games.common import extract_message_topic_id
@@ -54,7 +54,7 @@ async def lottery_join_handler(
 
 
 @TelethonClientWarper.handler(
-    events.NewMessage(pattern=rf"^/box({settings.telegram_bot_name})?$", incoming=True)
+    events.NewMessage(pattern=command_pattern("box"), incoming=True)
 )
 @provide_db_session
 async def blind_box_handler(

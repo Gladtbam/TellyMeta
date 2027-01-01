@@ -24,7 +24,7 @@ from core.database import (
     async_session,
 )
 from core.job_store import create_scheduler
-from core.task_utils import cancel_background_tasks
+from core.task_utils import cancel_background_tasks, create_background_task
 from core.telegram_manager import TelethonClientWarper
 from core.time_utils import apply_process_timezone
 from jobs.account_lifecycle import recover_and_calibrate_account_lifecycles
@@ -56,6 +56,7 @@ from services.settings_service import SettingsServices
 from services.traffic_service import sync_traffic_listener
 from services.verification_audit import get_rejection_digest
 from services.verification_service import recover_verifications
+from workers.command_menu import keep_command_menu
 from workers.mkv_worker import mkv_merge_task
 
 
@@ -225,6 +226,7 @@ async def lifespan(app: FastAPI):
     _start_scheduler(app)
     await _recover_runtime_state(app)
     app.state.telethon_client.start_receiving()
+    create_background_task(keep_command_menu(app))
 
     yield
 

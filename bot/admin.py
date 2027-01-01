@@ -7,7 +7,7 @@ from telethon import Button, events
 from telethon.tl.types import InlineButtonTypeWebView, KeyboardInlineButton
 
 from bot.decorators import provide_db_session, require_admin, require_real_reply
-from bot.utils import safe_reply, safe_respond
+from bot.utils import command_pattern, safe_reply, safe_respond
 from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
 from core.telegram_message import TelegramMessage
@@ -31,7 +31,7 @@ settings = get_settings()
 
 
 @TelethonClientWarper.handler(
-    events.NewMessage(pattern=rf"^/info({settings.telegram_bot_name})?$", incoming=True)
+    events.NewMessage(pattern=command_pattern("info"), incoming=True)
 )
 @provide_db_session
 @require_admin
@@ -133,7 +133,7 @@ async def info_handler(
 
 
 @TelethonClientWarper.handler(
-    events.NewMessage(pattern=rf"^/warn({settings.telegram_bot_name})?$", incoming=True)
+    events.NewMessage(pattern=command_pattern("warn"), incoming=True)
 )
 @provide_db_session
 @require_admin
@@ -163,9 +163,7 @@ async def warn_handler(
 
 
 @TelethonClientWarper.handler(
-    events.NewMessage(
-        pattern=rf"^/change({settings.telegram_bot_name})?\s+(-?\d+)$", incoming=True
-    )
+    events.NewMessage(pattern=command_pattern("change", r"\s+(-?\d+)"), incoming=True)
 )
 @provide_db_session
 @require_admin
@@ -211,9 +209,7 @@ async def change_handler(
 
 
 @TelethonClientWarper.handler(
-    events.NewMessage(
-        pattern=rf"^/settle({settings.telegram_bot_name})?$", incoming=True
-    )
+    events.NewMessage(pattern=command_pattern("settle"), incoming=True)
 )
 @provide_db_session
 @require_admin
@@ -263,7 +259,7 @@ async def settle_handler(
 
 
 @TelethonClientWarper.handler(
-    events.NewMessage(pattern=rf"^/del({settings.telegram_bot_name})?$", incoming=True)
+    events.NewMessage(pattern=command_pattern("del"), incoming=True)
 )
 @provide_db_session
 @require_admin
@@ -292,7 +288,7 @@ async def delete_handler(
 
 
 @TelethonClientWarper.handler(
-    events.NewMessage(pattern=rf"^/kick({settings.telegram_bot_name})?$", incoming=True)
+    events.NewMessage(pattern=command_pattern("kick"), incoming=True)
 )
 @TelethonClientWarper.handler(events.CallbackQuery(pattern=b"kick_(\\d+)"))
 @provide_db_session
@@ -333,7 +329,7 @@ async def kick_handler(
 
 
 @TelethonClientWarper.handler(
-    events.NewMessage(pattern=rf"^/ban({settings.telegram_bot_name})?$", incoming=True)
+    events.NewMessage(pattern=command_pattern("ban"), incoming=True)
 )
 @TelethonClientWarper.handler(events.CallbackQuery(pattern=b"ban_(\\d+)"))
 @provide_db_session

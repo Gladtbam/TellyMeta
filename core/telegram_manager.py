@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import inspect
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from functools import partial
 from typing import Any, ClassVar, Literal, NamedTuple, cast
@@ -10,7 +10,7 @@ from typing import Any, ClassVar, Literal, NamedTuple, cast
 import python_socks
 from fastapi import FastAPI
 from loguru import logger
-from telethon import TelegramClient, errors
+from telethon import TelegramClient, errors, utils
 from telethon.errors.rpcerrorlist import (
     ChannelInvalidError,
     PeerIdInvalidError,
@@ -21,6 +21,11 @@ from telethon.events.common import EventBuilder
 from telethon.hints import MarkupLike
 from telethon.tl import functions
 from telethon.tl.types import (
+    BotCommand,
+    BotCommandScopeChats,
+    BotCommandScopeDefault,
+    BotCommandScopePeer,
+    BotCommandScopePeerUser,
     Channel,
     ChannelParticipantBanned,
     ChannelParticipantCreator,
@@ -326,6 +331,38 @@ class TelethonClientWarper:
         except errors.UserIdInvalidError as e:
             logger.error("用户ID {} 无效：{}", user_id, e)
             return False
+
+    async def set_command_menu(
+        self,
+        commands: Mapping[str, str],
+        place: Literal["private", "main_group", "other_groups"],
+        user_id: int | None = None,
+    ) -> None:
+        """设置输入 ``/`` 时显示的指令菜单。
+
+        Args:
+            commands: 指令名与说明；为空时移除该范围的菜单，改为显示更大范围的。
+            place: 显示范围。私聊使用默认范围，与 BotFather 中设置的是同一份。
+            user_id: 只对主群中的这个人显示，仅用于 ``main_group``。
+        """
+        await self._wait_until_online()
+        if place == "private":
+            scope = BotCommandScopeDefault()
+        elif place == "other_groups":
+            scope = BotCommandScopeChats()
+        else:
+            chat = await self.client.get_input_entity(self.chat_id)
+            if user_id is None:
+                scope = BotCommandScopePeer(chat)
+            else:
+                user = await self.client.get_input_entity(user_id)
+                scope = BotCommandScopePeerUser(chat, utils.get_input_user(user))
+        if commands:
+            items = [BotCommand(name, text) for name, text in commands.items()]
+            request = functions.bots.SetBotCommandsRequest(scope, "", items)
+        else:
+            request = functions.bots.ResetBotCommandsRequest(scope, "")
+        await self.client(request)
 
     async def get_chat_admins(self) -> list[ChatAdmin]:
         """获取主群的全部管理员（不含机器人），群组创建者排在最前。"""

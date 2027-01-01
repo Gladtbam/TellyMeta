@@ -19,32 +19,12 @@ from core.config import get_settings
 from core.database import async_session
 from core.telegram_manager import TelethonClientWarper
 from repositories.config_repo import ConfigRepository
+from services.bot_commands import OWN_COMMANDS
 from services.games.common import extract_message_topic_id
 from services.group_filter import Violation, current_rules
 from services.score_service import ScoreService
 
 settings = get_settings()
-
-# 本 Bot 的全部指令，包括因功能关闭而暂时不可用的；白名单不限制它们
-OWN_COMMANDS = frozenset(
-    {
-        "ban",
-        "bind",
-        "box",
-        "cancel",
-        "change",
-        "chat_id",
-        "checkin",
-        "del",
-        "drop",
-        "help",
-        "info",
-        "kick",
-        "settle",
-        "start",
-        "warn",
-    }
-)
 
 _NOTICE_SECONDS = 30
 _MAX_REMEMBERED = 1000

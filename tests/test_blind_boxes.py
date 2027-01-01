@@ -16,8 +16,6 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from telethon import errors
 
 from bot.giveaways import blind_box_handler, blind_box_open_handler
-from bot.moderation import OWN_COMMANDS
-from bot.system import _get_visible_help_lines_and_commands
 from core.database import async_session
 from core.time_utils import local_day_start_utc, utc_now
 from jobs.giveaways import clean_blind_box, recover_giveaways
@@ -35,6 +33,7 @@ from models.orm import (
 )
 from repositories.config_repo import ConfigRepository
 from repositories.settings_schema import GAMES
+from services.bot_commands import OWN_COMMANDS, describe_commands
 from services.giveaways import blind_boxes
 from services.giveaways.blind_boxes import BlindBoxService, draw
 from services.giveaways.prizes import INTERRUPTED, UNAVAILABLE
@@ -864,9 +863,9 @@ async def test_command(group: AppEnv, monkeypatch: pytest.MonkeyPatch):
 
     assert "box" in OWN_COMMANDS
     assert await say() == ""
-    assert "/box" not in str(_get_visible_help_lines_and_commands())
+    assert "/box" not in describe_commands(is_admin=False)
     await configure(group, POINTS)
-    assert "/box - 花积分开盲盒" in str(_get_visible_help_lines_and_commands())
+    assert "/box - 花积分开盲盒" in describe_commands(is_admin=False)
     assert "请在群组内发送" in await say(chat_id=100)
     assert "个人身份" in await say(sender_id=-1001)
     assert await fetch_all(BlindBox) == []

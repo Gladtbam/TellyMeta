@@ -8,8 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import errors, events
 
 from bot.decorators import provide_db_session
-from bot.moderation import OWN_COMMANDS
 from bot.utils import (
+    command_pattern,
     has_attachment,
     safe_delete,
     safe_reply,
@@ -19,12 +19,12 @@ from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
 from core.telegram_message import TelegramMessage
 from repositories.config_repo import ConfigRepository
+from services.bot_commands import describe_commands, find_available
 from services.game_service import GameService
 from services.games.common import (
     extract_message_topic_id,
     get_or_create_chat_drop_state,
 )
-from services.giveaways.blind_boxes import is_open as is_blind_box_open
 from services.group_filter import current_rules
 from services.group_members import display_name_or_id
 from services.score_service import MessageTrackingState, ScoreService
@@ -34,9 +34,7 @@ settings = get_settings()
 
 
 @TelethonClientWarper.handler(
-    events.NewMessage(
-        pattern=rf"^/start({settings.telegram_bot_name})?$", incoming=True
-    )
+    events.NewMessage(pattern=command_pattern("start"), incoming=True)
 )
 @provide_db_session
 async def start_handler(
@@ -61,74 +59,14 @@ async def start_handler(
         await verification_service.remember_captcha(event.sender_id, message.id)
 
 
-def _get_visible_help_lines_and_commands() -> tuple[list[str], set[str]]:
-    """根据全局与积分细粒度有效开关生成可见 Bot 指令帮助列表与有效指令集。
-
-    Returns:
-        ``(help_lines, known_commands)`` 二元组；禁用积分或签到时自动隐藏对应指令。
-    """
-    points_enabled = ConfigRepository.is_points_enabled()
-    checkin_enabled = ConfigRepository.is_points_feature_enabled(
-        ConfigRepository.KEY_ENABLE_POINTS_CHECKIN
-    )
-
-    lines = ["/help - [私聊]帮助"]
-    hidden: set[str] = set()
-
-    if checkin_enabled:
-        lines.append("/checkin - 签到")
-    else:
-        hidden.add("checkin")
-    if is_blind_box_open():
-        lines.append("/box - 花积分开盲盒")
-    else:
-        hidden.add("box")
-
-    lines.extend(
-        [
-            "/del - [管理员]删除 Emby 账户, 需回复一个用户",
-            "/warn - [管理员]警告用户, 需回复一个用户",
-            "/info - [管理员]查看用户信息",
-        ]
-    )
-
-    if points_enabled:
-        lines.extend(
-            [
-                "/settle - [管理员]手动结算积分",
-                "/change - [管理员]手动修改积分, 正数加负数减",
-            ]
-        )
-    else:
-        hidden.update({"settle", "change"})
-
-    if ConfigRepository.is_chat_drop_games_enabled():
-        lines.append(
-            "/drop - [管理员]手动开启或取消限时小游戏（支持 chest/quiz/bomb/sudoku/cancel）"
-        )
-    else:
-        hidden.add("drop")
-
-    lines.extend(
-        [
-            "/kick - [管理员]踢出用户, 需回复一个用户",
-            "/ban - [管理员]封禁用户, 需回复一个用户",
-            "/chat_id - 获取当前群组ID, 需在群组中使用",
-        ]
-    )
-    return lines, set(OWN_COMMANDS - hidden)
-
-
 @TelethonClientWarper.handler(
-    events.NewMessage(pattern=rf"^/help({settings.telegram_bot_name})?$", incoming=True)
+    events.NewMessage(pattern=command_pattern("help"), incoming=True)
 )
 async def help_handler(app: FastAPI, event: events.NewMessage.Event) -> None:
-    """帮助消息处理器（按有效开关动态裁剪积分与签到命令）"""
-    lines, _ = _get_visible_help_lines_and_commands()
-    msg = "\n".join(lines) + "\n"
-
+    """帮助消息处理器；只显示发送者能用的指令。"""
     if event.is_private:
-        await safe_respond(event, msg)
+        is_admin = event.sender_id in app.state.admin_ids
+        await safe_respond(event, describe_commands(is_admin=is_admin))
     else:
         await safe_reply(
             event,
@@ -140,9 +78,7 @@ async def help_handler(app: FastAPI, event: events.NewMessage.Event) -> None:
 
 
 @TelethonClientWarper.handler(
-    events.NewMessage(
-        pattern=rf"^/chat_id({settings.telegram_bot_name})?$", incoming=True
-    )
+    events.NewMessage(pattern=command_pattern("chat_id"), incoming=True)
 )
 async def chat_id_handler(app: FastAPI, event: events.NewMessage.Event) -> None:
     """群组ID处理器
@@ -262,9 +198,9 @@ async def group_message_handler(
 )
 async def unknown_command_handler(app: FastAPI, event: events.NewMessage.Event) -> None:
     """未知命令处理器
-    忽略 @ 其它 Bot 的指令；对其余未知或已禁用体系指令提示 /help 并安全清理消息
+    忽略 @ 其它 Bot 的指令；对其余未知或已禁用体系指令提示 /help 并安全清理消息。
+    管理员漏写参数的指令不会由对应的处理器处理，在这里说明用法
     """
-    _, known_commands = _get_visible_help_lines_and_commands()
     try:
         command = event.pattern_match.group(1).lower()  # type: ignore
         target_bot = event.pattern_match.group(2)  # type: ignore
@@ -277,8 +213,11 @@ async def unknown_command_handler(app: FastAPI, event: events.NewMessage.Event) 
     if target_bot and my_bot_name and target_bot.lower() != my_bot_name:
         return
 
-    if command not in known_commands:
+    known = find_available(command)
+    if known is None:
         await safe_reply(event, f"未知命令: /{command}. 使用 /help 获取帮助。")
+    elif known.usage and event.sender_id in app.state.admin_ids:
+        await safe_reply(event, known.usage)
 
     await asyncio.sleep(1)
     await safe_delete(event.message)
