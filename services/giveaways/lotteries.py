@@ -6,7 +6,6 @@ import asyncio
 from collections import Counter
 from collections.abc import Sequence
 from datetime import timedelta
-from secrets import SystemRandom
 from typing import NamedTuple
 
 from fastapi import FastAPI
@@ -15,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import async_session
 from core.job_store import schedule_once
+from core.randomness import shuffle
 from core.task_utils import create_background_task
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local, utc_now
@@ -67,7 +67,6 @@ _MIN_DURATION = timedelta(minutes=1)
 _MAX_DURATION = timedelta(days=90)
 _LIST_SINCE = timedelta(days=30)
 _LISTED = 20
-_random = SystemRandom()
 
 
 class _Entrant(NamedTuple):
@@ -293,7 +292,7 @@ class LotteryService:
             for prize in await self.repo.list_prizes([lottery_id])
         ]
         await self.session.commit()
-        _random.shuffle(entrants)
+        shuffle(entrants)
         winners = []
         for prize_id, kind, quantity in prizes:
             for _ in range(quantity):

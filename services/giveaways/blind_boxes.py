@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
-from random import SystemRandom
 from typing import NamedTuple
 
 from fastapi import FastAPI
@@ -13,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import async_session
 from core.job_store import schedule_once
+from core.randomness import choices, randint
 from core.task_utils import create_background_task
 from core.telegram_message import TelegramMessage
 from core.time_utils import local_day_start_utc, utc_now
@@ -73,7 +73,6 @@ _LISTED = 20
 _GONE = "这个盲盒已经失效，请发送 /box 重新请求。"
 _NO_PRIZES = "现在没有您能开出的奖品，请稍后再试。"
 _AMOUNT_KINDS = ACCOUNT_PRIZES | {BoxPrizeKind.POINTS, BoxPrizeKind.PENALTY}
-_random = SystemRandom()
 
 
 class _Option(NamedTuple):
@@ -122,9 +121,9 @@ def _can_win(options: Iterable[_Option]) -> bool:
 def draw(options: Sequence[_Option]) -> _Draw:
     """按权重抽取一种内容，并在范围内随机决定数量。"""
     weights = [option.prize.weight for option in options]
-    [option] = _random.choices(options, weights)
+    [option] = choices(options, weights)
     prize = option.prize
-    amount = _random.randint(prize.min_amount, prize.max_amount)
+    amount = randint(prize.min_amount, prize.max_amount)
     if prize.kind not in _AMOUNT_KINDS:
         amount = 0
     label = _describe(prize.kind, amount, amount, option.server)

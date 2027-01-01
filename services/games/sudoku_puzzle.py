@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import io
 from dataclasses import dataclass
-from random import Random
 
 from PIL import Image, ImageDraw, ImageFont
+
+from core.randomness import shuffle
 
 SUDOKU_DIFFICULTY_HOLES: dict[str, int] = {
     "easy": 36,
@@ -108,7 +109,7 @@ def count_sudoku_solutions(grid: list[int], *, limit: int = 2) -> int:
     return solutions
 
 
-def _generate_full_solution(rng: Random) -> list[int]:
+def _generate_full_solution() -> list[int]:
     """随机回溯生成一个合法的 9×9 完整数独终盘。"""
     grid = [0] * 81
     rows = [0] * 9
@@ -122,7 +123,7 @@ def _generate_full_solution(rng: Random) -> list[int]:
         b = _box_index(r, c)
         used = rows[r] | cols[c] | boxes[b]
         digits = [d for d in range(1, 10) if not (used & (1 << d))]
-        rng.shuffle(digits)
+        shuffle(digits)
         for d in digits:
             bit = 1 << d
             grid[idx] = d
@@ -141,26 +142,22 @@ def _generate_full_solution(rng: Random) -> list[int]:
     return grid
 
 
-def generate_unique_sudoku(
-    difficulty: str = "easy", *, seed: int | None = None
-) -> SudokuPuzzle:
+def generate_unique_sudoku(difficulty: str = "easy") -> SudokuPuzzle:
     """按难度实时生成经过唯一解校验的标准 9×9 数独题面。
 
     Args:
         difficulty: 难度标识（``easy`` / ``medium`` / ``hard``），未知值回退 ``easy``。
-        seed: 可选随机种子（便于确定性测试）。
 
     Returns:
         包含 81 位初始题面字符串（``0`` 表示空格）与 81 位唯一解的 ``SudokuPuzzle``。
     """
     norm_diff = difficulty if difficulty in SUDOKU_DIFFICULTY_HOLES else "easy"
     target_holes = SUDOKU_DIFFICULTY_HOLES[norm_diff]
-    rng = Random(seed)
 
-    solution = _generate_full_solution(rng)
+    solution = _generate_full_solution()
     puzzle = list(solution)
     positions = list(range(81))
-    rng.shuffle(positions)
+    shuffle(positions)
 
     removed = 0
     for pos in positions:

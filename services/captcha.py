@@ -2,9 +2,10 @@
 
 import io
 import operator
-from random import choice, randint
 
 from PIL import Image, ImageDraw, ImageFont
+
+from core.randomness import choice, randint
 
 
 def generate_captcha(expected: int | None = None):

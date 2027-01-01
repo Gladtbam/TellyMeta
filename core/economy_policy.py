@@ -6,9 +6,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from random import randint
 from typing import TYPE_CHECKING, Any, Literal
 
+from core.randomness import randint
 from core.time_utils import to_utc, utc_now
 
 if TYPE_CHECKING:

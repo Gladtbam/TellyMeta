@@ -36,6 +36,7 @@
 | 处理 Emby、Jellyfin 的新事件 | `workers/media_events.py`，两种服务器先整理成相同的内容再处理 |
 | 通知的内容与去向 | 内容在 `services/notification_renderer/`，管理员看到和修改的路由在 `services/notification_route_service.py` |
 | 用户资料与首页入口 | `services/user_profile.py`，成员首页、管理员的用户卡片和 `/info` 共用 |
+| 需要随机数 | 使用 `core/randomness.py`，不要直接用标准库的 `random` |
 | 群内置顶公告 | `services/pinned_announcement.py`，限时折扣与开放注册共用 |
 
 ## 实现要点

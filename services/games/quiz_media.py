@@ -8,13 +8,13 @@ import re
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from random import choice
 from typing import Any
 
 from loguru import logger
 from PIL import Image, ImageFilter
 
 from core.config import genre_mapping
+from core.randomness import choice
 from models.orm import MEDIA_SERVER_TYPES, ServerInstance
 from services.accounts.base import split_ids
 

@@ -4,9 +4,12 @@ import ast
 import subprocess
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
+from random import SystemRandom
 
 import pytest
 from apscheduler.util import ref_to_obj
+
+from core import randomness
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -33,6 +36,10 @@ RAW_SQL_ALLOWED = {
     "routes.health",
     "services.backup_service",
 }
+
+
+# 可以直接使用标准库随机数的模块：随机源自身，以及需要固定种子的验证码选项
+RANDOM_ALLOWED = {"core.randomness", "services.verification_service"}
 
 
 def _module_name(path: Path) -> str:
@@ -247,6 +254,24 @@ def test_routes_leave_unexpected_errors_to_the_shared_handler():
         and (node.type is None or ast.unparse(node.type) == "Exception")
     }
     assert not offenders
+
+
+def test_draws_use_the_secure_random_source():
+    """标准库的随机数可以从以往的结果推算出来，不能用于签到、掉落和开奖。"""
+    offenders = {
+        name
+        for name, tree in MODULES.items()
+        if name not in RANDOM_ALLOWED
+        for node in ast.walk(tree)
+        if (isinstance(node, ast.ImportFrom) and node.module == "random")
+        or (
+            isinstance(node, ast.Import)
+            and any(alias.name == "random" for alias in node.names)
+        )
+    }
+    assert not offenders
+    for name in ("random", "randint", "choice", "choices", "sample", "shuffle"):
+        assert isinstance(getattr(randomness, name).__self__, SystemRandom), name
 
 
 def test_every_miniapp_router_is_registered():

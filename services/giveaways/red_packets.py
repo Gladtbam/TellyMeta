@@ -6,13 +6,13 @@ import json
 import re
 from collections.abc import Sequence
 from datetime import timedelta
-from secrets import SystemRandom
 
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import async_session
 from core.job_store import schedule_once
+from core.randomness import randint, shuffle
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local, local_day_start_utc, utc_now
 from models.giveaways import (
@@ -52,7 +52,6 @@ _ENDED_LABELS = {
     GiveawayStatus.EXPIRED: "已到期",
     GiveawayStatus.CANCELLED: "已提前结束",
 }
-_random = SystemRandom()
 
 
 def split_points(total: int, shares: int, *, is_random: bool) -> list[int]:
@@ -66,11 +65,11 @@ def split_points(total: int, shares: int, *, is_random: bool) -> list[int]:
     left = total
     for remaining in range(shares, 1, -1):
         highest = min(2 * left // remaining - 1, left - remaining + 1)
-        amount = _random.randint(1, max(1, highest))
+        amount = randint(1, max(1, highest))
         amounts.append(amount)
         left -= amount
     amounts.append(left)
-    _random.shuffle(amounts)
+    shuffle(amounts)
     return amounts
 
 

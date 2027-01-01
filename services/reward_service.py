@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from random import choice, choices, randint
 from typing import Any, Literal
 
 from fastapi import FastAPI
@@ -26,6 +25,7 @@ from core.economy_policy import (
     traffic_target_tier,
 )
 from core.media_utils import get_account_lock
+from core.randomness import choice, choices, randint
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local, utc_now
 from models.nginx import format_traffic_bytes

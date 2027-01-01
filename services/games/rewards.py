@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
-from random import choice, choices, randint, random
 from typing import Any
 
 from fastapi import FastAPI
@@ -12,6 +11,7 @@ from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.economy_policy import LuckyRewardCategory
+from core.randomness import choice, choices, randint, random
 from core.time_utils import local_day_start_utc, utc_now
 from models.orm import (
     ActiveCode,

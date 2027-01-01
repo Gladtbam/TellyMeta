@@ -1,7 +1,6 @@
 import contextlib
 from dataclasses import dataclass
 from datetime import timedelta
-from random import choice, choices, randint
 from typing import Any, Literal
 
 from fastapi import FastAPI
@@ -21,6 +20,7 @@ from core.economy_policy import (
     calculate_lucky_points_reward,
 )
 from core.media_utils import get_account_lock
+from core.randomness import choice, choices, randint
 from core.telegram_message import TelegramMessage
 from core.time_utils import (
     format_local,

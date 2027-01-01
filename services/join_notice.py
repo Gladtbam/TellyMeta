@@ -1,11 +1,11 @@
 """入群须知：新成员通过入群验证前必须阅读的内容。"""
 
 from dataclasses import dataclass
-from random import sample
 from typing import Any
 from urllib.parse import urlsplit
 
 from core.config import get_settings
+from core.randomness import sample
 from models.schemas import JoinNoticeConfigUpdateDto
 from repositories.config_repo import ConfigRepository
 from repositories.settings_schema import MAX_JOIN_NOTICE_SECONDS
