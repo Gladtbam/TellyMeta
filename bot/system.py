@@ -80,8 +80,7 @@ def _get_visible_help_lines_and_commands() -> tuple[list[str], set[str]]:
     else:
         hidden.add("checkin")
     if is_blind_box_open():
-        price = ConfigRepository.get_blind_box_config().price
-        lines.append(f"/box - 花 {price} 积分开盲盒")
+        lines.append("/box - 花积分开盲盒")
     else:
         hidden.add("box")
 

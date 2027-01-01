@@ -174,7 +174,7 @@ async def mark_prize_delivered(
 async def list_blind_boxes(
     request: Request, user_id: Member, session: Session
 ) -> BlindBoxesResponse:
-    """查询盲盒的概率与本人打开过的盲盒"""
+    """查询盲盒的价格、本人打开过的盲盒，以及公开时的内容与概率"""
     is_admin = user_id in request.app.state.admin_ids
     return await BlindBoxService(request.app, session).get_page(
         user_id, is_admin=is_admin

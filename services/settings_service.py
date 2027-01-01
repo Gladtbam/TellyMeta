@@ -561,6 +561,12 @@ class SettingsServices:
             and not self.config_repo.is_traffic_enabled()
         ):
             return Result(False, "流量统计已关闭，盲盒里不能放流量包。")
+        if (
+            payload.enabled
+            and payload.points_mode == "ratio"
+            and await self.telegram_repo.get_renew_score() <= 0
+        ):
+            return Result(False, "续期现在不需要积分，不能按比例计算，请改用固定积分。")
         await self.config_repo.set_settings(
             self.config_repo.KEY_BLIND_BOX, payload.model_dump_json()
         )

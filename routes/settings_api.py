@@ -19,7 +19,7 @@ from core.crontab import CrontabError, normalize_crontab
 from core.database import get_db
 from core.telegram_manager import TelethonClientWarper
 from core.time_utils import get_configured_timezone
-from models.blind_boxes import BlindBoxConfigDto
+from models.blind_boxes import BlindBoxConfigDto, BoxValuesDto
 from models.giveaways import GiveawayConfigDto
 from models.schemas import (
     AdminDto,
@@ -49,6 +49,7 @@ from routes.auth import validate_admin_access
 from routes.dependencies import Settings, get_telethon_client
 from routes.responses import to_response
 from services.game_service import GameService
+from services.giveaways.blind_boxes import BlindBoxService
 from services.job_schedule import preview_crontab
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -268,6 +269,18 @@ async def update_blind_box_config_endpoint(
     """更新盲盒的价格、次数与内容"""
     result = await service.update_blind_box_config(payload)
     return to_response(result, key="blind_box")
+
+
+@router.get(
+    "/system/blind_box/values",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=BoxValuesDto,
+)
+async def get_blind_box_values_endpoint(
+    request: Request, session: AsyncSession = Depends(get_db)
+) -> BoxValuesDto:
+    """查询各种奖品按积分兑换价格换算的价值"""
+    return await BlindBoxService(request.app, session).get_values()
 
 
 async def _read_join_guard(client: TelethonClientWarper) -> JoinGuardDto:

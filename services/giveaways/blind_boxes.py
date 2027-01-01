@@ -11,6 +11,10 @@ from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import async_session
+from core.economy_policy import (
+    calculate_traffic_pack_points_cost,
+    is_traffic_quota_limited,
+)
 from core.job_store import schedule_once
 from core.randomness import choices, randint
 from core.task_utils import create_background_task
@@ -18,11 +22,14 @@ from core.telegram_message import TelegramMessage
 from core.time_utils import local_day_start_utc, utc_now
 from models.blind_boxes import (
     BLANKS,
+    DEFAULT_BLIND_BOX_CONFIG,
+    BlindBoxConfigDto,
     BlindBoxDto,
     BlindBoxesResponse,
     BlindBoxFailureDto,
     BoxOddsDto,
     BoxPrizeDto,
+    BoxValuesDto,
 )
 from models.giveaways import ACCOUNT_PRIZES, CODE_PRIZES, PrizeCodeDto
 from models.orm import (
@@ -70,6 +77,8 @@ _OPEN_WITHIN = timedelta(minutes=_OPEN_MINUTES)
 # 停机更久之前的卡片不再清理
 _CLEAN_SINCE = timedelta(days=2)
 _LISTED = 20
+# 续期按自然月计算，估算价值时统一按 30 天
+_MONTH_DAYS = 30
 _GONE = "这个盲盒已经失效，请发送 /box 重新请求。"
 _NO_PRIZES = "现在没有您能开出的奖品，请稍后再试。"
 _AMOUNT_KINDS = ACCOUNT_PRIZES | {BoxPrizeKind.POINTS, BoxPrizeKind.PENALTY}
@@ -111,11 +120,35 @@ def _describe(
     return (f"扣 {name}" if kind == BoxPrizeKind.PENALTY else name)[:128]
 
 
+def _describe_risk() -> str:
+    """提醒成员花了积分也可能没有收获；不公开内容时同样要说明。"""
+    kinds = {prize.kind for prize in ConfigRepository.get_blind_box_config().prizes}
+    match BoxPrizeKind.EMPTY in kinds, BoxPrizeKind.PENALTY in kinds:
+        case True, True:
+            return "可能开出空盒，也可能倒扣积分。"
+        case True, False:
+            return "可能开出空盒。"
+        case False, True:
+            return "可能倒扣积分。"
+    return ""
+
+
 def _can_win(options: Iterable[_Option]) -> bool:
     """成员是否有机会得到奖品；只剩空盒与扣分时不能让人花积分打开。"""
     return any(
         not option.unavailable and option.prize.kind not in BLANKS for option in options
     )
+
+
+def _is_outdated(card_price: int, price: int) -> bool:
+    """卡片上的价格是否已经不能使用。
+
+    内容总是按最新的设置，不能再用相差较多的旧价格打开。按比例计价时，价格会随成员的
+    积分小幅变化，不必为此重新请求。
+    """
+    is_ratio = ConfigRepository.get_blind_box_config().points_mode == "ratio"
+    slack = max(1, card_price // 20) if is_ratio else 0
+    return abs(price - card_price) > slack
 
 
 def draw(options: Sequence[_Option]) -> _Draw:
@@ -155,19 +188,29 @@ class BlindBoxService:
         self.session = session
         self.repo = BlindBoxRepository(session)
 
+    async def read_config(self) -> BlindBoxConfigDto:
+        """读取设置，按比例设置的价格与数量已经折算成积分。"""
+        config = ConfigRepository.get_blind_box_config()
+        if config.points_mode == "fixed":
+            return config
+        return config.in_points(
+            await TelegramRepository(self.session).get_renew_score()
+        )
+
     async def request(self, user_id: int, *, topic_id: int | None) -> str | None:
         """在群里发出一个待打开的盲盒，此时不扣积分；不能请求时返回原因。"""
-        if refusal := await self._find_refusal(user_id):
+        config = await self.read_config()
+        if refusal := await self._find_refusal(user_id, config):
             return refusal
         now = utc_now()
         if await self.repo.has_waiting(user_id, now - _OPEN_WITHIN):
             return "您还有一个没打开的盲盒，请先打开它。"
-        if not _can_win(await self._list_options(user_id)):
+        if not _can_win(await self._list_options(user_id, config)):
             return _NO_PRIZES
         box = BlindBox(
             user_id=user_id,
             name=await get_member_name(self.app, user_id),
-            price=ConfigRepository.get_blind_box_config().price,
+            price=config.price,
             status=BoxStatus.WAITING,
             chat_id=target_chat(),
             created_at=now,
@@ -201,13 +244,15 @@ class BlindBoxService:
             return Result(False, "这是别人的盲盒，发送 /box 请求自己的。")
         if not is_open():
             return Result(False, "盲盒已经关闭。")
-        price = ConfigRepository.get_blind_box_config().price
-        if box.price != price:
+        config = await self.read_config()
+        if _is_outdated(box.price, config.price):
             # 内容总是按最新的设置，因此不能再用旧的价格
             if await self.repo.discard(box_id) and box.message_id is not None:
                 await delete_from_group(self.app, box.chat_id, box.message_id)
-            return Result(False, f"盲盒价格已改为 {price} 积分，请重新发送 /box。")
-        options = await self._list_options(user_id)
+            return Result(
+                False, f"盲盒价格已改为 {config.price} 积分，请重新发送 /box。"
+            )
+        options = await self._list_options(user_id, config)
         if not _can_win(options):
             return Result(False, _NO_PRIZES)
         options = [option for option in options if not option.unavailable]
@@ -388,16 +433,18 @@ class BlindBoxService:
 
     async def get_page(self, user_id: int, *, is_admin: bool) -> BlindBoxesResponse:
         """返回盲盒页的内容。"""
-        config = ConfigRepository.get_blind_box_config()
+        config = await self.read_config()
         user = await TelegramRepository(self.session).get_or_create(user_id)
-        options = await self._list_options(user_id)
+        options = await self._list_options(user_id, config)
         total = sum(option.prize.weight for option in options if not option.unavailable)
         return BlindBoxesResponse(
-            refusal=await self._find_refusal(user_id) or "",
+            refusal=await self._find_refusal(user_id, config) or "",
             price=config.price,
             daily_limit=config.daily_limit,
             opened_today=await self._count_today(user_id),
             score=user.score,
+            risk=_describe_risk(),
+            is_odds_public=config.show_odds,
             odds=[
                 BoxOddsDto(
                     label=option.label,
@@ -408,7 +455,7 @@ class BlindBoxService:
                     ),
                     unavailable=option.unavailable,
                 )
-                for option in options
+                for option in (options if config.show_odds or is_admin else ())
             ],
             items=[
                 BlindBoxDto(
@@ -436,6 +483,26 @@ class BlindBoxService:
             ],
         )
 
+    async def get_values(self) -> BoxValuesDto:
+        """按折扣前的兑换价格，返回各种奖品折合的积分。"""
+        renew_score = await TelegramRepository(self.session).get_renew_score()
+        servers = await ServerRepository(self.session).get_enabled_media_servers()
+        has_traffic = ConfigRepository.is_traffic_enabled()
+        return BoxValuesDto(
+            code=renew_score,
+            extend=[
+                renew_score / (max(1, server.registration_expiry_months) * _MONTH_DAYS)
+                for server in servers
+                if renew_score > 0
+            ],
+            traffic=[
+                calculate_traffic_pack_points_cost(server, renew_score)
+                for server in servers
+                if is_traffic_quota_limited(has_traffic, server)
+            ],
+            recommended=DEFAULT_BLIND_BOX_CONFIG,
+        )
+
     async def read_code(self, box_id: int, user_id: int) -> PrizeCodeDto | str:
         """返回本人开出的激活码；不能领取时返回原因。"""
         box = await self.repo.get(box_id)
@@ -456,11 +523,12 @@ class BlindBoxService:
     def _limit_refusal(limit: int) -> str:
         return f"每天最多开 {limit} 次，请明天再来。"
 
-    async def _find_refusal(self, user_id: int) -> str | None:
+    async def _find_refusal(
+        self, user_id: int, config: BlindBoxConfigDto
+    ) -> str | None:
         """返回成员现在不能开盲盒的原因。"""
         if not is_open():
             return "盲盒没有开放。"
-        config = ConfigRepository.get_blind_box_config()
         limit = config.daily_limit
         if limit and await self._count_today(user_id) >= limit:
             return self._limit_refusal(limit)
@@ -469,9 +537,11 @@ class BlindBoxService:
             return f"积分不足，打开需要 {config.price} 积分，您有 {user.score} 积分。"
         return None
 
-    async def _list_options(self, user_id: int) -> list[_Option]:
+    async def _list_options(
+        self, user_id: int, config: BlindBoxConfigDto
+    ) -> list[_Option]:
         """列出盲盒里的内容，并标出成员不能获得的部分；已停用的功能不列出。"""
-        prizes = ConfigRepository.get_blind_box_config().prizes
+        prizes = config.prizes
         servers = {
             server.id: server
             for server in await ServerRepository(self.session).get_all_enabled()
@@ -564,9 +634,12 @@ class BlindBoxService:
         name = box.name
         if box.status == BoxStatus.WAITING:
             title = TelegramMessage.render_markdown(t"🎁 **{name}** 请求了一个盲盒")
+            notes = _describe_risk()
+            if ConfigRepository.get_blind_box_config().show_odds:
+                notes += "内容和概率见小程序「盲盒」。"
             return Card(
-                f"{title}\n\n打开需要 {box.price} 积分，{_OPEN_MINUTES} 分钟内有效。\n"
-                "内容和概率见小程序「盲盒」。",
+                f"{title}\n\n打开需要 {box.price} 积分，{_OPEN_MINUTES} 分钟内有效。"
+                f"\n{notes}".rstrip(),
                 (f"打开（{box.price} 积分）", f"{OPEN_CALLBACK}:{box.id}"),
             )
         title = TelegramMessage.render_markdown(t"🎁 **{name}** 打开了盲盒")

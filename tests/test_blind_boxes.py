@@ -1,6 +1,7 @@
 """盲盒：群里请求、扣分开盒、概率、发放失败退回、重启恢复与界面权限。"""
 
 import asyncio
+import json
 from collections import Counter
 from datetime import timedelta
 from types import SimpleNamespace
@@ -62,7 +63,8 @@ API = "/api/miniapp/blind_boxes"
 
 def build_config(*prizes: dict[str, Any], **changes: Any) -> BlindBoxConfigDto:
     blank = {"weight": 1, "min_amount": 0, "max_amount": 0, "server_id": None}
-    config = DEFAULT_BLIND_BOX_CONFIG.model_dump() | {"enabled": True} | changes
+    fixed = {"enabled": True, "points_mode": "fixed"}
+    config = DEFAULT_BLIND_BOX_CONFIG.model_dump() | fixed | changes
     if prizes:
         config["prizes"] = [blank | prize for prize in prizes]
     return BlindBoxConfigDto.model_validate(config)
@@ -352,6 +354,7 @@ async def test_odds_shown_match_what_can_be_won(
         EXTEND | {"weight": 4},
         code,
         EMPTY | {"weight": 1},
+        show_odds=True,
     )
 
     async def odds(user_id: int) -> list[tuple[str, float, str]]:
@@ -385,6 +388,266 @@ async def test_odds_shown_match_what_can_be_won(
         await session.execute(update(ServerInstance).values(is_enabled=False))
         await session.commit()
     assert "主服 注册码" not in [label for label, _, _ in await odds(100)]
+
+
+async def test_contents_are_private_unless_published(
+    group: AppEnv, api: httpx2.AsyncClient
+):
+    async def read(user_id: int) -> tuple[list[str], str, bool]:
+        page = (await api.get(API, headers=login(user_id))).json()
+        labels = [item["label"] for item in page["odds"]]
+        return labels, page["risk"], page["is_odds_public"]
+
+    penalty = {"kind": "penalty", "min_amount": 2, "max_amount": 9}
+    everything = ["30 积分", "空盒", "扣 2～9 积分"]
+    risk = "可能开出空盒，也可能倒扣积分。"
+
+    await configure(group, POINTS, EMPTY, penalty)
+    assert await read(100) == ([], risk, False)
+    assert await read(ADMIN) == (everything, risk, False)
+    # 成员的整个响应里都不能带出内容
+    raw = (await api.get(API, headers=login(100))).text
+    assert "30 积分" not in raw and "percent" not in raw
+    assert await request(group) is None
+    card = cards(group, "send_message")[-1][0]
+    assert risk in card and "内容和概率" not in card and "30 积分" not in card
+
+    await configure(group, POINTS, EMPTY, penalty, show_odds=True)
+    assert await read(100) == (everything, risk, True)
+    assert await request(group, 101) is None
+    assert f"{risk}内容和概率见小程序「盲盒」。" in cards(group, "send_message")[-1][0]
+
+
+@pytest.mark.parametrize(
+    ("blanks", "risk"),
+    [
+        ((), ""),
+        ((EMPTY,), "可能开出空盒。"),
+        (({"kind": "penalty", "min_amount": 1, "max_amount": 1},), "可能倒扣积分。"),
+    ],
+)
+async def test_risk_is_always_shown(
+    group: AppEnv, api: httpx2.AsyncClient, blanks: tuple[dict[str, Any]], risk: str
+):
+    await configure(group, POINTS, *blanks)
+    page = (await api.get(API, headers=login(100))).json()
+    assert page["risk"] == risk
+    assert await request(group) is None
+    assert cards(group, "send_message")[-1][0].endswith(
+        f"5 分钟内有效。\n{risk}".rstrip()
+    )
+
+
+async def test_settings_saved_before_the_switch_existed(group: AppEnv):
+    saved = build_config(POINTS, price=77).model_dump()
+    del saved["show_odds"], saved["points_mode"]
+    async with async_session() as session:
+        await ConfigRepository(session).set_settings(
+            ConfigRepository.KEY_BLIND_BOX, json.dumps(saved)
+        )
+    config = ConfigRepository.get_blind_box_config()
+    assert (config.enabled, config.price, config.show_odds) == (True, 77, False)
+    # 以前填写的都是积分，不能当成百分比
+    assert config.in_points(1000) == config
+
+
+async def test_prizes_are_valued_at_exchange_prices(
+    group: AppEnv, api: httpx2.AsyncClient
+):
+    async def read() -> dict[str, Any]:
+        path = "/api/settings/system/blind_box/values"
+        assert (await api.get(path, headers=login(100))).status_code == 403
+        return (await api.get(path, headers=login(ADMIN))).json()
+
+    async def change(server_id: int, **values: Any) -> None:
+        async with async_session() as session:
+            await session.execute(
+                update(ServerInstance)
+                .where(ServerInstance.id == server_id)
+                .values(**values)
+            )
+            await session.commit()
+
+    async def save(key: str, value: str) -> None:
+        async with async_session() as session:
+            await ConfigRepository(session).set_settings(key, value)
+
+    await configure(group, POINTS, price=5)
+    await save("points:renew_mode", "fixed")
+    await save("points:renew_fixed", "120")
+    assert await read() == {
+        "code": 120,
+        "extend": [],
+        "traffic": [],
+        "recommended": DEFAULT_BLIND_BOX_CONFIG.model_dump(),
+    }
+
+    limited = {"enable_traffic": True, "traffic_quota_bytes": 10**12}
+    monthly, _ = await group.add_media_server("emby", name="月付")
+    quarterly, _ = await group.add_media_server("jellyfin", name="季付")
+    disabled, _ = await group.add_media_server("emby", name="停用")
+    await change(
+        monthly,
+        registration_expiry_months=1,
+        traffic_pack_points_mode="fixed",
+        traffic_pack_points_fixed=35,
+        **limited,
+    )
+    await change(
+        quarterly,
+        registration_expiry_months=3,
+        traffic_pack_points_mode="ratio",
+        traffic_pack_points_ratio=0.5,
+        **limited,
+    )
+    await change(disabled, is_enabled=False, **limited)
+    await save("traffic:enable", "true")
+    values = await read()
+    assert values["extend"] == pytest.approx([4, 120 / 90])
+    assert values["traffic"] == [35, 60]
+
+    # 不限流量的服务器不发流量包；限时折扣不影响估算
+    await change(monthly, traffic_quota_bytes=0)
+    await save("points:discount_enabled", "true")
+    await save("points:discount_rate", "0.5")
+    end_at = int((utc_now() + timedelta(hours=1)).timestamp())
+    await save("points:discount_end_at", str(end_at))
+    for scope in ("renew", "generate_code", "traffic_pack"):
+        await save(f"points:discount_apply_{scope}", "true")
+    assert ConfigRepository.get_points_discount_snapshot().active
+    values = await read()
+    assert (values["code"], values["traffic"]) == (120, [60])
+
+    # 没有续期价格时无法换算
+    await save("points:renew_fixed", "0")
+    values = await read()
+    assert (values["code"], values["extend"]) == (0, [])
+
+
+# 按续期价格的比例
+
+
+async def set_renew_score(value: int) -> None:
+    async with async_session() as session:
+        repo = ConfigRepository(session)
+        await repo.set_settings("points:renew_mode", "fixed")
+        await repo.set_settings("points:renew_fixed", str(value))
+
+
+def test_defaults_follow_the_renewal_price():
+    def read(renew_score: int) -> tuple[int, list[tuple[int, int]]]:
+        config = DEFAULT_BLIND_BOX_CONFIG.in_points(renew_score)
+        return config.price, [
+            (prize.min_amount, prize.max_amount) for prize in config.prizes
+        ]
+
+    small, big = [(10, 19), (21, 30), (40, 60)], [(100, 190), (210, 300), (400, 600)]
+    assert read(100) == (20, [*small, (0, 0), (5, 10)])
+    assert read(1000) == (200, [*big, (0, 0), (50, 100)])
+    # 很低时不会变成 0 分，空盒仍然没有数量
+    assert read(3) == (1, [(1, 1)] * 3 + [(0, 0), (1, 1)])
+    # 其他奖品的数量不是积分，不能跟着变
+    other = build_config(POINTS, EXTEND, points_mode="ratio").in_points(1000)
+    assert [prize.max_amount for prize in other.prizes] == [300, 7]
+
+
+@pytest.mark.parametrize("renew_score", [*range(100, 301), 555, 999, 1000])
+def test_defaults_are_worth_opening(renew_score: int):
+    """默认配置亏的概率低于一半，平均不亏，也不会多发太多积分。"""
+    config = DEFAULT_BLIND_BOX_CONFIG.in_points(renew_score)
+    total = sum(prize.weight for prize in config.prizes)
+    average = loss = 0.0
+    for prize in config.prizes:
+        share = prize.weight / total
+        sign = {"points": 1, "penalty": -1}.get(prize.kind, 0)
+        gains = [
+            sign * amount for amount in range(prize.min_amount, prize.max_amount + 1)
+        ]
+        average += share * sum(gains) / len(gains)
+        loss += share * sum(gain < config.price for gain in gains) / len(gains)
+    assert loss < 0.5
+    assert config.price <= average <= config.price * 1.05
+
+
+async def test_price_and_prizes_scale_together(
+    group: AppEnv, api: httpx2.AsyncClient, monkeypatch: pytest.MonkeyPatch
+):
+    always(monkeypatch, "points")
+    await configure(group, POINTS, EMPTY, points_mode="ratio", show_odds=True)
+
+    async def read() -> tuple[int, str]:
+        page = (await api.get(API, headers=login(100))).json()
+        return page["price"], page["odds"][0]["label"]
+
+    await set_renew_score(100)
+    assert await read() == (20, "30 积分")
+    await set_renew_score(250)
+    assert await read() == (50, "75 积分")
+    assert await request(group) is None
+    assert "打开需要 50 积分" in cards(group, "send_message")[-1][0]
+    assert (await open_box(group)).success
+    box = await fetch(BlindBox)
+    assert (box.price, box.label, await scores(100)) == (50, "75 积分", [125])
+
+    # 积分不足按折算后的价格判断
+    await set_renew_score(1000)
+    assert "打开需要 200 积分，您有 125 积分" in str(await request(group))
+
+
+async def test_price_follows_members_points(group: AppEnv, api: httpx2.AsyncClient):
+    """续期价格取成员积分的中位数时，积分普遍变多，盲盒也一起变贵。"""
+    await configure(group, POINTS, points_mode="ratio")
+
+    async def read() -> int:
+        return (await api.get(API, headers=login(100))).json()["price"]
+
+    assert await read() == 20
+    async with async_session() as session:
+        await session.execute(update(TelegramUser).values(score=600))
+        await session.commit()
+    assert await read() == 120
+
+
+@pytest.mark.parametrize(
+    ("renew_score", "is_accepted"), [(1040, True), (960, True), (1100, False)]
+)
+async def test_small_price_changes_keep_the_card(
+    group: AppEnv,
+    monkeypatch: pytest.MonkeyPatch,
+    renew_score: int,
+    is_accepted: bool,
+):
+    always(monkeypatch, "points")
+    async with async_session() as session:
+        await session.execute(update(TelegramUser).values(score=500))
+        await session.commit()
+    await set_renew_score(1000)
+    await configure(group, POINTS, points_mode="ratio")
+    assert await request(group) is None
+    await set_renew_score(renew_score)
+    result = await open_box(group)
+    assert result.success is is_accepted
+    if is_accepted:  # 扣除的是卡片上写明的价格
+        assert await scores(100) == [500 - 200 + renew_score * 30 // 100]
+    else:
+        assert "已改为 220 积分" in result.message
+        assert await scores(100) == [500]
+
+
+async def test_percentages_are_checked(group: AppEnv):
+    for changes in (
+        {"price": 1001},
+        {"prizes": [POINTS | {"weight": 1, "max_amount": 1001, "server_id": None}]},
+    ):
+        with pytest.raises(ValidationError, match="1000%"):
+            build_config(points_mode="ratio", **changes)
+    assert build_config(price=1001).price == 1001
+
+    await set_renew_score(0)
+    refused = await configure(group, POINTS, points_mode="ratio")
+    assert not refused.success and "续期现在不需要积分" in refused.message
+    assert (await configure(group, POINTS, points_mode="ratio", enabled=False)).success
+    assert (await configure(group, POINTS)).success
 
 
 async def test_nothing_to_win(group: AppEnv):
@@ -603,7 +866,7 @@ async def test_command(group: AppEnv, monkeypatch: pytest.MonkeyPatch):
     assert await say() == ""
     assert "/box" not in str(_get_visible_help_lines_and_commands())
     await configure(group, POINTS)
-    assert "/box - 花 20 积分开盲盒" in str(_get_visible_help_lines_and_commands())
+    assert "/box - 花积分开盲盒" in str(_get_visible_help_lines_and_commands())
     assert "请在群组内发送" in await say(chat_id=100)
     assert "个人身份" in await say(sender_id=-1001)
     assert await fetch_all(BlindBox) == []
@@ -666,7 +929,7 @@ async def test_settings_are_saved(group: AppEnv, api: httpx2.AsyncClient):
 
     # 关闭流量统计后不能放流量包，已经放进去的也不再开出
     traffic = {"kind": "traffic", "min_amount": 50, "max_amount": 50}
-    with_traffic = build_config(POINTS, traffic).model_dump()
+    with_traffic = build_config(POINTS, traffic, show_odds=True).model_dump()
     await turn_traffic("false")
     refused = await api.post(
         f"{path}/blind_box", json=with_traffic, headers=login(ADMIN)
@@ -770,7 +1033,4 @@ async def test_deleting_a_server_removes_its_prizes(group: AppEnv):
 
     await configure(group, other, EMPTY)
     await remove(other_id)
-    assert (
-        ConfigRepository.get_blind_box_config()
-        == DEFAULT_BLIND_BOX_CONFIG.model_copy(update={"price": config.price})
-    )
+    assert ConfigRepository.get_blind_box_config() == DEFAULT_BLIND_BOX_CONFIG

@@ -215,6 +215,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/system/blind_box/values": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Blind Box Values Endpoint
+         * @description 查询各种奖品按积分兑换价格换算的价值
+         */
+        get: operations["get_blind_box_values_endpoint_api_settings_system_blind_box_values_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/join_guard": {
         parameters: {
             query?: never;
@@ -2043,7 +2063,7 @@ export interface paths {
         };
         /**
          * List Blind Boxes
-         * @description 查询盲盒的概率与本人打开过的盲盒
+         * @description 查询盲盒的价格、本人打开过的盲盒，以及公开时的内容与概率
          */
         get: operations["list_blind_boxes_api_miniapp_blind_boxes_get"];
         put?: never;
@@ -2516,12 +2536,23 @@ export interface components {
         BlindBoxConfigDto: {
             /** Enabled */
             enabled: boolean;
+            /**
+             * Points Mode
+             * @default fixed
+             * @enum {string}
+             */
+            points_mode: "fixed" | "ratio";
             /** Price */
             price: number;
             /** Daily Limit */
             daily_limit: number;
             /** Keep Minutes */
             keep_minutes: number;
+            /**
+             * Show Odds
+             * @default false
+             */
+            show_odds: boolean;
             /** Prizes */
             prizes: components["schemas"]["BoxPrizeDto"][];
         };
@@ -2583,6 +2614,10 @@ export interface components {
             opened_today: number;
             /** Score */
             score: number;
+            /** Risk */
+            risk: string;
+            /** Is Odds Public */
+            is_odds_public: boolean;
             /** Odds */
             odds: components["schemas"]["BoxOddsDto"][];
             /** Items */
@@ -2629,6 +2664,19 @@ export interface components {
          * @enum {string}
          */
         BoxStatus: "waiting" | "delivering" | "opened" | "failed" | "refunded";
+        /**
+         * BoxValuesDto
+         * @description 奖品按积分兑换价格换算的价值，用来估算收益；没有价格时为 0 或空
+         */
+        BoxValuesDto: {
+            /** Code */
+            code: number;
+            /** Extend */
+            extend: number[];
+            /** Traffic */
+            traffic: number[];
+            recommended: components["schemas"]["BlindBoxConfigDto"];
+        };
         /**
          * ChangeScoreDto
          * @description 修改积分请求
@@ -7402,6 +7450,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_blind_box_values_endpoint_api_settings_system_blind_box_values_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoxValuesDto"];
                 };
             };
             /** @description Validation Error */

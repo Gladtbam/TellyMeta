@@ -29,6 +29,11 @@ const stats = computed(() => {
       : { label: '今天已开', value: opened, unit: '次' },
   ]
 })
+const oddsNote = computed(
+  () =>
+    '每次打开都按这个概率随机，和之前开出过什么无关。' +
+    (page.value?.is_odds_public ? '' : '成员看不到这些内容，可以在「系统设置 → 盲盒」中公开。'),
+)
 const describe = (box: BlindBox) =>
   [formatShortDateTime(box.opened_at), `花费 ${box.price} 积分`, box.has_code && '点击查看激活码']
     .filter(Boolean)
@@ -60,7 +65,7 @@ const handleFailure = (boxId: number, action: 'retry' | 'delivered') =>
 <template>
   <main class="page">
     <h1 class="page__title">盲盒</h1>
-    <p class="page__lead">在群里发送 /box 请求盲盒，点「打开」后才会扣除积分。</p>
+    <p class="page__lead">在群里发送 /box 请求盲盒，点「打开」后才会扣除积分。{{ page?.risk }}</p>
 
     <StateView v-if="!page" :loading="loading" :error="error" @retry="load" />
     <template v-else>
@@ -82,7 +87,7 @@ const handleFailure = (boxId: number, action: 'retry' | 'delivered') =>
         />
       </AppSection>
 
-      <AppSection title="能开出什么" footer="每次打开都按这个概率随机，和之前开出过什么无关。">
+      <AppSection v-if="page.odds.length" title="能开出什么" :footer="oddsNote">
         <AppCell
           v-for="(item, index) in page.odds"
           :key="index"

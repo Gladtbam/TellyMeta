@@ -512,8 +512,14 @@ class ServerService:
         if len(prizes) < len(box.prizes):
             changes: dict[str, Any] = {"prizes": prizes}
             if all(prize.kind in BLANKS for prize in prizes):
-                # 没有奖品了：先关闭，等管理员重新设置
-                changes = {"prizes": DEFAULT_BLIND_BOX_CONFIG.prizes, "enabled": False}
+                # 没有奖品了：先关闭，等管理员重新设置。默认奖品要和计价方式、价格配套
+                default = DEFAULT_BLIND_BOX_CONFIG
+                changes = {
+                    "enabled": False,
+                    "points_mode": default.points_mode,
+                    "price": default.price,
+                    "prizes": default.prizes,
+                }
             await config.set_settings(
                 config.KEY_BLIND_BOX, box.model_copy(update=changes).model_dump_json()
             )

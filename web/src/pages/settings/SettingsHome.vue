@@ -82,8 +82,8 @@ const giveawaySummary = computed(() =>
   system.value.giveaways.red_packet_members_can_send ? '成员可以发红包' : '只有管理员能发红包',
 )
 const blindBoxSummary = computed(() => {
-  const { price, daily_limit: limit } = system.value.blind_box
-  return `每次 ${price} 积分，${limit ? `每人每天 ${limit} 次` : '不限次数'}`
+  const { points_mode: mode, price, daily_limit: limit } = system.value.blind_box
+  return `每次${mode === 'ratio' ? `续期价格的 ${price}%` : ` ${price} 积分`}，${limit ? `每人每天 ${limit} 次` : '不限次数'}`
 })
 const mkvSummary = computed(() =>
   system.value.mkvtoolnix_available ? '删除不需要的内封字幕' : '未检测到 mkvtoolnix，无法使用',
