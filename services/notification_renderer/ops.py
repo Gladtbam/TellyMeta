@@ -31,6 +31,7 @@ from services.notification_renderer.base import (
     _safe_http_url,
     _truncate_text,
 )
+from services.notification_renderer.paths import file_name, hide_paths
 
 _ARR_HEALTH_LEVEL_META: dict[str, tuple[str, str]] = {
     "error": ("🔴", "错误"),
@@ -74,14 +75,14 @@ class ArrManualInteractionPayload:
         for item in payload.downloadStatusMessages:
             parts = [p for p in (item.title, "; ".join(item.messages)) if p]
             if parts:
-                msgs.append("：".join(parts))
+                msgs.append("：".join(map(hide_paths, parts)))
         return cls(
             server_name=server_name
             or payload.instanceName
             or ("Sonarr" if is_sonarr else "Radarr"),
             app_type="sonarr" if is_sonarr else "radarr",
             media_title=media_title,
-            download_title=payload.downloadInfo.title or "",
+            download_title=hide_paths(payload.downloadInfo.title or ""),
             download_client=payload.downloadClient or "",
             download_status=payload.downloadStatus or "",
             messages=msgs,
@@ -118,7 +119,7 @@ class ArrHealthIssuePayload:
             app_type="sonarr" if is_sonarr else "radarr",
             level=payload.level,
             check_type=payload.type,
-            message=payload.message,
+            message=hide_paths(payload.message),
             wiki_url=payload.wikiUrl,
         )
 
@@ -153,7 +154,7 @@ class ArrHealthRestoredPayload:
             app_type="sonarr" if is_sonarr else "radarr",
             level=payload.level,
             check_type=payload.type,
-            message=payload.message,
+            message=hide_paths(payload.message),
             wiki_url=payload.wikiUrl,
         )
 
@@ -876,6 +877,9 @@ def _render_media_system_test(payload: MediaSystemTestPayload) -> RenderedNotifi
     )
 
 
+_FULL_PATH_HINT = "ℹ️ 完整路径请查看程序日志"
+
+
 def _render_mkv_process_failed(
     payload: MkvProcessFailedPayload,
 ) -> RenderedNotification:
@@ -884,12 +888,15 @@ def _render_mkv_process_failed(
         NotificationEvent.MKV_PROCESS_FAILED,
         emoji="⚠️",
         header="MKV 自动清理失败（原文件保持完整）",
-        title=f"MKV 处理失败：{_truncate_text(payload.file_path, 80)}",
+        title=f"MKV 处理失败：{_truncate_text(file_name(payload.file_path), 80)}",
         fields=[
             ("来源", payload.server_name),
-            ("文件路径", _truncate_text(payload.file_path, 180)),
+            ("文件", _truncate_text(file_name(payload.file_path), 180)),
         ],
-        blocks=[_render_labeled_text_block("诊断信息", payload.error_message)],
+        blocks=[
+            _render_labeled_text_block("诊断信息", hide_paths(payload.error_message)),
+            _FULL_PATH_HINT,
+        ],
         hashtag="#运维告警 #MKV",
         action_url=payload.action_url,
     )
@@ -904,9 +911,12 @@ def _render_mkv_path_unmapped(payload: MkvPathUnmappedPayload) -> RenderedNotifi
         title=f"MKV 路径未映射：{payload.server_name}",
         fields=[
             ("来源", payload.server_name),
-            ("远端路径", _truncate_text(payload.remote_path, 180)),
+            ("文件", _truncate_text(file_name(payload.remote_path), 180)),
         ],
-        blocks=[_render_labeled_text_block("诊断说明", payload.diagnostic)],
+        blocks=[
+            _render_labeled_text_block("诊断说明", hide_paths(payload.diagnostic)),
+            _FULL_PATH_HINT,
+        ],
         hashtag="#运维告警 #MKV",
         action_url=payload.action_url,
     )
@@ -916,6 +926,12 @@ def _render_nfo_process_failed(
     payload: NfoProcessFailedPayload,
 ) -> RenderedNotification:
     """渲染 NFO_PROCESS_FAILED NFO 元数据生成失败告警。"""
+    # 每部剧集的文件都叫 tvshow.nfo，保留所在文件夹才能看出是哪一部
+    target = (
+        file_name(payload.target_path, parents=1)
+        if payload.target_path.lower().endswith(".nfo")
+        else hide_paths(payload.target_path)
+    )
     return _render_ops_card(
         NotificationEvent.NFO_PROCESS_FAILED,
         emoji="📄",
@@ -924,9 +940,12 @@ def _render_nfo_process_failed(
         fields=[
             ("来源", payload.server_name),
             ("NFO 类型", payload.nfo_kind),
-            ("目标路径", _truncate_text(payload.target_path, 180)),
+            ("目标", _truncate_text(target, 180)),
         ],
-        blocks=[_render_labeled_text_block("异常详情", payload.error_message)],
+        blocks=[
+            _render_labeled_text_block("异常详情", hide_paths(payload.error_message)),
+            _FULL_PATH_HINT,
+        ],
         hashtag="#运维告警 #NFO",
         action_url=payload.action_url,
     )
@@ -986,7 +1005,9 @@ def _render_external_server_error(
             ("操作", payload.operation),
             ("HTTP 状态码", payload.status_code),
         ],
-        blocks=[_render_labeled_text_block("错误详情", payload.error_message)],
+        blocks=[
+            _render_labeled_text_block("错误详情", hide_paths(payload.error_message))
+        ],
         hashtag="#运维告警 #服务异常",
         action_url=payload.action_url,
     )

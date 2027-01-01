@@ -44,6 +44,7 @@ from services.notification_renderer.media_common import (
     extract_arr_media_spec,
     extract_arr_poster_url,
 )
+from services.notification_renderer.paths import file_name
 
 
 @dataclass(frozen=True, slots=True)
@@ -344,7 +345,6 @@ class SonarrSeriesAddPayload:
     title: str
     year: int | None = None
     genres: Sequence[str] = ()
-    path: str = ""
     tvdb_id: int | None = None
     tmdb_id: int | None = None
     imdb_id: str | None = None
@@ -368,7 +368,6 @@ class SonarrSeriesAddPayload:
             title=payload.series.title,
             year=payload.series.year or None,
             genres=payload.series.genres,
-            path=payload.series.path,
             tvdb_id=payload.series.tvdbId or None,
             tmdb_id=payload.series.tmdbId or None,
             imdb_id=payload.series.imdbId or None,
@@ -469,9 +468,9 @@ class SonarrRenamePayload:
         image: Any = None,
     ) -> SonarrRenamePayload:
         """从 ``SonarrWebhookRenamePayload`` 构造强类型渲染载荷。"""
-        files = [f.relativePath for f in payload.renamedEpisodeFiles]
+        files = [file_name(f.relativePath) for f in payload.renamedEpisodeFiles]
         pairs = [
-            (f.previousRelativePath, f.relativePath)
+            (file_name(f.previousRelativePath), file_name(f.relativePath))
             for f in payload.renamedEpisodeFiles
         ]
         return cls(
@@ -503,7 +502,7 @@ class SonarrDeletePayload:
     imdb_id: str | None = None
     delete_scope: Literal["series", "episode_file"] = "series"
     episodes: Sequence[SonarrEpisode | EpisodeDetail | Mapping[str, Any]] = ()
-    file_path: str = ""
+    deleted_file: str = ""
     quality: str = ""
     size_bytes: int | None = None
     delete_reason: str = ""
@@ -532,7 +531,9 @@ class SonarrDeletePayload:
                 imdb_id=payload.series.imdbId or None,
                 delete_scope="episode_file",
                 episodes=payload.episodes,
-                file_path=payload.episodeFile.relativePath or payload.episodeFile.path,
+                deleted_file=file_name(
+                    payload.episodeFile.relativePath or payload.episodeFile.path
+                ),
                 quality=payload.episodeFile.quality or "",
                 size_bytes=payload.episodeFile.size,
                 delete_reason=payload.deleteReason,
@@ -641,7 +642,6 @@ class RadarrMovieAddPayload:
     tmdb_id: int | None = None
     imdb_id: str | None = None
     tags: Sequence[str] = ()
-    folder_path: str = ""
     add_method: str = ""
     images: Sequence[MediaCover] = ()
     image: Any = None
@@ -665,7 +665,6 @@ class RadarrMovieAddPayload:
             tmdb_id=payload.movie.tmdbId or None,
             imdb_id=payload.movie.imdbId or None,
             tags=payload.movie.tags,
-            folder_path=payload.movie.folderPath,
             add_method=payload.addMethod,
             images=payload.movie.images,
             image=image,
@@ -755,9 +754,10 @@ class RadarrRenamePayload:
         image: Any = None,
     ) -> RadarrRenamePayload:
         """从 ``RadarrWebhookRenamePayload`` 构造强类型渲染载荷。"""
-        files = [f.relativePath for f in payload.renamedMovieFiles]
+        files = [file_name(f.relativePath) for f in payload.renamedMovieFiles]
         pairs = [
-            (f.previousRelativePath, f.relativePath) for f in payload.renamedMovieFiles
+            (file_name(f.previousRelativePath), file_name(f.relativePath))
+            for f in payload.renamedMovieFiles
         ]
         return cls(
             server_name=server_name or payload.instanceName or "Radarr",
@@ -785,7 +785,7 @@ class RadarrDeletePayload:
     tmdb_id: int | None = None
     imdb_id: str | None = None
     delete_scope: Literal["movie", "movie_file"] = "movie"
-    file_path: str = ""
+    deleted_file: str = ""
     quality: str = ""
     size_bytes: int | None = None
     delete_reason: str = ""
@@ -812,7 +812,9 @@ class RadarrDeletePayload:
                 tmdb_id=payload.movie.tmdbId or None,
                 imdb_id=payload.movie.imdbId or None,
                 delete_scope="movie_file",
-                file_path=payload.movieFile.relativePath or payload.movieFile.path,
+                deleted_file=file_name(
+                    payload.movieFile.relativePath or payload.movieFile.path
+                ),
                 quality=payload.movieFile.quality or "",
                 size_bytes=payload.movieFile.size,
                 delete_reason=payload.deleteReason,
@@ -981,11 +983,6 @@ def _render_sonarr_series_add(
     if tags_text:
         genre_parts.append(f"🔖 {tags_text}")
     genres_line = " · ".join(genre_parts)
-    path_line = (
-        TelegramMessage.render_html(t"📁 <b>路径</b>: <code>{payload.path}</code>")
-        if payload.path
-        else ""
-    )
     overview_block = _format_expandable_quote(payload.overview, limit=200, prefix="📝 ")
     links_line = _build_arr_links_line(
         "series",
@@ -1000,7 +997,6 @@ def _render_sonarr_series_add(
                 t"🎬 <b>标题</b>: <b>{payload.title}</b>{year_part}"
             ),
             genres_line,
-            path_line,
             links_line,
             overview_block,
         ],
@@ -1139,7 +1135,7 @@ def _render_arr_rename_card(
         for old_p, new_p in list(rename_pairs)[:5]:
             old_name = _truncate_text(old_p, 70)
             new_name = _truncate_text(new_p, 70)
-            if old_name and new_name:
+            if old_name and new_name and old_p != new_p:
                 preview.append(
                     TelegramMessage.render_html(
                         t"• <code>{old_name}</code> ➔ <code>{new_name}</code>"
@@ -1206,7 +1202,7 @@ def _render_arr_delete_card(
     hashtag: str,
     item_type: str,
     episodes: list[EpisodeDetail] | None = None,
-    file_path: str = "",
+    deleted_file: str = "",
     quality: str = "",
     size_bytes: int | None = None,
     delete_reason: str = "",
@@ -1241,11 +1237,11 @@ def _render_arr_delete_card(
         if reason_text
         else ""
     )
-    path_line = (
+    file_line = (
         TelegramMessage.render_html(
-            t"📁 <b>文件</b>: <code>{_truncate_text(file_path, 160)}</code>"
+            t"📄 <b>文件</b>: <code>{_truncate_text(deleted_file, 160)}</code>"
         )
-        if file_path
+        if deleted_file
         else ""
     )
     links_line = _build_arr_links_line(
@@ -1260,7 +1256,7 @@ def _render_arr_delete_card(
             ep_block,
             meta_line,
             reason_line,
-            path_line,
+            file_line,
             links_line,
         ],
         TelegramMessage.render_html(t"🖥️ <code>{server_name}</code> · {hashtag}"),
@@ -1343,7 +1339,7 @@ def _render_sonarr_delete(payload: SonarrDeletePayload) -> RenderedNotification:
         hashtag="#Sonarr #删除",
         item_type="series",
         episodes=_normalize_episodes(payload.episodes),
-        file_path=payload.file_path,
+        deleted_file=payload.deleted_file,
         quality=payload.quality,
         size_bytes=payload.size_bytes,
         delete_reason=payload.delete_reason,
@@ -1433,13 +1429,6 @@ def _render_radarr_movie_add(payload: RadarrMovieAddPayload) -> RenderedNotifica
         if method_text
         else ""
     )
-    path_line = (
-        TelegramMessage.render_html(
-            t"📁 <b>路径</b>: <code>{payload.folder_path}</code>"
-        )
-        if payload.folder_path
-        else ""
-    )
     links_line = _build_arr_links_line(
         "movie", tmdb_id=payload.tmdb_id, imdb_id=payload.imdb_id
     )
@@ -1452,7 +1441,6 @@ def _render_radarr_movie_add(payload: RadarrMovieAddPayload) -> RenderedNotifica
             ),
             genres_line,
             method_line,
-            path_line,
             links_line,
             overview_block,
         ],
@@ -1534,7 +1522,7 @@ def _render_radarr_delete(payload: RadarrDeletePayload) -> RenderedNotification:
         server_name=payload.server_name,
         hashtag="#Radarr #删除",
         item_type="movie",
-        file_path=payload.file_path,
+        deleted_file=payload.deleted_file,
         quality=payload.quality,
         size_bytes=payload.size_bytes,
         delete_reason=payload.delete_reason,
