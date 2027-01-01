@@ -16,6 +16,7 @@ from core.database import async_session
 from core.time_utils import utc_now
 from services.notification_renderer import DbBackupFailedPayload
 from services.notification_service import NotificationService
+from services.user_service import UserService
 from tests.support import AppEnv, login
 
 OPS = "ops_alert"
@@ -165,6 +166,41 @@ async def test_admins_get_their_own_version_of_expiry_notices(
     banned, deleted = messages[9]
     assert "您的媒体账号因有效期到期未续期已被禁用" in banned
     assert "媒体账号已删除" in deleted
+
+
+async def test_admins_get_one_notice_about_themselves(routes: RouteApi):
+    """本人也是接收通知的管理员时只发一份，其他管理员和群组照常。"""
+    env = routes.env
+
+    async def adjust(user_id: int) -> list[int]:
+        """调整积分，返回收到通知的会话。"""
+        env.telegram.calls.clear()
+        async with async_session() as session:
+            result = await UserService(env.app, session).change_user_score(user_id, 5)
+        assert result.success
+        await NotificationService(env.app).runtime.drain(10)
+        calls = env.telegram.calls
+        return sorted(
+            kwargs["chat_id"] for name, _, kwargs in calls if name == "send_message"
+        )
+
+    await routes.save("admin_dm_group", category="account_lifecycle")
+    assert await adjust(2) == [1, 2, 3]
+    assert await adjust(9) == [1, 2, 3, 9]
+    await routes.save("admin_dm_group", category="account_lifecycle", admin_ids=[2])
+    assert await adjust(2) == [2]
+    await routes.save(
+        "chat_or_channel", category="account_lifecycle", target_chat_id=CHAT
+    )
+    assert await adjust(2) == [CHAT, 2]
+
+
+async def test_expired_admin_gets_the_notice_written_for_users(routes: RouteApi):
+    await routes.toggle_admin(9)
+    await routes.save("admin_dm_group", category="account_lifecycle", admin_ids=[2, 9])
+    messages = await expire_account(routes)
+    assert {chat: len(texts) for chat, texts in messages.items()} == {2: 2, 9: 2}
+    assert "您的媒体账号" in messages[9][0] and "您" not in messages[2][0]
 
 
 async def test_expiry_notices_go_only_to_the_user_by_default(routes: RouteApi):

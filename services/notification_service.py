@@ -499,6 +499,16 @@ class NotificationService:
         target_user_id = (
             user_id if user_id is not None else getattr(payload, "target_user_id", None)
         )
+        # 通知本人时私聊对象的 ID；不需要或本人关闭了这类通知时为空
+        dm_user_id = (
+            target_user_id
+            if spec.audience
+            in (NotificationAudience.USER_DM, NotificationAudience.BOTH)
+            and isinstance(target_user_id, int)
+            and target_user_id > 0
+            and await self._is_user_dm_allowed(target_user_id, spec, session)
+            else None
+        )
         enqueued = False
         if spec.audience != NotificationAudience.USER_DM:
             enqueued = await self._emit_to_route(
@@ -507,23 +517,19 @@ class NotificationService:
                 payload,
                 rendered,
                 user_id=target_user_id,
+                dm_user_id=dm_user_id,
                 source_key=effective_source,
                 server_id=server_id,
                 session=session,
             )
 
-        if (
-            spec.audience in (NotificationAudience.USER_DM, NotificationAudience.BOTH)
-            and isinstance(target_user_id, int)
-            and target_user_id > 0
-            and await self._is_user_dm_allowed(target_user_id, spec, session)
-        ):
+        if dm_user_id is not None:
             self.runtime.enqueue(
                 self._build_dm_job(
                     spec,
                     rendered,
                     category=category,
-                    user_id=target_user_id,
+                    user_id=dm_user_id,
                     server_id=server_id,
                     skip_inbox_fallback=skip_inbox_fallback,
                 )
@@ -539,11 +545,15 @@ class NotificationService:
         rendered: RenderedNotification,
         *,
         user_id: int | None,
+        dm_user_id: int | None,
         source_key: str,
         server_id: int | None,
         session: AsyncSession | None,
     ) -> bool:
-        """将事件投递到其路由目标；运维告警按来源冷却去重并记录审计日志。"""
+        """将事件投递到其路由目标；运维告警按来源冷却去重并记录审计日志。
+
+        ``dm_user_id`` 另有一份发给本人的私聊，本人同时是接收通知的管理员时不再重复发送。
+        """
         runtime = self.runtime
         cooldown_key = (spec.event.value, source_key)
         previous = cooldown = None
@@ -576,6 +586,8 @@ class NotificationService:
                 cooldown.expires_at = previous.expires_at
         if targets is None:
             return False
+        if dm_user_id is not None:
+            targets = [target for target in targets if target.chat_id != dm_user_id]
         if (
             targets
             and user_id is not None
