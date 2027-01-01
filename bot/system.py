@@ -147,9 +147,10 @@ async def group_message_handler(
 
     user_id = event.sender_id
 
+    # 不能用 text 判断：指令带有加粗等格式时，它以格式标记开头
+    if (event.message.raw_text or "").lstrip().startswith("/"):
+        return  # 指令不计发言积分，也不算连续发言
     text = event.message.text.strip()
-    if text.startswith("/"):
-        return
 
     # 仅在总开关与群聊发言子开关均生效，且不在“不计积分”名单时累计积分；不计分时仍保留防刷屏警告检测
     chat_points_enabled = ConfigRepository.is_points_feature_enabled(

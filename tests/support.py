@@ -38,6 +38,7 @@ from core.time_utils import utc_now
 from models.orm import MediaUser, ServerInstance, TelegramUser
 from repositories.config_repo import ConfigRepository
 from services.account_service import AccountService
+from services.score_service import MessageTrackingState
 from services.security_lock_service import SecurityLockService
 
 GIB = 1024**3
@@ -557,6 +558,7 @@ async def open_app_env(directory: Path) -> AsyncIterator[AppEnv]:
     app.state.scheduler = env.scheduler
     app.state.admin_ids = {1}
     app.state.creator_id = env.telegram.creator_id
+    app.state.message_tracker = MessageTrackingState()
     app.state.db_engine = engine
     for name in ("media_clients", "sonarr_clients", "radarr_clients", "qb_clients"):
         setattr(app.state, name, {})

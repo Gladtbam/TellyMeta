@@ -207,8 +207,8 @@ const discountStatus = computed(() => {
         </template>
       </AppSection>
 
-      <AppSection title="扣除积分">
-        <SystemSwitch setting="enable_points_spam" title="刷屏时扣分" subtitle="关闭后只警告，不扣积分" />
+      <AppSection title="扣除积分" footer="无论是否扣分，成员被警告后，尚未结算的发言都会清零，之后重新累计。">
+        <SystemSwitch setting="enable_points_spam" title="刷屏时扣分" subtitle="关闭后只警告，不扣已有积分" />
         <SystemSwitch
           setting="enable_points_warn"
           title="被警告时扣分"

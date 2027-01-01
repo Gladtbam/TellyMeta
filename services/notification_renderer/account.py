@@ -277,6 +277,7 @@ class AdminUserActionPayload:
     media_name: str | None = None
     reason: str = ""
     warning_count: int | None = None
+    cleared_messages: int = 0
     score_delta: int | None = None
     current_score: int | None = None
     traffic_delta_bytes: int | None = None
@@ -1122,6 +1123,12 @@ def _render_admin_user_action(payload: AdminUserActionPayload) -> RenderedNotifi
         lines.append(
             TelegramMessage.render_html(
                 t"累计警告次数: <code>{payload.warning_count}</code>"
+            )
+        )
+    if payload.cleared_messages:
+        lines.append(
+            TelegramMessage.render_html(
+                t"尚未结算的发言: <code>{payload.cleared_messages}</code> 条，不再计入积分"
             )
         )
 

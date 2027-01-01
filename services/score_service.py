@@ -22,6 +22,10 @@ class MessageTrackingState:
     consecutive_count: int = 0
     message_counts: dict[int, int] = field(default_factory=dict)
 
+    def clear_user(self, user_id: int) -> int:
+        """成员被警告时清空其尚未结算的发言，返回清空的条数。"""
+        return self.message_counts.pop(user_id, 0)
+
 
 async def save_message_counts(
     session: AsyncSession, state: MessageTrackingState
@@ -129,7 +133,7 @@ class ScoreService:
         reason: str,
         detail: str,
     ) -> Result:
-        """自动警告群成员一次，返回要发到群里的提示。
+        """自动警告群成员一次并清空其尚未结算的发言，返回要发到群里的提示。
 
         Args:
             user_id: 被警告的成员。
@@ -145,8 +149,11 @@ class ScoreService:
             )
         else:
             user = await self.telegram_repo.update_warn_only(user_id)
+        cleared = self.state.clear_user(user_id)
         name = await display_name_or_id(client, user_id)
         score_line = f"\n当前积分: **{int(user.score)}**" if has_penalty else ""
+        if cleared:
+            score_line += f"\n尚未结算的 {cleared} 条发言不再计入积分。"
         return Result(
             success=True,
             message=TelegramMessage.render_markdown(t"""\

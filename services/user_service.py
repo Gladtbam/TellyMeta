@@ -531,7 +531,9 @@ class UserService:
         operator_name: str = "管理员",
         reason: str = "",
     ) -> TelegramUser:
-        """为目标用户累计警告次数；仅在积分惩罚通道生效时连带扣除等额积分并发送操作回执。
+        """为目标用户累计警告次数，清空其尚未结算的发言，并发送操作回执。
+
+        仅在积分惩罚通道生效时连带扣除与警告次数等额的积分。
 
         Args:
             target_user_id: 目标用户 Telegram ID。
@@ -557,6 +559,7 @@ class UserService:
             user = await self.telegram_repo.update_warn_only(
                 target_user_id, increment=increment
             )
+        cleared = self.app.state.message_tracker.clear_user(target_user_id)
 
         target_name = await resolve_tg_display_name(self.app, target_user_id)
         actual_delta = (int(user.score) - prev_score) if warn_penalty_enabled else None
@@ -568,6 +571,7 @@ class UserService:
                 operator_name=operator_name.strip() or "管理员",
                 reason=reason,
                 warning_count=int(user.warning_count),
+                cleared_messages=cleared,
                 score_delta=actual_delta,
                 current_score=int(user.score) if warn_penalty_enabled else None,
                 economy=EffectiveEconomyContext.from_cache(None),
