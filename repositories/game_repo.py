@@ -53,6 +53,16 @@ class GameRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
+    async def list_recent_states(self, game_type: str, limit: int) -> list[str]:
+        """按从新到旧的顺序，返回某种玩法最近若干局的状态 JSON。"""
+        stmt = (
+            select(GameRound.state_json)
+            .where(GameRound.game_type == game_type)
+            .order_by(GameRound.id.desc())
+            .limit(limit)
+        )
+        return list((await self.session.scalars(stmt)).all())
+
     async def create_round(
         self,
         *,

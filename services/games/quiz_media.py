@@ -6,15 +6,16 @@ import asyncio
 import io
 import re
 import unicodedata
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
+import httpx2
 from loguru import logger
 from PIL import Image, ImageFilter
 
 from core.config import genre_mapping
-from core.randomness import choice
+from core.randomness import choices
 from models.orm import MEDIA_SERVER_TYPES, ServerInstance
 from services.accounts.base import split_ids
 
@@ -24,6 +25,16 @@ _TITLE_PUNCT_RE = re.compile(
 )
 # 排除音频/照片/电子书等非影视类媒体库
 _EXCLUDED_COLLECTION_TYPES = {"music", "audiobooks", "books", "homevideos", "photos"}
+_DETAIL_FIELDS = "Overview,ProductionYear,Genres,People,OriginalTitle,ProviderIds"
+# 避开最近多少道题出过的影片
+RECENT_QUIZ_LIMIT = 200
+# 除去可能出过的，每次至少再列出多少部供挑选
+_SPARE_ITEMS = 15
+# 图片缺失或损坏时，同一个媒体库最多再换几部
+_MAX_ATTEMPTS = 5
+_LIST_TIMEOUT_SECONDS = 15
+# 服务器设置变更时客户端会被关闭，此后的请求抛出 RuntimeError
+_REQUEST_ERRORS = (httpx2.HTTPError, ValueError, RuntimeError)
 
 
 @dataclass(slots=True)
@@ -125,35 +136,6 @@ def render_quiz_image(
         return buf
 
 
-def _is_item_nsfw(
-    item: Any,
-    *,
-    nsfw_ids: set[str],
-    nsfw_sub_ids: set[str],
-    nsfw_paths: set[str],
-) -> bool:
-    """判断单个媒体条目是否命中服务器的 NSFW 媒体库、子目录或路径规则。"""
-    parent_id = str(_get_attr(item, "ParentId") or "").strip()
-    if parent_id and (parent_id in nsfw_ids or parent_id in nsfw_sub_ids):
-        return True
-    item_path = str(_get_attr(item, "Path") or "").strip()
-    if item_path:
-        for blocked in nsfw_paths:
-            if blocked and blocked in item_path:
-                return True
-        for sub_id in nsfw_sub_ids:
-            if sub_id and sub_id in item_path:
-                return True
-    return False
-
-
-def _get_attr(obj: Any, key: str, default: Any = None) -> Any:
-    """同时兼容 Pydantic 模型对象与普通字典的字段读取辅助函数。"""
-    if isinstance(obj, dict):
-        return obj.get(key, default)
-    return getattr(obj, key, default)
-
-
 def _translate_genres(raw_genres: Sequence[Any] | None) -> list[str]:
     """将 Emby/Jellyfin 返回的题材标签映射为易读中文（保留最多 3 个）。"""
     result: list[str] = []
@@ -170,7 +152,7 @@ def _extract_people_names(raw_people: Sequence[Any] | None) -> list[str]:
     """提取影片的主要演职员名单（最多 4 位，优先导演与主演）。"""
     names: list[str] = []
     for person in raw_people or ():
-        name = str(_get_attr(person, "Name") or "").strip()
+        name = str(person.get("Name") or "").strip()
         if name and name not in names:
             names.append(name)
         if len(names) >= 4:
@@ -178,274 +160,269 @@ def _extract_people_names(raw_people: Sequence[Any] | None) -> list[str]:
     return names
 
 
-async def _fetch_safe_items_from_client(
-    client: Any,
-    server: ServerInstance,
-    *,
-    choice_fn: Callable[[Sequence[Any]], Any] = choice,
-) -> list[Any]:
-    """从单个 Emby/Jellyfin 客户端拉取排除 NSFW 媒体库后的随机影视候选列表。
+@dataclass(frozen=True, slots=True)
+class _NsfwRules:
+    """一台服务器上不能用来出题的媒体库、子目录与路径。"""
 
-    安全策略（遵循 ADR-0006 失败即关闭原则）：
-    - 若服务器配置了 NSFW 媒体库或子目录，必须成功读取媒体库列表并限定在非 NSFW 库内查询；
-      一旦 ``get_libraries()`` 失败或返回空，直接返回空列表绝不回退全库遍历。
-    - 对真实 Emby/Jellyfin 客户端（基于 ``BaseClient``）显式传入 ``parser`` 解析 JSON，
-      并通过 ``ParentId`` + ``SortBy=Random`` 直接在安全库内随机抽题。
+    library_ids: frozenset[str]
+    sub_library_ids: frozenset[str]
+    paths: frozenset[str]
+
+    def matches(self, item: dict[str, Any]) -> bool:
+        parent_id = str(item.get("ParentId") or "").strip()
+        if parent_id in self.library_ids or parent_id in self.sub_library_ids:
+            return True
+        path = str(item.get("Path") or "").strip()
+        return any(blocked in path for blocked in self.paths | self.sub_library_ids)
+
+
+@dataclass(frozen=True, slots=True)
+class _Pool:
+    """一个可以出题的媒体库；``library_id`` 为空表示整台服务器。"""
+
+    server: ServerInstance
+    client: Any
+    library_id: str | None
+    nsfw: _NsfwRules
+    size: int = 0
+
+
+async def _query_items(client: Any, params: dict[str, Any]) -> dict[str, Any]:
+    """查询影片与剧集的原始数据，失败时返回空字典（客户端已记录原因）。"""
+    try:
+        result = await client.get(
+            "/Items",
+            parser=lambda data: data if isinstance(data, dict) else {},
+            params={"Recursive": "true", **params},
+        )
+    except _REQUEST_ERRORS:
+        return {}
+    return result or {}
+
+
+async def _list_server_pools(client: Any, server: ServerInstance) -> list[_Pool]:
+    """列出一台服务器上可以出题的媒体库及其影片数量。
+
+    遵循 ADR-0006 的失败即关闭原则：设置了 NSFW 媒体库却读取不到媒体库列表时，
+    无法判断哪些可以出题，因此整台服务器都不用。
     """
-    nsfw_ids = set(split_ids(server.nsfw_library_ids))
-    nsfw_sub_ids = set(split_ids(server.nsfw_sub_library_ids))
-    has_nsfw_config = bool(nsfw_ids or nsfw_sub_ids)
-    nsfw_paths: set[str] = set()
-    safe_parent_ids: list[str] = []
-
-    get_libs: Any = getattr(client, "get_libraries", None)
-    libs_loaded = False
-    if get_libs is not None:
-        try:
-            libs = await get_libs()
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            logger.debug("拉取服务器 {} 媒体库列表失败: {}", server.name, exc)
-            libs = None
-        if libs:
-            libs_loaded = True
-            for lib in libs:
-                item_id = str(_get_attr(lib, "ItemId") or "").strip()
-                guid = str(_get_attr(lib, "Guid") or "").strip()
-                ctype = str(_get_attr(lib, "CollectionType") or "").strip().lower()
-                locations = _get_attr(lib, "Locations") or ()
-                is_nsfw_lib = (item_id and item_id in nsfw_ids) or (
-                    guid and guid in nsfw_ids
-                )
-                if is_nsfw_lib:
-                    for loc in locations:
-                        if isinstance(loc, str) and loc.strip():
-                            nsfw_paths.add(loc.strip())
-                    continue
-                if ctype in _EXCLUDED_COLLECTION_TYPES:
-                    continue
-                if item_id:
-                    safe_parent_ids.append(item_id)
-
-            # 若服务器所有媒体库均被标记为 NSFW 或非影视库，直接返回空列表（绝不穿透抽 NSFW）
-            if not safe_parent_ids:
-                return []
-
-    # 失败即关闭：存在 NSFW 配置但媒体库列表拉取失败时，绝不回退全库扫描以免泄露 NSFW 条目
-    if has_nsfw_config and not libs_loaded:
+    nsfw_ids = frozenset(split_ids(server.nsfw_library_ids))
+    nsfw_sub_ids = frozenset(split_ids(server.nsfw_sub_library_ids))
+    try:
+        libraries = await client.get_libraries()
+    except _REQUEST_ERRORS:
+        libraries = None
+    if not libraries and (nsfw_ids or nsfw_sub_ids):
         return []
 
-    raw_items: list[Any] = []
-    # 优先使用支持 SortBy=Random 与 ParentId 过滤的轻量分页查询，并显式传入 parser 解析 BaseClient JSON
-    get_method: Any = getattr(client, "get", None)
-    if get_method is not None and (safe_parent_ids or not has_nsfw_config):
-        parent_candidates = list(safe_parent_ids) if safe_parent_ids else [None]
-        while parent_candidates and not raw_items:
-            picked_parent = choice_fn(parent_candidates)
-            parent_candidates.remove(picked_parent)
-            params: dict[str, Any] = {
-                "Recursive": "true",
-                "IncludeItemTypes": "Movie,Series",
-                "SortBy": "Random",
-                "Limit": 15,
-                "Fields": "Overview,ProductionYear,Genres,People,OriginalTitle,ProviderIds,Path,ParentId",
-            }
-            if picked_parent is not None:
-                params["ParentId"] = picked_parent
-            try:
-                resp = await get_method(
-                    "/Items",
-                    parser=lambda data: data if isinstance(data, dict) else {},
-                    params=params,
-                )
-            except TypeError:
-                try:
-                    resp = await get_method("/Items", params=params)
-                except Exception as exc:  # pylint: disable=broad-exception-caught
-                    logger.debug("随机查询服务器 {} 片库条目失败: {}", server.name, exc)
-                    resp = None
-            except Exception as exc:  # pylint: disable=broad-exception-caught
-                logger.debug("随机查询服务器 {} 片库条目失败: {}", server.name, exc)
-                resp = None
-            items = _get_attr(resp, "Items") if resp is not None else None
-            if isinstance(items, list):
-                raw_items = items
+    library_ids: list[str | None] = [] if libraries else [None]
+    nsfw_paths: set[str] = set()
+    for library in libraries or ():
+        item_id = (library.ItemId or "").strip()
+        guid = (getattr(library, "Guid", None) or "").strip()
+        if item_id in nsfw_ids or guid in nsfw_ids:
+            nsfw_paths.update(
+                path.strip() for path in library.Locations or () if path.strip()
+            )
+            continue
+        kind = str(library.CollectionType or "").lower()
+        if item_id and kind not in _EXCLUDED_COLLECTION_TYPES:
+            library_ids.append(item_id)
 
-    # 仅在客户端不支持 .get("/Items")（如轻量测试替身）且安全过滤信息完备时回退 get_all_items
-    if not raw_items and get_method is None:
-        get_all: Any = getattr(client, "get_all_items", None)
-        if get_all is not None:
-            try:
-                async for item in get_all():
-                    raw_items.append(item)
-                    if len(raw_items) >= 40:
-                        break
-            except Exception as exc:  # pylint: disable=broad-exception-caught
-                logger.debug("遍历服务器 {} 片库条目失败: {}", server.name, exc)
+    rules = _NsfwRules(nsfw_ids, nsfw_sub_ids, frozenset(nsfw_paths))
 
-    filtered: list[Any] = []
-    for item in raw_items:
-        itype = str(_get_attr(item, "Type") or "").strip()
-        if itype not in ("Movie", "Series"):
+    async def measure(library_id: str | None) -> _Pool:
+        pool = _Pool(server, client, library_id, rules)
+        result = await _query_items(client, _pool_params(pool) | {"Limit": 1})
+        size = result.get("TotalRecordCount")
+        return replace(pool, size=size if isinstance(size, int) else 0)
+
+    pools = await asyncio.gather(*(measure(library_id) for library_id in library_ids))
+    return [pool for pool in pools if pool.size > 0]
+
+
+async def _list_pools(
+    servers: Sequence[ServerInstance], media_clients: dict[int, Any]
+) -> list[_Pool]:
+    """列出全部可以出题的媒体库；过久没有回应的服务器本次不参与，避免拖住开局。"""
+
+    async def list_or_skip(server: ServerInstance) -> list[_Pool]:
+        try:
+            async with asyncio.timeout(_LIST_TIMEOUT_SECONDS):
+                return await _list_server_pools(media_clients[server.id], server)
+        except TimeoutError:
+            logger.warning("服务器 {} 响应过慢，本次竞猜不从中出题", server.name)
+            return []
+
+    return [
+        pool
+        for pools in await asyncio.gather(*(list_or_skip(srv) for srv in servers))
+        for pool in pools
+    ]
+
+
+def _pool_params(pool: _Pool) -> dict[str, Any]:
+    params: dict[str, Any] = {"IncludeItemTypes": "Movie,Series"}
+    if pool.library_id is not None:
+        params["ParentId"] = pool.library_id
+    return params
+
+
+async def _list_random_items(pool: _Pool, limit: int) -> list[dict[str, Any]]:
+    """从媒体库中随机列出若干部影片，已排除 NSFW 内容。"""
+    result = await _query_items(
+        pool.client,
+        _pool_params(pool)
+        | {
+            "SortBy": "Random",
+            "Limit": limit,
+            "Fields": "OriginalTitle,Path,ParentId",
+        },
+    )
+    return [
+        item
+        for item in result.get("Items") or ()
+        if item.get("Id")
+        and str(item.get("Name") or "").strip()
+        and item.get("Type") in ("Movie", "Series")
+        and not pool.nsfw.matches(item)
+    ]
+
+
+def _title_keys(titles: Iterable[Any]) -> set[str]:
+    return {normalize_quiz_title(str(title or "")) for title in titles} - {""}
+
+
+def _index_recent_titles(recent_titles: Iterable[Sequence[str]]) -> dict[str, int]:
+    """片名对应距今多少题，数值越小越近。"""
+    ages: dict[str, int] = {}
+    for age, titles in enumerate(recent_titles):
+        for key in _title_keys(titles):
+            ages.setdefault(key, age)
+    return ages
+
+
+async def _load_image(client: Any, item_id: str) -> bytes | None:
+    """取得可以正常解码的剧照，没有剧照时用海报。"""
+    for image_type in ("Backdrop", "Primary"):
+        image = await client.get_item_image(item_id, image_type=image_type)
+        if not image:
             continue
-        name = str(_get_attr(item, "Name") or "").strip()
-        if not name:
+        try:
+            # 完整解码一次：verify() 不读取像素数据，发现不了被截断的图片
+            await asyncio.to_thread(_decode_image, image)
+        except Exception:  # pylint: disable=broad-exception-caught
             continue
-        if _is_item_nsfw(
-            item, nsfw_ids=nsfw_ids, nsfw_sub_ids=nsfw_sub_ids, nsfw_paths=nsfw_paths
-        ):
-            continue
-        filtered.append(item)
-    return filtered
+        return image
+    return None
+
+
+async def _list_aliases(tmdb_client: Any, item: dict[str, Any]) -> list[str]:
+    """影片在 TMDB 上的中英文名称；没有配置 TMDB 或查询失败时为空。"""
+    provider_ids = item.get("ProviderIds") or {}
+    tmdb_id = str(provider_ids.get("Tmdb") or provider_ids.get("tmdb") or "").strip()
+    if tmdb_client is None or not tmdb_id.isdecimal():
+        return []
+    try:
+        detail = (
+            await tmdb_client.get_movie_details(int(tmdb_id))
+            if item.get("Type") == "Movie"
+            else await tmdb_client.get_tv_series_details(int(tmdb_id))
+        )
+    except _REQUEST_ERRORS:
+        return []
+    fields = ("title", "original_title", "name", "original_name")
+    return [str(getattr(detail, field, None) or "").strip() for field in fields]
+
+
+async def _build_candidate(
+    pool: _Pool, item_id: str, tmdb_client: Any
+) -> QuizMediaCandidate | None:
+    """补齐出题所需的图片、简介与别名；没有可用的图片时返回 ``None``。"""
+    image = await _load_image(pool.client, item_id)
+    if image is None:
+        return None
+    result = await _query_items(pool.client, {"Ids": item_id, "Fields": _DETAIL_FIELDS})
+    items = result.get("Items")
+    if not items:
+        return None
+    item: dict[str, Any] = items[0]
+    title = str(item.get("Name") or "").strip()
+    original_title = str(item.get("OriginalTitle") or "").strip()
+    aliases = await _list_aliases(tmdb_client, item)
+    year = item.get("ProductionYear")
+    return QuizMediaCandidate(
+        server_id=pool.server.id,
+        server_name=pool.server.name,
+        item_id=item_id,
+        title=title,
+        original_title=original_title,
+        accepted_titles=list(
+            dict.fromkeys(name for name in (title, original_title, *aliases) if name)
+        ),
+        media_type_label="电影" if item.get("Type") == "Movie" else "剧集",
+        year=year if isinstance(year, int) and year > 1800 else None,
+        genres=_translate_genres(item.get("Genres")),
+        overview=str(item.get("Overview") or "").strip(),
+        people=_extract_people_names(item.get("People")),
+        image_bytes=image,
+    )
 
 
 async def pick_quiz_media_candidate(
     *,
     servers: Sequence[ServerInstance],
     media_clients: dict[int, Any],
-    allowed_server_ids: Sequence[int] | None = None,
+    allowed_server_ids: Sequence[int] = (),
     tmdb_client: Any = None,
-    choice_fn: Callable[[Sequence[Any]], Any] = choice,
+    recent_titles: Sequence[Sequence[str]] = (),
 ) -> QuizMediaCandidate | None:
-    """从已启用连通的媒体服务器中抽取 1 部带有效图片的非 NSFW 影视题面。
+    """随机抽取一部影片出题，避开 NSFW 内容与最近出过的影片。
+
+    每部影片被抽中的机会大致相同：先按影片数量选媒体库，再从中随机抽取，
+    否则只有几部影片的小库会反复出现。全部出过时，优先用最久没出的。
 
     Args:
-        servers: 全部已启用的服务器实例列表。
-        media_clients: 已初始化的媒体服务器客户端映射 ``{server_id: client}``。
-        allowed_server_ids: 可选的抽题服务器白名单；为空时允许从全部已启用连通媒体服抽取。
-        tmdb_client: 可选 TMDB 客户端，用于在条目含 TMDB ID 时补充中英文别名。
-        choice_fn: 随机等权选取函数（支持测试注入）。
+        servers: 全部已启用的服务器。
+        media_clients: 已连接的媒体服务器客户端。
+        allowed_server_ids: 只从这些服务器出题，为空时不限制。
+        tmdb_client: 用于补充中英文别名，可以没有。
+        recent_titles: 最近每道题的片名与别名，从新到旧。
 
     Returns:
-        通过 NSFW 排除与 Pillow 解码校验的 ``QuizMediaCandidate``；无可用片源或拉图失败时返回 ``None``。
+        题目；没有可用的影片或图片时返回 ``None``。
     """
-    allowed_set = set(allowed_server_ids or ())
-    eligible_servers = [
-        srv
-        for srv in servers
-        if srv.id is not None
-        and srv.is_enabled
-        and srv.server_type in MEDIA_SERVER_TYPES
-        and srv.id in media_clients
-        and (not allowed_set or srv.id in allowed_set)
-    ]
-    if not eligible_servers:
-        return None
-
-    remaining_servers = list(eligible_servers)
-    while remaining_servers:
-        srv = choice_fn(remaining_servers)
-        remaining_servers.remove(srv)
-        assert srv.id is not None
-        client = media_clients.get(srv.id)
-        if client is None:
-            continue
-
-        items = await _fetch_safe_items_from_client(client, srv, choice_fn=choice_fn)
-        if not items:
-            continue
-
-        # 最多尝试 5 个候选条目，保证一定能拿到合法剧照/海报图片
-        remaining_items = list(items)
+    pools = await _list_pools(
+        [
+            server
+            for server in servers
+            if server.is_enabled
+            and server.server_type in MEDIA_SERVER_TYPES
+            and server.id in media_clients
+            and (not allowed_server_ids or server.id in allowed_server_ids)
+        ],
+        media_clients,
+    )
+    ages = _index_recent_titles(recent_titles)
+    # 比最近出过的题多列一些，只要库里还有没出过的影片就一定能抽到
+    limit = len(recent_titles) + _SPARE_ITEMS
+    asked: list[tuple[int, _Pool, str]] = []
+    while pools:
+        pool = choices(pools, [candidate.size for candidate in pools])[0]
+        pools.remove(pool)
         attempts = 0
-        while remaining_items and attempts < 5:
-            attempts += 1
-            item = choice_fn(remaining_items)
-            remaining_items.remove(item)
-            item_id = str(_get_attr(item, "Id") or "").strip()
-            if not item_id:
-                continue
+        for item in await _list_random_items(pool, limit):
+            keys = _title_keys((item["Name"], item.get("OriginalTitle")))
+            age = min((ages[key] for key in keys if key in ages), default=None)
+            if age is not None:
+                asked.append((age, pool, item["Id"]))
+            elif attempts < _MAX_ATTEMPTS:
+                attempts += 1
+                if candidate := await _build_candidate(pool, item["Id"], tmdb_client):
+                    return candidate
 
-            # 若条目缺少简介/演职员，尝试补拉一次详情
-            if not _get_attr(item, "Overview") and callable(
-                getattr(client, "get_item_info", None)
-            ):
-                try:
-                    detail = await client.get_item_info(item_id)
-                    if detail is not None:
-                        item = detail
-                except Exception:  # pylint: disable=broad-exception-caught
-                    pass
-
-            get_image: Any = getattr(client, "get_item_image", None)
-            if get_image is None:
-                continue
-            image_bytes: bytes | None = None
-            for img_type in ("Backdrop", "Primary"):
-                try:
-                    candidate_bytes = await get_image(item_id, image_type=img_type)
-                except TypeError:
-                    candidate_bytes = await get_image(item_id, img_type)
-                except Exception:  # pylint: disable=broad-exception-caught
-                    candidate_bytes = None
-                if candidate_bytes:
-                    try:
-                        # 完整解码一次：verify() 不读取像素数据，发现不了被截断的图片
-                        await asyncio.to_thread(_decode_image, candidate_bytes)
-                        image_bytes = candidate_bytes
-                        break
-                    except Exception:  # pylint: disable=broad-exception-caught
-                        continue
-
-            if not image_bytes:
-                continue
-
-            title = str(_get_attr(item, "Name") or "").strip()
-            original_title = str(_get_attr(item, "OriginalTitle") or "").strip()
-            accepted = [title]
-            if original_title and original_title not in accepted:
-                accepted.append(original_title)
-
-            # 如配置了 TMDB 客户端且条目带有 TMDB ID，尽力补充官方中英文别名
-            provider_ids = _get_attr(item, "ProviderIds") or {}
-            tmdb_raw = (
-                provider_ids.get("Tmdb") or provider_ids.get("tmdb")
-                if isinstance(provider_ids, dict)
-                else None
-            )
-            itype = str(_get_attr(item, "Type") or "Movie")
-            if tmdb_client is not None and tmdb_raw:
-                try:
-                    tmdb_id = int(str(tmdb_raw).strip())
-                    tmdb_detail = (
-                        await tmdb_client.get_movie_details(tmdb_id)
-                        if itype == "Movie"
-                        else await tmdb_client.get_tv_series_details(tmdb_id)
-                    )
-                    if tmdb_detail is not None:
-                        for attr in (
-                            "title",
-                            "original_title",
-                            "name",
-                            "original_name",
-                        ):
-                            alias = str(_get_attr(tmdb_detail, attr) or "").strip()
-                            if alias and alias not in accepted:
-                                accepted.append(alias)
-                except Exception:  # pylint: disable=broad-exception-caught
-                    pass
-
-            raw_year = _get_attr(item, "ProductionYear")
-            year = (
-                int(raw_year) if isinstance(raw_year, int) and raw_year > 1800 else None
-            )
-            media_type_label = "电影" if itype == "Movie" else "剧集"
-            overview = str(_get_attr(item, "Overview") or "").strip()
-            genres = _translate_genres(_get_attr(item, "Genres"))
-            people = _extract_people_names(_get_attr(item, "People"))
-
-            return QuizMediaCandidate(
-                server_id=int(srv.id),
-                server_name=str(srv.name),
-                item_id=item_id,
-                title=title,
-                original_title=original_title,
-                accepted_titles=accepted,
-                media_type_label=media_type_label,
-                year=year,
-                genres=genres,
-                overview=overview,
-                people=people,
-                image_bytes=image_bytes,
-            )
-
+    asked.sort(key=lambda entry: entry[0], reverse=True)
+    for _, pool, item_id in asked[:_MAX_ATTEMPTS]:
+        if candidate := await _build_candidate(pool, item_id, tmdb_client):
+            return candidate
     return None

@@ -19,9 +19,11 @@ from services.games.chest import ChestGame
 from services.games.common import (
     GAME_TYPE_LABELS,
     is_sudoku_webapp_configured,
+    parse_json_dict,
 )
 from services.games.quiz import QuizGame
 from services.games.quiz_media import (
+    RECENT_QUIZ_LIMIT,
     build_title_mask_hint,
     mask_overview,
     pick_quiz_media_candidate,
@@ -65,12 +67,18 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
             )
             tmdb_client = getattr(getattr(self.app, "state", None), "tmdb_client", None)
             servers = await self.server_repo.get_all_enabled()
+            recent = await self.game_repo.list_recent_states(
+                GameType.QUIZ, RECENT_QUIZ_LIMIT
+            )
             candidate = await pick_quiz_media_candidate(
                 servers=servers,
                 media_clients=media_clients,
                 allowed_server_ids=cfg.get("quiz_server_ids") or [],
                 tmdb_client=tmdb_client,
-                choice_fn=self.choice_fn,
+                recent_titles=[
+                    parse_json_dict(state).get("accepted_titles") or []
+                    for state in recent
+                ],
             )
             if candidate is None:
                 return None
