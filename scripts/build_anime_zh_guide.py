@@ -441,7 +441,13 @@ def _group_table(data: Json) -> str:
             for key, label in (("s1", "S1"), ("maj", "横评"))
             if key in group
         ]
-        short = {"sommio": "异闻录", "hupu": "虎扑", "dews": "甜酱"}
+        short = {
+            "s1": "S1",
+            "maj": "横评",
+            "sommio": "异闻录",
+            "hupu": "虎扑",
+            "dews": "甜酱",
+        }
         for ref in group.get("refs", []):
             points.append(f"[{short.get(ref, '讨论帖')}]({sources[ref]['url']})")
         columns = (

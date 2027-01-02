@@ -226,6 +226,47 @@ def test_ids_are_marked_as_our_own(guide: dict[str, AppGuide], app: str) -> None
             {"外挂字幕"},
         ),
         ("[某组] 梦幻之星空 / Test - 01 [1080p][CHT]", {"繁体字幕"}, {"字幕组 T3"}),
+        (
+            "[星] 间谍过家家 - 02 - [简日双语][1080P][WEBrip][MP4]",
+            {"字幕组 T3", "简体字幕"},
+            set(),
+        ),
+        # 以下都是种子内的文件名，只写英文组名，有的也不写字幕语言
+        (
+            "[Mabors] Ookami to Koushinryou - 06 [1080p][HEVC].mp4",
+            {"字幕组 T3"},
+            {"无中文字幕"},
+        ),
+        (
+            "[XKsub][Yofukashi no Uta S2][08][CHS_JAP][1080P][WEBrip][MP4].mp4",
+            {"字幕组 T3", "简体字幕"},
+            {"无中文字幕"},
+        ),
+        (
+            "[DHR][Uma Musume S2][05][BIG5][720P][AVC_AAC].mp4",
+            {"字幕组 T3", "繁体字幕"},
+            {"无中文字幕"},
+        ),
+        (
+            "[DHR-Raws][Moshidora][Vol.1-Vol.5][BDRip][1080P][AVC_P10_FLAC][Final]",
+            {"无中文字幕"},
+            {"字幕组 T3"},
+        ),
+        (
+            "[MH&FZSD&VCB-Studio] Princess Principal [01][Ma10p_1080p][x265_flac].mkv",
+            {"字幕组 T3", "蓝光压制 T1"},
+            {"无中文字幕"},
+        ),
+        (
+            "[POPGO][Mobile_Suit_Gundam][07][1080p][HEVC][Webrip](11A76DDC).mkv",
+            {"字幕组 T3"},
+            {"无中文字幕"},
+        ),
+        (
+            "[WMSUB_New Year Present][Detective Conan][1187][GB][2160P].mp4",
+            {"简体字幕"},
+            {"无中文字幕", "字幕组 T3"},
+        ),
     ],
 )
 def test_real_releases(

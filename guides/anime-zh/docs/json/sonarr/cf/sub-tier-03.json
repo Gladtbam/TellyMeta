@@ -60,7 +60,7 @@
       "negate": false,
       "required": false,
       "fields": {
-        "value": "星空字幕|(?<![a-z0-9])XK SPIRITS(?![a-z0-9])"
+        "value": "^\\[星\\]|星空字幕|(?<![a-z0-9])XKsub(?![a-z0-9])|(?<![a-z0-9])XK SPIRITS(?![a-z0-9])"
       }
     },
     {
@@ -78,7 +78,7 @@
       "negate": false,
       "required": false,
       "fields": {
-        "value": "幻之字幕"
+        "value": "幻之字幕|(?<![a-z0-9])Mabors(?![a-z0-9])"
       }
     },
     {
@@ -88,6 +88,33 @@
       "required": false,
       "fields": {
         "value": "华盟字幕|華盟字幕"
+      }
+    },
+    {
+      "name": "DHR动研字幕组",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "(?<![a-z0-9])DHR(?![a-z0-9]|-Raws)|(?<![a-z0-9])DHR动研|(?<![a-z0-9])DHR動研|(?<![a-z0-9])DHR百合"
+      }
+    },
+    {
+      "name": "茉语星梦",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "^\\[茉\\]|[\\[&](?:MH|Makari)(?=[&\\]])|茉语星梦|茉語星夢|(?<![a-z0-9])MakariHoshiyume(?![a-z0-9])|茉语月夜|茉語月夜|(?<![a-z0-9])MakariTsukiyo(?![a-z0-9])"
+      }
+    },
+    {
+      "name": "漫游字幕组",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "漫游字幕|漫遊字幕|(?<![a-z0-9])POPGO(?![a-z0-9])"
       }
     }
   ]

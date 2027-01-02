@@ -67,10 +67,13 @@ S1 的原帖需要登录，这里依据的是转帖。其余讨论帖直接链�
 | 霜庭云花 | `霜庭雲花`、`STYHSub` | [横评](https://bgm.tv/group/topic/407419) 0 | 只有一个来源 |
 | 悠哈璃羽字幕社 | `悠哈璃羽`、`UHA-WINGS` | [S1](https://bgm.tv/group/topic/402946) 0、[异闻录](https://sommio.moe/c3da/) | 大学社团组，产量高 |
 | 澄空学园 | `澄空學園`、`SumiSora` | [S1](https://bgm.tv/group/topic/402946) 0、[横评](https://bgm.tv/group/topic/407419) 0、[异闻录](https://sommio.moe/c3da/) | 早年口碑很好，近年评价下降：S1 给十年前 0 分、现在 -1 分 |
-| 星空字幕组 | `星空字幕`、`XK SPIRITS` | [S1](https://bgm.tv/group/topic/402946) +1、[异闻录](https://sommio.moe/c3da/) | 不同作品水平差距较大 |
+| 星空字幕组 | `星空字幕`、`XKsub`、`XK SPIRITS` | [S1](https://bgm.tv/group/topic/402946) +1、[异闻录](https://sommio.moe/c3da/) | 不同作品水平差距较大 |
 | 枫叶字幕组 | `枫叶字幕`、`楓葉字幕`、`FYSub` | [S1](https://bgm.tv/group/topic/402946) 0 | 只有一个来源 |
-| 幻之字幕组 | `幻之字幕` | [S1](https://bgm.tv/group/topic/402946) 0、[异闻录](https://sommio.moe/c3da/)、[虎扑](https://bbs.hupu.com/29943260.html) | 质量不稳定，已基本停更 |
+| 幻之字幕组 | `幻之字幕`、`Mabors` | [S1](https://bgm.tv/group/topic/402946) 0、[异闻录](https://sommio.moe/c3da/)、[虎扑](https://bbs.hupu.com/29943260.html) | 质量不稳定，已基本停更；蓝光以 `Mabors-Raws` 发布 |
 | 华盟字幕社 | `华盟字幕`、`華盟字幕` | [异闻录](https://sommio.moe/c3da/)、[虎扑](https://bbs.hupu.com/29943260.html) | 老牌组，早年口碑好，已基本停更 |
+| DHR动研字幕组 | `DHR动研`、`DHR動研`、`DHR百合` | [异闻录](https://sommio.moe/c3da/)、[虎扑](https://bbs.hupu.com/29943260.html) | 台湾老牌组，异闻录认为质量可靠，已基本停更；文件名写作 `DHR` |
+| 茉语星梦 | `茉語星夢`、`MakariHoshiyume`、`茉语月夜`、`茉語月夜`、`MakariTsukiyo` | [异闻录](https://sommio.moe/c3da/) | 异闻录认为质量稳定，近年很少发布；早期叫茉语月夜，文件名有时缩写成 `MH` |
+| 漫游字幕组 | `漫游字幕`、`漫遊字幕`、`POPGO` | [异闻录](https://sommio.moe/c3da/)、[虎扑](https://bbs.hupu.com/29943260.html) | 最早的字幕组之一，以高达等机战作品为主，产量很低 |
 
 ### 字幕组：评价有争议
 
@@ -90,11 +93,11 @@ S1 的原帖需要登录，这里依据的是转帖。其余讨论帖直接链�
 | 绿茶字幕组 | `绿茶字幕`、`綠茶字幕`、`Studio GreenTea` | — | — |
 | 三明治摆烂组 | `三明治摆烂`、`三明治擺爛`、`smzase` | — | — |
 | 猎户发布组 | `猎户发布`、`猎户压制`、`猎户手抄`、`獵戶發佈`、`獵戶壓制`、`獵戶手抄`、`orion origin` | — | — |
-| 爱恋字幕社 | `爱恋字幕`、`愛戀字幕`、`爱恋&漫猫`、`愛戀&漫貓`、`KissSub` | — | — |
+| 爱恋字幕社 | `爱恋字幕`、`愛戀字幕`、`爱恋&漫猫`、`愛戀&漫貓`、`KissSub` | [横评](https://bgm.tv/group/topic/407419) | 横评只点评了三句译文，没有打分 |
 | 漫猫字幕社 | `漫猫字幕`、`漫貓字幕`、`Comicat` | — | — |
 | 猫恋汉化组 | `猫恋汉化`、`貓戀漢化`、`Romanticat` | — | — |
 | 风之圣殿 | `風之聖殿`、`FZSD` | — | — |
-| 幻樱字幕组 | `幻樱字幕`、`幻櫻字幕`、`HYSUB` | — | — |
+| 幻樱字幕组 | `幻樱字幕`、`幻櫻字幕`、`HYSUB` | [S1](https://bgm.tv/group/topic/402946)、[异闻录](https://sommio.moe/c3da/)、[虎扑](https://bbs.hupu.com/29943260.html) | 早年质量有波动，有「幻听」的外号；没找到对近年作品的评价，S1 也没有打分，所以不降分 |
 | TSDM 字幕组 | `TSDM` | — | — |
 | 樱桃花字幕组 | `樱桃花字幕`、`櫻桃花字幕` | — | — |
 | 黑白字幕组 | `黑白字幕`、`heibaiSub` | — | — |
@@ -103,7 +106,8 @@ S1 的原帖需要登录，这里依据的是转帖。其余讨论帖直接链�
 | 夜莺家族 | `夜鶯家族` | — | — |
 | 丸子家族 | `Marukazoku` | — | — |
 | 哆啦字幕组 | `哆啦字幕`、`DORASUB` | — | — |
-| MingY | `MingYSub` | — | — |
+| 风车字幕组 | `风车字幕`、`風車字幕`、`WMSUB` | — | 近年以柯南为主 |
+| MingYSub | `MingY` | — | — |
 | 今晚月色真美 | `Tsukigakirei` | — | — |
 | 轻之国度 | `輕之國度`、`LKSUB` | — | — |
 | 六四位元字幕组 | `六四位元`、`64bitsub` | — | — |

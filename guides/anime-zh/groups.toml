@@ -161,7 +161,8 @@ note = "早年口碑很好，近年评价下降：S1 给十年前 0 分、现在
 name = "星空字幕组"
 role = "sub"
 tier = 3
-match = ["星空字幕", "XK SPIRITS"]
+match = ["星空字幕", "XKsub", "XK SPIRITS"]
+regex = ['^\[星\]']
 s1 = 1
 refs = ["sommio"]
 note = "不同作品水平差距较大"
@@ -179,10 +180,10 @@ note = "只有一个来源"
 name = "幻之字幕组"
 role = "sub"
 tier = 3
-match = ["幻之字幕"]
+match = ["幻之字幕", "Mabors"]
 s1 = 0
 refs = ["sommio", "hupu"]
-note = "质量不稳定，已基本停更"
+note = "质量不稳定，已基本停更；蓝光以 `Mabors-Raws` 发布"
 
 [[group]]
 name = "亿次研同好会"
@@ -225,6 +226,33 @@ refs = ["sommio", "hupu"]
 note = "老牌组，早年口碑好，已基本停更"
 
 [[group]]
+name = "DHR动研字幕组"
+role = "sub"
+tier = 3
+match = ["DHR动研", "DHR動研", "DHR百合"]
+# DHR-Raws 多是音乐、演唱会和没写字幕的蓝光，不算字幕组
+regex = ["(?<![a-z0-9])DHR(?![a-z0-9]|-Raws)"]
+refs = ["sommio", "hupu"]
+note = "台湾老牌组，异闻录认为质量可靠，已基本停更；文件名写作 `DHR`"
+
+[[group]]
+name = "茉语星梦"
+role = "sub"
+tier = 3
+match = ["茉语星梦", "茉語星夢", "MakariHoshiyume", "茉语月夜", "茉語月夜", "MakariTsukiyo"]
+regex = ['^\[茉\]', '[\[&](?:MH|Makari)(?=[&\]])']
+refs = ["sommio"]
+note = "异闻录认为质量稳定，近年很少发布；早期叫茉语月夜，文件名有时缩写成 `MH`"
+
+[[group]]
+name = "漫游字幕组"
+role = "sub"
+tier = 3
+match = ["漫游字幕", "漫遊字幕", "POPGO"]
+refs = ["sommio", "hupu"]
+note = "最早的字幕组之一，以高达等机战作品为主，产量很低"
+
+[[group]]
 name = "绿茶字幕组"
 role = "sub"
 match = ["绿茶字幕", "綠茶字幕", "Studio GreenTea"]
@@ -243,6 +271,8 @@ match = ["猎户发布", "猎户压制", "猎户手抄", "獵戶發佈", "獵戶
 name = "爱恋字幕社"
 role = "sub"
 match = ["爱恋字幕", "愛戀字幕", "爱恋&漫猫", "愛戀&漫貓", "KissSub"]
+refs = ["maj"]
+note = "横评只点评了三句译文，没有打分"
 
 [[group]]
 name = "漫猫字幕社"
@@ -263,6 +293,8 @@ match = ["风之圣殿", "風之聖殿", "FZSD"]
 name = "幻樱字幕组"
 role = "sub"
 match = ["幻樱字幕", "幻櫻字幕", "HYSUB"]
+refs = ["s1", "sommio", "hupu"]
+note = "早年质量有波动，有「幻听」的外号；没找到对近年作品的评价，S1 也没有打分，所以不降分"
 
 [[group]]
 name = "TSDM 字幕组"
@@ -306,9 +338,15 @@ role = "sub"
 match = ["哆啦字幕", "DORASUB"]
 
 [[group]]
-name = "MingY"
+name = "风车字幕组"
 role = "sub"
-match = ["MingY", "MingYSub"]
+match = ["风车字幕", "風車字幕", "WMSUB"]
+note = "近年以柯南为主"
+
+[[group]]
+name = "MingYSub"
+role = "sub"
+match = ["MingYSub", "MingY"]
 
 [[group]]
 name = "今晚月色真美"
