@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { TriangleAlert } from '@lucide/vue'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { call } from '@/api/client'
 import type { BlindBoxConfig, BoxPrize, BoxPrizeKind } from '@/api/types'
 import AppCell from '@/components/AppCell.vue'
 import AppForm from '@/components/AppForm.vue'
 import AppSection from '@/components/AppSection.vue'
+import ExpandCell from '@/components/ExpandCell.vue'
 import NumberField from '@/components/NumberField.vue'
 import SelectField from '@/components/SelectField.vue'
 import StateView from '@/components/StateView.vue'
@@ -22,6 +23,7 @@ import {
 import { BOX_PRIZE_KINDS, needsServer, useCodeServers } from '@/lib/giveaways'
 import { createResource } from '@/lib/resource'
 import { useSystem, useSystemForm } from '@/stores/settings'
+import BoxOutcomes from './BoxOutcomes.vue'
 
 const MAX_PRIZES = 20
 
@@ -63,7 +65,7 @@ function changeMode(mode: BlindBoxConfig['points_mode']) {
 const modeNote = computed(() => {
   if (!isRatio.value) return '数字固定不变。成员积分普遍变多后，需要自己调整。'
   const isFixed = system.value.points_renew_mode === 'fixed'
-  return `下面的价格、积分奖品和扣分都按续期价格的百分比计算，续期价格变化时一起变，赚亏的概率基本不变。${
+  return `价格、积分和扣分按续期价格的百分比计算，续期价格变化时一起变。${
     isFixed ? '续期价格现在是固定的，想随成员积分变化，请在「积分与签到」中改为按积分中位数计价。' : ''
   }`
 })
@@ -98,22 +100,49 @@ function applyRecommended() {
   if (!best) return
   const { points_mode, price, prizes } = best
   Object.assign(state.form, { points_mode, price, prizes: prizes.map((prize) => ({ ...prize })) })
+  expanded.value = []
 }
-/** 折合多少积分；已经直接以积分填写的和空盒不用说明。 */
-function describeWorth(index: number): string | undefined {
-  const prize = terms.value?.prizes[index]
-  if (!values.value || !prize || prize.kind === 'empty') return undefined
-  const isPoints = isPointsKind(prize.kind)
-  if (isPoints && !isRatio.value) return undefined
-  const worth = isPoints ? [prize.min_amount, prize.max_amount] : estimateWorth(prize, values.value)
-  if (!worth) {
-    const reason = prize.kind === 'traffic' ? '没有限制流量的媒体服务器' : '续期不需要积分'
-    return `${reason}，无法换算，不计入平均返还`
+const range = (low: number | null, high: number | null, unit: string) =>
+  `${low === high ? (low ?? 0) : `${low ?? 0}～${high ?? 0}`} ${unit}`.replace(' %', '%')
+/** 一项内容能得到什么，例如「54～78 积分」。 */
+function describePrize(prize: BoxPrize, index: number): string {
+  const { label, amount } = BOX_PRIZE_KINDS[prize.kind]
+  if (!amount) return label
+  if (!isPointsKind(prize.kind)) return `${label} ${range(prize.min_amount, prize.max_amount, amount.unit)}`
+  const points = terms.value?.prizes[index]
+  const text = points
+    ? range(points.min_amount, points.max_amount, '积分')
+    : range(prize.min_amount, prize.max_amount, pointsUnit.value)
+  return prize.kind === 'penalty' ? `扣 ${text}` : text
+}
+/** 积分是续期价格的多少，或其他奖品约合多少积分。 */
+function describeWorth(prize: BoxPrize): string {
+  if (prize.kind === 'empty') return '什么也没有'
+  if (isPointsKind(prize.kind)) {
+    return isRatio.value ? `续期价格的 ${range(prize.min_amount, prize.max_amount, '%')}` : ''
   }
-  const [low, high] = worth
-  const range = low === high ? low : `${low}～${high}`
-  return isPoints ? `按现在的续期价格是 ${range} 积分` : `按兑换价格约合 ${range} 积分`
+  const server = serverOptions.value.find(({ value }) => value === prize.server_id)?.label
+  const worth = values.value && estimateWorth(prize, values.value)
+  const unpriced = prize.kind === 'traffic' ? '没有限制流量的媒体服务器' : '续期不需要积分'
+  return [
+    needsServer(prize.kind) && server,
+    worth && `约合 ${range(...worth, '积分')}`,
+    worth === null && `${unpriced}，无法换算`,
+  ]
+    .filter(Boolean)
+    .join(' · ')
 }
+const returnsNote = computed(() => {
+  const has = (...kinds: BoxPrizeKind[]) => state.form.prizes.some(({ kind }) => kinds.includes(kind))
+  return [
+    '仅管理员可见。',
+    has('signup_code', 'renew_code', 'extend', 'traffic') &&
+      '激活码、有效期和流量包按折扣前的兑换价格换算，一个月按 30 天算。',
+    has('extend', 'traffic') && '没有媒体账号的成员开不出有效期和流量包，实际概率会有所不同。',
+  ]
+    .filter(Boolean)
+    .join('')
+})
 
 const unitOf = (kind: BoxPrizeKind) =>
   isPointsKind(kind) ? pointsUnit.value : BOX_PRIZE_KINDS[kind].amount?.unit
@@ -125,10 +154,25 @@ function createPrize(kind: BoxPrizeKind, weight = 10): BoxPrize {
   const server = needsServer(kind) ? (serverOptions.value[0]?.value ?? null) : null
   return { kind, weight, min_amount: initial, max_amount: initial, server_id: server }
 }
+
+/** 各项内容是否展开，顺序与内容相同。 */
+const expanded = ref<boolean[]>([])
+function addPrize() {
+  expanded.value[state.form.prizes.length] = true
+  state.form.prizes.push(createPrize('points'))
+}
+function removePrize(index: number) {
+  state.form.prizes.splice(index, 1)
+  expanded.value.splice(index, 1)
+}
+function reset() {
+  state.reset()
+  expanded.value = []
+}
 </script>
 
 <template>
-  <AppForm :dirty="state.dirty" :saving="state.saving" @save="state.save()" @reset="state.reset()">
+  <AppForm :dirty="state.dirty" :saving="state.saving" @save="state.save()" @reset="reset">
     <AppSection footer="开启后，成员在群里发送 /box 请求盲盒，点「打开」时扣除积分。">
       <SwitchCell v-model="state.form.enabled" title="开放盲盒" />
       <SwitchCell
@@ -141,7 +185,7 @@ function createPrize(kind: BoxPrizeKind, weight = 10): BoxPrize {
       <TriangleAlert :size="20" aria-hidden="true" />积分功能已关闭，盲盒暂时不能使用。
     </p>
 
-    <AppSection title="积分计算方式" :footer="modeNote">
+    <AppSection title="价格与次数">
       <SelectField
         :model-value="state.form.points_mode"
         label="计算方式"
@@ -149,15 +193,13 @@ function createPrize(kind: BoxPrizeKind, weight = 10): BoxPrize {
           { value: 'ratio', label: '续期价格的比例' },
           { value: 'fixed', label: '固定积分' },
         ]"
+        :note="modeNote"
         @update:model-value="changeMode"
       />
-    </AppSection>
-
-    <AppSection title="价格与次数">
       <NumberField
         v-model="state.form.price"
         label="每次扣除"
-        :note="isRatio && terms ? `按现在的续期价格是 ${terms.price} 积分` : undefined"
+        :note="isRatio && terms ? `现在是 ${terms.price} 积分` : undefined"
         :unit="pointsUnit"
         :min="1"
         :max="isRatio ? MAX_PERCENT : 1000000"
@@ -180,82 +222,79 @@ function createPrize(kind: BoxPrizeKind, weight = 10): BoxPrize {
       />
     </AppSection>
 
-    <AppSection
-      title="收益预估"
-      footer="仅管理员可见。激活码、有效期和流量包按折扣前的兑换价格换算，一个月按 30 天算。没有媒体账号的成员开不出有效期和流量包，实际概率会有所不同。"
-    >
-      <StateView v-if="!returns" :loading="loading" :error="error" @retry="load" />
+    <AppSection title="收益预估" :footer="returnsNote">
+      <StateView v-if="!returns || !terms" :loading="loading" :error="error" @retry="load" />
       <template v-else>
-        <AppCell title="平均每次返还" :subtitle="netNote" :value="`${returns.average} 积分`" />
-        <AppCell title="赚" :value="`${returns.win}%`" />
-        <AppCell title="刚好回本" :value="`${returns.even}%`" />
-        <AppCell title="亏" :value="`${returns.lose}%`" />
-        <AppCell v-if="returns.unpriced" title="无法换算的奖品" :value="`${returns.unpriced}%`" />
+        <BoxOutcomes :returns="returns" />
+        <AppCell :title="`花 ${terms.price || 0} 积分，平均返还 ${returns.average} 积分`" :subtitle="netNote" />
         <AppCell
           v-if="!isRecommended"
           action
           tone="accent"
           title="使用推荐的价格与内容"
-          subtitle="回本最多，赚其次，亏最少，平均略赚；会替换下面的全部内容，保存后生效"
+          subtitle="回本最多，赚其次，亏最少；会替换现在的价格和全部内容"
           @click="applyRecommended"
         />
       </template>
     </AppSection>
     <p v-if="warning" class="notice notice--warn"><TriangleAlert :size="20" aria-hidden="true" />{{ warning }}</p>
 
-    <AppSection
-      v-for="(prize, index) in state.form.prizes"
-      :key="index"
-      :title="`内容 ${index + 1} · 概率 ${percent(prize)}`"
-      :footer="describeWorth(index)"
-    >
-      <SelectField
-        :model-value="prize.kind"
-        label="类型"
-        :options="kindOptions"
-        @update:model-value="state.form.prizes[index] = createPrize($event, prize.weight)"
-      />
-      <SelectField
-        v-if="needsServer(prize.kind)"
-        v-model="prize.server_id"
-        label="媒体服务器"
-        :options="serverOptions"
-        stacked
-      />
-      <template v-if="BOX_PRIZE_KINDS[prize.kind].amount">
-        <NumberField
-          v-model="prize.min_amount"
-          :label="`${BOX_PRIZE_KINDS[prize.kind].label}（最少）`"
-          :note="prize.kind === 'traffic' ? '100% 相当于一份流量包' : undefined"
-          :unit="unitOf(prize.kind)"
-          :min="BOX_PRIZE_KINDS[prize.kind].amount!.min"
-          :max="maxOf(prize.kind)"
+    <AppSection title="盒子里的内容" footer="点一项可以修改。右侧是开出的概率，由各项的权重决定。">
+      <ExpandCell
+        v-for="(prize, index) in state.form.prizes"
+        :key="index"
+        :model-value="expanded[index] ?? false"
+        :title="describePrize(prize, index)"
+        :subtitle="describeWorth(prize)"
+        :value="percent(prize)"
+        @update:model-value="expanded[index] = $event"
+      >
+        <SelectField
+          :model-value="prize.kind"
+          label="类型"
+          :options="kindOptions"
+          @update:model-value="state.form.prizes[index] = createPrize($event, prize.weight)"
         />
-        <NumberField
-          v-model="prize.max_amount"
-          :label="`${BOX_PRIZE_KINDS[prize.kind].label}（最多）`"
-          :unit="unitOf(prize.kind)"
-          :min="prize.min_amount"
-          :max="maxOf(prize.kind)"
+        <SelectField
+          v-if="needsServer(prize.kind)"
+          v-model="prize.server_id"
+          label="媒体服务器"
+          :options="serverOptions"
+          stacked
         />
-      </template>
-      <NumberField
-        v-model="prize.weight"
-        label="权重"
-        :note="index === 0 ? '权重越大越容易开出' : undefined"
-        :min="1"
-        :max="10000"
-      />
+        <template v-if="BOX_PRIZE_KINDS[prize.kind].amount">
+          <NumberField
+            v-model="prize.min_amount"
+            label="最少"
+            :note="prize.kind === 'traffic' ? '100% 相当于一份流量包' : undefined"
+            :unit="unitOf(prize.kind)"
+            :min="BOX_PRIZE_KINDS[prize.kind].amount!.min"
+            :max="maxOf(prize.kind)"
+          />
+          <NumberField
+            v-model="prize.max_amount"
+            label="最多"
+            :unit="unitOf(prize.kind)"
+            :min="prize.min_amount"
+            :max="maxOf(prize.kind)"
+          />
+        </template>
+        <NumberField v-model="prize.weight" label="权重" note="越大越容易开出" :min="1" :max="10000" />
+        <AppCell
+          v-if="state.form.prizes.length > 1"
+          action
+          tone="danger"
+          title="删除这项内容"
+          @click="removePrize(index)"
+        />
+      </ExpandCell>
       <AppCell
-        v-if="state.form.prizes.length > 1"
+        v-if="state.form.prizes.length < MAX_PRIZES"
         action
-        tone="danger"
-        title="删除这项内容"
-        @click="state.form.prizes.splice(index, 1)"
+        tone="accent"
+        title="添加内容"
+        @click="addPrize"
       />
-    </AppSection>
-    <AppSection v-if="state.form.prizes.length < MAX_PRIZES">
-      <AppCell action tone="accent" title="添加内容" @click="state.form.prizes.push(createPrize('points'))" />
     </AppSection>
   </AppForm>
 </template>
