@@ -1,0 +1,14 @@
+{
+  "json_paths": {
+    "sonarr": {
+      "custom_formats": [
+        "docs/json/sonarr/cf"
+      ]
+    },
+    "radarr": {
+      "custom_formats": [
+        "docs/json/radarr/cf"
+      ]
+    }
+  }
+}

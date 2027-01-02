@@ -1,0 +1,307 @@
+{
+  "trash_id": "tv-movie-zh-radarr-cf-repost",
+  "trash_scores": {
+    "default": -10000
+  },
+  "name": "盗转改名组",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "NSBC",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]NSBC(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "BATWEB",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]BATWEB(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "GPTHD",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]GPTHD(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "DreamHD",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]DreamHD(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "BlackTV",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]BlackTV(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "CatWEB",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]CatWEB(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "Xiaomi",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]Xiaomi(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "Huawei",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]Huawei(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "MOMOWEB",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]MOMOWEB(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "DDHDTV",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]DDHDTV(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "SeeWEB",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]SeeWEB(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "TagWEB",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]TagWEB(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "SonyHD",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]SonyHD(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "MiniHD",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]MiniHD(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "BitsTV",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]BitsTV(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "LelveTV",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]LelveTV(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "NukeHD",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]NukeHD(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "ZeroTV",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]ZeroTV(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "HotTV",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]HotTV(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "EntTV",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]EntTV(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "GameHD",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]GameHD(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "SmY",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]SmY(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "SeeHD",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]SeeHD(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "ParkHD",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]ParkHD(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "VeryPSP",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]VeryPSP(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "DWR",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]DWR(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "XLMV",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]XLMV(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "XJCTV",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]XJCTV(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "Mp4Ba",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]Mp4Ba(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "Huluwa",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]Huluwa(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "HotWEB",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]HotWEB(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "TBMaxUB",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]TBMaxUB(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "BestWEB",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]BestWEB(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    }
+  ]
+}

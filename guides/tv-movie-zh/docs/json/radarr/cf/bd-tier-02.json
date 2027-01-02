@@ -1,0 +1,100 @@
+{
+  "trash_id": "tv-movie-zh-radarr-cf-bd-tier-02",
+  "trash_scores": {
+    "default": 1900
+  },
+  "name": "中文蓝光组 T2",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "CMCT",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]CMCT(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "CHD",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]CHD(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "CHDBits",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]CHDBits(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "beAst",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]beAst(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "MTeam",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]MTeam(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "HDChina",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]HDChina(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "HDS",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]HDS(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "ADE",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]ADE(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "BeiTai",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]BeiTai(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "UBits",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]UBits(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    }
+  ]
+}

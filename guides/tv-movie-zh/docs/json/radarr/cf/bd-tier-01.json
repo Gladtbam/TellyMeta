@@ -1,0 +1,37 @@
+{
+  "trash_id": "tv-movie-zh-radarr-cf-bd-tier-01",
+  "trash_scores": {
+    "default": 2000
+  },
+  "name": "中文蓝光组 T1",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "WiKi",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]WiKi(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "FRDS",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]FRDS(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "PTer",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]PTer(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    }
+  ]
+}

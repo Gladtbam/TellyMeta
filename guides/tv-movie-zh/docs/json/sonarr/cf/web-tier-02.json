@@ -1,0 +1,145 @@
+{
+  "trash_id": "tv-movie-zh-sonarr-cf-web-tier-02",
+  "trash_scores": {
+    "default": 1900
+  },
+  "name": "中文 WEB 组 T2",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "HDSWEB",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]HDSWEB(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "QHstudIo",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]QHstudIo(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "UBWEB",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]UBWEB(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "PTerWEB",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]PTerWEB(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "OurTV",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]OurTV(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "CMCTV",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]CMCTV(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "MWeb",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]MWeb(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "TJUPT",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]TJUPT(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "FROGWeb",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]FROGWeb(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "LeagueWEB",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]LeagueWEB(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "DBTV",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]DBTV(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "ZmWeb",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]ZmWeb(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "YingWEB",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]YingWEB(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "AilMWeb",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]AilMWeb(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "HDCTV",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]HDCTV(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    }
+  ]
+}

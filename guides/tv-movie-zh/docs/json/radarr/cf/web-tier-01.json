@@ -1,0 +1,37 @@
+{
+  "trash_id": "tv-movie-zh-radarr-cf-web-tier-01",
+  "trash_scores": {
+    "default": 2000
+  },
+  "name": "中文 WEB 组 T1",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "HHWEB",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]HHWEB(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "ADWeb",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]ADWeb(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    },
+    {
+      "name": "CHDWEB",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": {
+        "value": "[-@￡]CHDWEB(?=(?:\\.(?:mkv|mp4|ts))?$|\\s?[\\[@])"
+      }
+    }
+  ]
+}

@@ -71,6 +71,7 @@ export default defineConfig({
           { text: 'TRaSH Guides 同步', link: '/usage/trash-guides' },
           { text: '中文动漫配置', link: '/usage/anime-zh' },
           { text: '组名与风评', link: '/usage/anime-zh-groups' },
+          { text: '中文影视配置', link: '/usage/tv-movie-zh' },
         ],
       },
       {
