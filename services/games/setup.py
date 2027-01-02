@@ -18,7 +18,6 @@ from services.games.quiz_media import (
     mask_overview,
     pick_quiz_media_candidate,
 )
-from services.games.riddle_rules import create_riddle, list_riddles, pick_riddle
 from services.games.rounds import GameRounds
 from services.games.sudoku_puzzle import generate_unique_sudoku
 
@@ -67,8 +66,6 @@ class RoundSetup(GameRounds):
                         interval_seconds=cfg["boss_attack_interval_seconds"],
                     )
                 )
-            case GameType.RIDDLE:
-                return await self._prepare_riddle(cfg)
             case GameType.ORDER:
                 return await self._prepare_order(cfg)
             case GameType.MEMORY:
@@ -140,18 +137,6 @@ class RoundSetup(GameRounds):
                 "winner_names": {},
                 "first_viewed_at": {},
             }
-        )
-
-    async def _prepare_riddle(self, cfg: dict[str, Any]) -> PreparedRound | None:
-        riddles = list_riddles(self.config_repo.get_riddles_config())
-        recent = await self.game_repo.list_recent_states(GameType.RIDDLE, len(riddles))
-        riddle = pick_riddle(
-            riddles, [parse_json_dict(state).get("question") or "" for state in recent]
-        )
-        if riddle is None:
-            return None
-        return PreparedRound(
-            create_riddle(riddle, max_attempts=cfg["riddle_max_attempts"])
         )
 
     async def _prepare_order(self, cfg: dict[str, Any]) -> PreparedRound | None:

@@ -279,8 +279,7 @@ PUBLISHED_KEYS = {
         reward_code_signup_weight reward_extend_days reward_extend_enabled
         reward_extend_weight reward_points_enabled reward_points_max
         reward_points_min reward_points_weight reward_traffic_enabled
-        reward_traffic_ratio reward_traffic_weight riddle_duration_seconds
-        riddle_enabled riddle_max_attempts riddle_weight sudoku_difficulty
+        reward_traffic_ratio reward_traffic_weight sudoku_difficulty
         sudoku_duration_seconds sudoku_enabled sudoku_max_winners
         sudoku_min_solve_seconds sudoku_weight trigger_probability
     """,
@@ -330,9 +329,6 @@ PUBLISHED_KEYS = {
         account_delete_grace_days account_renew_advance_days
         newcomer_wait_days request_expire_days verification_max_failures
         verification_timeout_minutes welcome_message_keep_minutes
-    """,
-    "riddle": """
-        custom disabled use_builtin
     """,
     "subtitle": """
         daily_mb daily_uploads formats

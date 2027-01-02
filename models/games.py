@@ -122,26 +122,3 @@ class MemoryFlipResponseDto(BaseModel):
     is_match: bool | None = None
     steps: int
     is_finished: bool
-
-
-class RiddleDto(BaseModel):
-    """一道自带的脑筋急转弯"""
-
-    question: str
-    answers: list[str]
-
-
-class RiddleBankUpdateDto(BaseModel):
-    """题库设置；自己添加的每行一题：题目|答案|其他答案"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    use_builtin: bool
-    custom: str = Field(..., max_length=200_000)
-    disabled: list[str] = Field(..., max_length=1000)
-
-
-class RiddleBankResponse(RiddleBankUpdateDto):
-    """题库设置与全部自带题"""
-
-    builtin: list[RiddleDto]

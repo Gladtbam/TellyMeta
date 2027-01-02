@@ -88,22 +88,20 @@ def ungranted_lines(state: dict[str, Any], names: Mapping[str, str]) -> list[str
     return lines
 
 
-def first_winner_line(
-    state: dict[str, Any], awards: Sequence[GameAwardRecord], verb: str
-) -> str:
-    """抢答类玩法公布的胜者；``verb`` 为猜中或答对。"""
+def first_winner_line(state: dict[str, Any], awards: Sequence[GameAwardRecord]) -> str:
+    """竞猜公布的胜者。"""
     user_id = state.get("winner_user_id")
     if not user_id:
-        return f"本局无人{verb}，下次加油！"
+        return "本局无人猜中，下次加油！"
     name = state.get("winner_name") or str(user_id)
     if awards:
         award = awards[0]
         return TelegramMessage.render_markdown(
-            t"🏆 恭喜 [{name}](tg://user?id={user_id}) 率先{verb}，获得 **{award.reward_summary}**！{claim_note(award)}"
+            t"🏆 恭喜 [{name}](tg://user?id={user_id}) 率先猜中，获得 **{award.reward_summary}**！{claim_note(award)}"
         )
     note = str(state.get("winner_no_reward_note") or "")
     return TelegramMessage.render_markdown(
-        t"🏆 恭喜 [{name}](tg://user?id={user_id}) 率先{verb}！{note}"
+        t"🏆 恭喜 [{name}](tg://user?id={user_id}) 率先猜中！{note}"
     )
 
 

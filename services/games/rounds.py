@@ -38,7 +38,6 @@ _TIMEOUT_REASONS: dict[GameType, tuple[str, str]] = {
     GameType.QUIZ: ("时间到", "时间到，无人猜中"),
     GameType.SUDOKU: ("时间到，结榜公布", "时间到，无人解出"),
     GameType.BOSS: ("已打倒", "时间到，Boss 逃走了"),
-    GameType.RIDDLE: ("时间到", "时间到，无人答对"),
     GameType.ORDER: ("时间到", "时间到，无人排对"),
     GameType.MEMORY: ("时间到，公布名次", "时间到"),
 }
@@ -61,16 +60,12 @@ class GameRounds(GameCards):
         )
 
     def _schedule_stage_jobs(self, round_obj: GameRound, duration_seconds: int) -> None:
-        """为有线索的玩法登记公布线索的时间；限时太短时不再给线索。"""
-        if round_obj.game_type == GameType.RIDDLE:
-            offsets = [duration_seconds // 2]
-        elif round_obj.game_type == GameType.QUIZ:
-            stage2 = max(10, min(40, duration_seconds // 3))
-            stage3 = max(stage2 + 10, min(80, (duration_seconds * 2) // 3))
-            offsets = [stage2, stage3] if stage3 < duration_seconds else []
-        else:
-            offsets = []
-        for stage, offset in enumerate(offsets, start=2):
+        """登记竞猜公布线索的时间。"""
+        if round_obj.game_type != GameType.QUIZ:
+            return
+        stage2 = max(10, min(40, duration_seconds // 3))
+        stage3 = max(stage2 + 10, min(80, (duration_seconds * 2) // 3))
+        for stage, offset in ((2, stage2), (3, stage3)):
             schedule_once(
                 self.app,
                 game_stage_job_id(round_obj.id, stage),

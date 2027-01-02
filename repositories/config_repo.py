@@ -277,11 +277,6 @@ class ConfigRepository:
         return cls.read_group(schema.JOIN_WELCOME)
 
     @classmethod
-    def get_riddles_config(cls) -> dict[str, Any]:
-        """读取脑筋急转弯的题库设置。"""
-        return cls.read_group(schema.RIDDLES)
-
-    @classmethod
     def get_join_notice_config(cls) -> dict[str, Any]:
         return cls.read_group(schema.JOIN_NOTICE)
 

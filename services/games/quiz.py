@@ -1,4 +1,4 @@
-"""在群里发送文字抢答的玩法：影视竞猜与脑筋急转弯。"""
+"""影视竞猜。"""
 
 from __future__ import annotations
 
@@ -6,20 +6,18 @@ import json
 
 from models.orm import (
     GameRoundStatus,
-    GameType,
 )
 from services.games.common import (
     parse_json_dict,
 )
 from services.games.quiz_media import is_quiz_answer_match
-from services.games.riddle_rules import could_be_answer, is_riddle_answer
 from services.games.rounds import NEARBY_MESSAGES, GameRounds
 
 
-class AnswerGames(GameRounds):
+class QuizGame(GameRounds):
     """处理抢答与分阶段线索，第一个答对的人获奖。"""
 
-    async def _handle_answer(
+    async def _handle_quiz_guess(
         self,
         round_id: int,
         *,
@@ -42,9 +40,6 @@ class AnswerGames(GameRounds):
             round_obj = await self.game_repo.get_round_by_id(round_id)
             if round_obj is None or round_obj.status != GameRoundStatus.ACTIVE:
                 return None
-            is_riddle = round_obj.game_type == GameType.RIDDLE
-            if is_riddle and not could_be_answer(text):
-                return None
 
             if self.clock() >= round_obj.expires_at:
                 await self._settle_timeout_locked(round_obj)
@@ -62,10 +57,8 @@ class AnswerGames(GameRounds):
             if used > max_attempts:
                 return None
             attempts[str(user_id)] = used + 1
-            is_right = used < max_attempts and (
-                is_riddle_answer(text, state["answers"])
-                if is_riddle
-                else is_quiz_answer_match(text, state.get("accepted_titles") or [])
+            is_right = used < max_attempts and is_quiz_answer_match(
+                text, state.get("accepted_titles") or []
             )
             if not is_right:
                 round_obj.state_json = json.dumps(state, ensure_ascii=False)
@@ -107,8 +100,7 @@ class AnswerGames(GameRounds):
     async def advance_stage(self, round_id: int, target_stage: int) -> None:
         """放出下一条线索。
 
-        竞猜第 2 阶段为较清晰的剧照、简介与演职员，第 3 阶段为片名的字数与首字；
-        脑筋急转弯只有第 2 阶段，为答案的字数与首字。
+        第 2 阶段为较清晰的剧照、简介与演职员，第 3 阶段为片名的字数与首字。
         """
         async with self.drop_state.round_lock:
             round_obj = await self.game_repo.get_round_by_id(round_id)

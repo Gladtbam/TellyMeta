@@ -15,7 +15,6 @@ from models.orm import (
 )
 from repositories.config_repo import ConfigRepository
 from services.behavior_watch import get_behavior_watch
-from services.games.answers import AnswerGames
 from services.games.bomb import BombGame
 from services.games.boss import BossGame
 from services.games.chest import ChestGame
@@ -26,6 +25,7 @@ from services.games.common import (
 )
 from services.games.memory import MemoryGame
 from services.games.order import OrderGame
+from services.games.quiz import QuizGame
 from services.games.setup import PreparedRound, RoundSetup
 from services.games.sudoku import SudokuGame
 
@@ -33,7 +33,7 @@ from services.games.sudoku import SudokuGame
 class GameService(
     RoundSetup,
     ChestGame,
-    AnswerGames,
+    QuizGame,
     BombGame,
     BossGame,
     SudokuGame,
@@ -291,8 +291,8 @@ class GameService(
         text: str,
     ) -> str | None:
         """将同话题群消息分发给当前进行中游戏局的玩法处理器。"""
-        if round_obj.game_type in (GameType.QUIZ, GameType.RIDDLE):
-            return await self._handle_answer(
+        if round_obj.game_type == GameType.QUIZ:
+            return await self._handle_quiz_guess(
                 round_obj.id, user_id=user_id, username=username, text=text
             )
         if round_obj.game_type == GameType.BOMB:

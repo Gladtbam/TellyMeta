@@ -3,7 +3,6 @@ import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { call, type ResponseOf } from '@/api/client'
 import type { GamesConfig } from '@/api/types'
-import AppCell from '@/components/AppCell.vue'
 import AppForm from '@/components/AppForm.vue'
 import AppSection from '@/components/AppSection.vue'
 import ChipGroup from '@/components/ChipGroup.vue'
@@ -78,7 +77,7 @@ function shares(items: { enabled: boolean; weight: number | null }[]) {
     item.enabled && total > 0 ? `约占 ${formatPercent(Math.round(((item.weight ?? 0) / total) * 100))}` : '',
   )
 }
-const GAMES = ['chest', 'quiz', 'bomb', 'boss', 'riddle', 'sudoku', 'order', 'memory'] as const
+const GAMES = ['chest', 'quiz', 'bomb', 'boss', 'sudoku', 'order', 'memory'] as const
 const PAGE_GAMES: readonly string[] = ['sudoku', 'order', 'memory']
 /** 每种玩法出现的机会；不会出现时说明原因。 */
 const gameNotes = computed(() => {
@@ -241,19 +240,6 @@ const rewardNote = computed(() => {
             :min="1"
             :max="60"
           />
-        </GameSettings>
-        <GameSettings v-model="state.form.riddle_enabled" title="脑筋急转弯" :note="gameNotes.riddle">
-          <NumberField v-model="state.form.riddle_weight" label="出现权重" :min="0" :max="1000" />
-          <NumberField
-            v-model="state.form.riddle_duration_seconds"
-            label="限时"
-            note="过半时公布答案的字数和第一个字"
-            unit="秒"
-            :min="30"
-            :max="1800"
-          />
-          <NumberField v-model="state.form.riddle_max_attempts" label="每人可答" unit="次" :min="1" :max="50" />
-          <AppCell to="/settings/riddles" title="题库" subtitle="停用自带的题，或添加自己的题" />
         </GameSettings>
         <GameSettings v-model="state.form.sudoku_enabled" title="数独挑战" :note="gameNotes.sudoku">
           <NumberField v-model="state.form.sudoku_weight" label="出现权重" :min="0" :max="1000" />

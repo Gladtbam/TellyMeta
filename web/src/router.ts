@@ -190,11 +190,6 @@ export const router = createRouter({
           meta: { title: '上传字幕', parent: settingsHome },
         },
         {
-          path: 'riddles',
-          component: () => import('@/pages/settings/RiddlesPage.vue'),
-          meta: { title: '脑筋急转弯题库', parent: () => '/settings/games?tab=games' },
-        },
-        {
           path: 'join-notice',
           component: () => import('@/pages/settings/JoinNoticePage.vue'),
           meta: { title: '入群须知', parent: () => '/settings/accounts' },

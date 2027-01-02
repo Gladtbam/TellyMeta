@@ -16,7 +16,7 @@ async def run_game_round_timeout(app: FastAPI, round_id: int) -> None:
 
 
 async def run_game_stage(app: FastAPI, round_id: int, stage: int) -> None:
-    """放出影视竞猜或脑筋急转弯的下一条线索。"""
+    """放出影视竞猜的下一条线索。"""
     async with async_session() as session:
         await GameService(app, session).advance_stage(round_id, stage)
 

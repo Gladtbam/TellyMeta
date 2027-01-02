@@ -26,7 +26,6 @@ GAME_TYPE_LABELS: dict[str, str] = {
     GameType.BOMB: "数字炸弹",
     GameType.SUDOKU: "数独挑战",
     GameType.BOSS: "全群打 Boss",
-    GameType.RIDDLE: "脑筋急转弯",
     GameType.ORDER: "影视排序",
     GameType.MEMORY: "海报翻牌",
 }

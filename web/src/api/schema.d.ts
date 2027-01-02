@@ -55,30 +55,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/settings/system/riddles": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Riddle Bank Endpoint
-         * @description 脑筋急转弯的题库设置，以及全部自带题。
-         */
-        get: operations["get_riddle_bank_endpoint_api_settings_system_riddles_get"];
-        put?: never;
-        /**
-         * Update Riddle Bank Endpoint
-         * @description 保存脑筋急转弯的题库设置。
-         */
-        post: operations["update_riddle_bank_endpoint_api_settings_system_riddles_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/settings/system/crontab": {
         parameters: {
             query?: never;
@@ -3092,26 +3068,6 @@ export interface components {
              */
             boss_attack_interval_seconds: number;
             /**
-             * Riddle Enabled
-             * @default true
-             */
-            riddle_enabled: boolean;
-            /**
-             * Riddle Weight
-             * @default 25
-             */
-            riddle_weight: number;
-            /**
-             * Riddle Duration Seconds
-             * @default 120
-             */
-            riddle_duration_seconds: number;
-            /**
-             * Riddle Max Attempts
-             * @default 5
-             */
-            riddle_max_attempts: number;
-            /**
              * Order Enabled
              * @default true
              */
@@ -3423,26 +3379,6 @@ export interface components {
              * @default 3
              */
             boss_attack_interval_seconds: number;
-            /**
-             * Riddle Enabled
-             * @default true
-             */
-            riddle_enabled: boolean;
-            /**
-             * Riddle Weight
-             * @default 25
-             */
-            riddle_weight: number;
-            /**
-             * Riddle Duration Seconds
-             * @default 120
-             */
-            riddle_duration_seconds: number;
-            /**
-             * Riddle Max Attempts
-             * @default 5
-             */
-            riddle_max_attempts: number;
             /**
              * Order Enabled
              * @default true
@@ -5750,42 +5686,6 @@ export interface components {
             media_id: number;
         };
         /**
-         * RiddleBankResponse
-         * @description 题库设置与全部自带题
-         */
-        RiddleBankResponse: {
-            /** Use Builtin */
-            use_builtin: boolean;
-            /** Custom */
-            custom: string;
-            /** Disabled */
-            disabled: string[];
-            /** Builtin */
-            builtin: components["schemas"]["RiddleDto"][];
-        };
-        /**
-         * RiddleBankUpdateDto
-         * @description 题库设置；自己添加的每行一题：题目|答案|其他答案
-         */
-        RiddleBankUpdateDto: {
-            /** Use Builtin */
-            use_builtin: boolean;
-            /** Custom */
-            custom: string;
-            /** Disabled */
-            disabled: string[];
-        };
-        /**
-         * RiddleDto
-         * @description 一道自带的脑筋急转弯
-         */
-        RiddleDto: {
-            /** Question */
-            question: string;
-            /** Answers */
-            answers: string[];
-        };
-        /**
          * RouteAdminDto
          * @description 可指定为管理员私聊接收人的管理员
          */
@@ -7965,72 +7865,6 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ChatDropGamesConfigUpdateDto"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ToggleResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_riddle_bank_endpoint_api_settings_system_riddles_get: {
-        parameters: {
-            query?: never;
-            header: {
-                "x-telegram-init-data": string;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RiddleBankResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    update_riddle_bank_endpoint_api_settings_system_riddles_post: {
-        parameters: {
-            query?: never;
-            header: {
-                "x-telegram-init-data": string;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RiddleBankUpdateDto"];
             };
         };
         responses: {

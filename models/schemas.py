@@ -1765,11 +1765,6 @@ class ChatDropGamesConfigUpdateDto(BaseModel):
     boss_max_attacks: int = Field(default=10, ge=1, le=100)
     boss_attack_interval_seconds: int = Field(default=3, ge=1, le=60)
 
-    riddle_enabled: bool = True
-    riddle_weight: int = Field(default=25, ge=0, le=1000)
-    riddle_duration_seconds: int = Field(default=120, ge=30, le=1800)
-    riddle_max_attempts: int = Field(default=5, ge=1, le=50)
-
     order_enabled: bool = True
     order_weight: int = Field(default=15, ge=0, le=1000)
     order_duration_seconds: int = Field(default=180, ge=60, le=3600)

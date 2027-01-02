@@ -17,7 +17,6 @@ from core.telegram_manager import TelethonClientWarper
 from core.time_utils import utc_now
 from core.url_utils import is_http_url, is_same_host
 from models.blind_boxes import BlindBoxConfigDto
-from models.games import RiddleBankUpdateDto
 from models.giveaways import CODE_PRIZES, GiveawayConfigDto
 from models.orm import MEDIA_SERVER_TYPES, BoxPrizeKind
 from models.schemas import (
@@ -45,7 +44,6 @@ from repositories.telegram_repo import TelegramRepository
 from services.account_service import AccountService
 from services.accounts.blocked_names import parse_blocked_names
 from services.accounts.traffic import format_traffic_release_summary
-from services.games.riddle_rules import list_builtin_riddles, list_riddles
 from services.group_filter import parse_commands, parse_keywords, parse_messages
 from services.group_members import resolve_tg_display_names
 from services.human_check import find_key_problem
@@ -591,26 +589,6 @@ class SettingsServices:
             return Result(success=False, message=str(exc))
         await self.config_repo.save_group(schema.JOIN_NOTICE, items)
         return Result(success=True, message="入群须知已保存并生效")
-
-    async def update_riddle_bank(self, payload: RiddleBankUpdateDto) -> Result:
-        """保存脑筋急转弯的题库，对之后开始的局生效。"""
-        builtin = {riddle.question for riddle in list_builtin_riddles()}
-        config = {
-            "riddle_use_builtin": payload.use_builtin,
-            "riddle_custom": payload.custom.strip(),
-            "riddle_disabled": "\n".join(q for q in payload.disabled if q in builtin),
-        }
-        try:
-            count = len(list_riddles(config))
-        except ValueError as exc:
-            return Result(success=False, message=str(exc))
-        await self.config_repo.save_group(schema.RIDDLES, config)
-        if not count:
-            return Result(
-                success=True,
-                message="题库已保存；现在没有可以出的题，不会出现脑筋急转弯",
-            )
-        return Result(success=True, message=f"题库已保存，共有 {count} 题可以出")
 
     async def update_subtitle_config(self, payload: SubtitleConfigUpdateDto) -> Result:
         """保存允许的字幕格式与每人每天的上限，对之后的上传生效。"""

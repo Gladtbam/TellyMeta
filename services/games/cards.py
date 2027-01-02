@@ -34,7 +34,6 @@ from services.games.quiz_media import (
     render_quiz_image,
 )
 from services.games.rewards import GameRewards
-from services.games.riddle_rules import render_riddle_card
 from services.games.sudoku_puzzle import (
     SUDOKU_DIFFICULTY_LABELS,
     render_sudoku_preview_image,
@@ -187,7 +186,6 @@ class GameCards(GameRewards):
             GameType.BOMB: self._render_bomb_card,
             GameType.SUDOKU: self._render_sudoku_card,
             GameType.BOSS: render_boss_card,
-            GameType.RIDDLE: render_riddle_card,
             GameType.ORDER: render_order_card,
             GameType.MEMORY: render_memory_card,
         }[GameType(round_obj.game_type)]
@@ -347,7 +345,7 @@ class GameCards(GameRewards):
                     TelegramMessage.render_markdown(t"正确答案：《**{title}**》")
                 )
             lines.append(TelegramMessage.render_markdown(t"{meta_line}"))
-            lines.append(first_winner_line(state, awards, "猜中"))
+            lines.append(first_winner_line(state, awards))
 
         buttons = claim_buttons(awards) if ended_reason else []
         return "\n".join(lines), (buttons or None)

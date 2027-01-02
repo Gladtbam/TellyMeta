@@ -457,10 +457,6 @@ GAMES: SettingGroup = {
     "boss_players": _integer("game:boss_players", 3, 1),
     "boss_max_attacks": _integer("game:boss_max_attacks", 10, 1),
     "boss_attack_interval_seconds": _integer("game:boss_attack_interval_seconds", 3, 1),
-    "riddle_enabled": _switch("game:riddle_enabled", True),
-    "riddle_weight": _integer("game:riddle_weight", 25),
-    "riddle_duration_seconds": _integer("game:riddle_duration_seconds", 120, 30),
-    "riddle_max_attempts": _integer("game:riddle_max_attempts", 5, 1),
     "order_enabled": _switch("game:order_enabled", True),
     "order_weight": _integer("game:order_weight", 15),
     "order_duration_seconds": _integer("game:order_duration_seconds", 180, 60),
@@ -489,14 +485,6 @@ GAMES: SettingGroup = {
     "reward_extend_days": _integer("game:reward_extend_days", 1, 1),
 }
 
-# 脑筋急转弯的题库。自己添加的每行一题：题目|答案|其他答案；停用的自带题每行一个题目。
-# 与 GAMES 分开保存：开局时 GAMES 的全部内容会随每一局存档
-RIDDLES: SettingGroup = {
-    "riddle_use_builtin": _switch("riddle:use_builtin", True),
-    "riddle_custom": _text("riddle:custom"),
-    "riddle_disabled": _text("riddle:disabled"),
-}
-
 # 首次启动时写入数据库的设置
 STORED_GROUPS = (
     SWITCHES,
@@ -518,7 +506,6 @@ STORED_GROUPS = (
     WATCH_TIME,
     TRAFFIC,
     GAMES,
-    RIDDLES,
 )
 
 # 每个任务一条 crontab 表达式；默认值不写入数据库，以便沿用旧版本分开保存的日期与时间
