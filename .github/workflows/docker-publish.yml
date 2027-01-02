@@ -14,14 +14,17 @@ on:
       - 'docs/**'
   pull_request:
     branches: [ "master" ]
-    paths-ignore:
-      - 'README.md'
-      - 'LICENSE'
-      - '.env.example'
-      - '.github/**'
-      - '.gitignore'
-      - '**/*.md'
-      - 'docs/**'
+    paths:
+      - '**'
+      - '!LICENSE'
+      - '!.env.example'
+      - '!.github/**'
+      - '!.gitignore'
+      - '!**/*.md'
+      - '!docs/**'
+      # 更新这两个工作流使用的组件时，也要先确认能正常测试和构建
+      - '.github/workflows/docker-publish.yml'
+      - '.github/workflows/test.yml'
 
 # 同一分支依次发布，避免较早的构建在较新的之后覆盖 latest
 concurrency:
@@ -65,7 +68,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Dockerignore
         run: |
@@ -74,14 +77,14 @@ jobs:
           fi
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log into registry ${{ env.REGISTRY }}
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -89,7 +92,7 @@ jobs:
 
       - name: Extract Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           # 默认会给每个版本标签都加上 latest，三种镜像会互相覆盖；latest 只由下面的 raw 规则产生
@@ -105,7 +108,7 @@ jobs:
             type=raw,value={{date 'YYYYMMDD' tz='Asia/Shanghai'}}-{{sha}},suffix=${{ matrix.suffix }},enable={{is_default_branch}}
 
       - name: Build image for checking (${{ matrix.variant }})
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/Dockerfile
@@ -120,7 +123,7 @@ jobs:
 
       - name: Build and push Docker image (${{ matrix.variant }})
         id: build-and-push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/Dockerfile
@@ -143,7 +146,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Delete obsolete images
         env:

@@ -23,3 +23,11 @@ updates:
     directory: "/docs"
     schedule:
       interval: "weekly"
+  # 工作流中使用的组件；Docker 的几个组件通常同时发布大版本，合并为一个 PR
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      docker:
+        patterns: ["docker/*"]
