@@ -2,6 +2,7 @@
 
 import ast
 import subprocess
+import sys
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from random import SystemRandom
@@ -136,6 +137,27 @@ def test_no_import_cycles():
         TopologicalSorter(IMPORTS).prepare()
     except CycleError as exc:
         pytest.fail("循环导入：" + " → ".join(exc.args[1]))
+
+
+def test_ai_library_loads_only_when_translation_is_used():
+    """OpenAI 库约占 20 MB 内存，没有开启 AI 翻译时不应加载。"""
+    code = """
+import sys
+import main
+from clients.ai_client import AIClientWarper
+
+print("openai" in sys.modules)
+AIClientWarper("http://ai.test/v1", "key", "model")
+print("openai" in sys.modules)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.stdout.split() == ["False", "True"], result.stderr
 
 
 def test_nobody_uses_the_legacy_job_module():

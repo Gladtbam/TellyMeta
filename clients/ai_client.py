@@ -5,7 +5,6 @@ from contextlib import asynccontextmanager
 
 import httpx2
 from loguru import logger
-from openai import AsyncOpenAI
 
 from clients.base_client import RateLimiter
 
@@ -58,6 +57,9 @@ class AIClientWarper:
         concurrency: int | None = None,
         proxy: str | None = None,
     ) -> None:
+        # 约占 20 MB 内存，只有开启了 AI 翻译才需要，不在程序启动时加载
+        from openai import AsyncOpenAI
+
         self.client = AsyncOpenAI(
             api_key=api_key,
             base_url=base_url,
