@@ -174,6 +174,7 @@ async def group_message_handler(
         app.state.admin_ids,
         count_score=count_score,
         client=app.state.telethon_client,
+        sent_at=event.message.date,
     )
     if flood_result:
         await safe_reply(event, flood_result.message)

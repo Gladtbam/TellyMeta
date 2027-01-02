@@ -4868,10 +4868,31 @@ export interface components {
              */
             points_checkin_lucky_interval: number;
             /**
+             * Points Message Mode
+             * @default count
+             * @enum {string}
+             */
+            points_message_mode: "count" | "share";
+            /**
+             * Points Message Pool
+             * @default 100
+             */
+            points_message_pool: number;
+            /**
+             * Points Message Pool Per Speaker
+             * @default 5
+             */
+            points_message_pool_per_speaker: number;
+            /**
              * Points Message Daily Cap
              * @default 20
              */
             points_message_daily_cap: number;
+            /**
+             * Points Message Interval Seconds
+             * @default 60
+             */
+            points_message_interval_seconds: number;
             /**
              * Points Spam Threshold
              * @default 5
@@ -6140,10 +6161,31 @@ export interface components {
              */
             points_checkin_lucky_interval: number;
             /**
+             * Points Message Mode
+             * @default count
+             * @enum {string}
+             */
+            points_message_mode: "count" | "share";
+            /**
+             * Points Message Pool
+             * @default 100
+             */
+            points_message_pool: number;
+            /**
+             * Points Message Pool Per Speaker
+             * @default 5
+             */
+            points_message_pool_per_speaker: number;
+            /**
              * Points Message Daily Cap
              * @default 20
              */
             points_message_daily_cap: number;
+            /**
+             * Points Message Interval Seconds
+             * @default 60
+             */
+            points_message_interval_seconds: number;
             /**
              * Points Spam Threshold
              * @default 5

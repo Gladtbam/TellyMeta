@@ -1,5 +1,6 @@
-"""群聊发言积分：指令不计分，被警告后尚未结算的发言清零。"""
+"""群聊发言积分：哪些发言计分、计分间隔、结算方式，以及被警告后清零。"""
 
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -12,6 +13,7 @@ from telethon.tl.types import (
 )
 
 from core.database import async_session
+from core.time_utils import utc_now
 from repositories.config_repo import ConfigRepository
 from services.score_service import ScoreService
 from tests.support import AppEnv, login
@@ -29,6 +31,7 @@ async def chat(
         await ConfigRepository(session).set_switch(
             ConfigRepository.KEY_ENABLE_POINTS_CHAT, True
         )
+    ConfigRepository.cache["points:message_interval_seconds"] = "0"
     return Group(env, api)
 
 
@@ -133,3 +136,117 @@ async def test_notice_is_plain_without_unsettled_messages(chat: Group):
     await chat.say("加微信")
     assert await chat.warnings() == 1
     assert "尚未结算" not in chat.notices[-1][0]
+
+
+async def test_interval_limits_how_often_a_member_scores(chat: Group):
+    """默认每人每 60 秒最多计 1 条；两个人对刷也不能更快，互不影响。"""
+    del ConfigRepository.cache["points:message_interval_seconds"]
+    start = utc_now()
+    for second in range(0, 120, 5):
+        sent_at = start + timedelta(seconds=second)
+        await chat.say("1", sent_at=sent_at)
+        await chat.say("2", sender=OTHER, sent_at=sent_at)
+    assert counts(chat) == {MEMBER: 2, OTHER: 2}
+    await chat.say("3", sent_at=start + timedelta(seconds=120))
+    assert counts(chat) == {MEMBER: 3, OTHER: 2}
+
+
+async def test_a_run_counts_once_when_its_first_message_did_not(chat: Group):
+    """一轮连续发言的第一条不计分时，由后面第一条能计分的补上，仍然只计一条。"""
+    ConfigRepository.cache["points:message_interval_seconds"] = "60"
+    start = utc_now()
+    await chat.say("早", sent_at=start)
+    await chat.say("早呀", sender=OTHER, sent_at=start)
+    for second, expected in ((59, 1), (60, 2), (200, 2)):
+        await chat.say("聊剧", sent_at=start + timedelta(seconds=second))
+        assert counts(chat)[MEMBER] == expected, second
+
+    await chat.say("嗯", sender=OTHER, sent_at=start + timedelta(seconds=300))
+    for text, expected in (("签到", 2), ("今晚有新番吗", 3), ("有人看吗", 3)):
+        await chat.say(text, sent_at=start + timedelta(seconds=300))
+        assert counts(chat)[MEMBER] == expected, text
+
+
+async def test_interval_does_not_hide_flooding(chat: Group):
+    ConfigRepository.cache["points:message_interval_seconds"] = "60"
+    for _ in range(6):
+        await chat.say("刷屏")
+    assert await chat.warnings() == 1
+    assert counts(chat) == {}
+
+
+async def test_admins_earn_nothing(chat: Group):
+    await chat.say("大家好", sender=ADMIN)
+    assert counts(chat) == {}
+
+
+@pytest.mark.parametrize(
+    ("per_speaker", "sent", "expected"),
+    [
+        (0, {1: 3}, {1: 3}),  # 只有一个人说了几句，也不会独得全部
+        (0, {1: 12, 2: 88}, {1: 12, 2: 20}),  # 正好等于总量：每条 1 分，受上限限制
+        (0, {1: 12, 2: 89}, {1: 11, 2: 20}),
+        (0, {1: 200, 2: 60, 3: 20, 4: 5, 5: 1}, {1: 20, 2: 20, 3: 6, 4: 1, 5: 1}),
+        (5, {1: 200, 2: 60, 3: 20, 4: 5, 5: 1}, {1: 20, 2: 20, 3: 8, 4: 2, 5: 1}),
+        (0, dict.fromkeys(range(1, 51), 40), dict.fromkeys(range(1, 51), 2)),
+        (5, dict.fromkeys(range(1, 51), 40), dict.fromkeys(range(1, 51), 7)),
+        (0, dict.fromkeys(range(1, 301), 1), dict.fromkeys(range(1, 301), 1)),
+    ],
+)
+async def test_limited_total_is_shared_by_messages(
+    chat: Group,
+    api: httpx2.AsyncClient,
+    per_speaker: int,
+    sent: dict[int, int],
+    expected: dict[int, int],
+):
+    """总量随发言的人数增加；发言条数超过总量后按占比分。"""
+    await chat.env.add_user(*(set(sent) - {ADMIN, MEMBER, OTHER}))
+    fields = {
+        "points_message_mode": "share",
+        "points_message_pool": 100,
+        "points_message_pool_per_speaker": per_speaker,
+    }
+    response = await api.post(
+        "/api/settings/system/points", json=fields, headers=login(ADMIN)
+    )
+    assert response.json()["success"], response.text
+    counts(chat).update(sent)
+    async with async_session() as session:
+        state = chat.env.app.state.message_tracker
+        result = await ScoreService(session, state).settle_and_clear_scores()
+    assert result is not None and result.user_score_changes == expected
+    assert result.total_score_settled == sum(expected.values())
+
+
+async def test_each_message_is_one_point_by_default(chat: Group):
+    counts(chat).update({MEMBER: 200, OTHER: 7})
+    async with async_session() as session:
+        state = chat.env.app.state.message_tracker
+        result = await ScoreService(session, state).settle_and_clear_scores()
+    assert result is not None
+    assert result.user_score_changes == {MEMBER: 20, OTHER: 7}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"points_message_pool": 0},
+        {"points_message_pool_per_speaker": -1},
+        {"points_message_interval_seconds": -1},
+        {"points_message_interval_seconds": 86401},
+        {"points_message_mode": "other"},
+    ],
+)
+async def test_invalid_settings_are_rejected(
+    chat: Group, api: httpx2.AsyncClient, fields: dict[str, object]
+):
+    response = await api.post(
+        "/api/settings/system/points", json=fields, headers=login(ADMIN)
+    )
+    assert response.status_code == 422 or not response.json()["success"]
+    config = ConfigRepository.get_points_config()
+    assert config["points_message_mode"] == "count"
+    assert config["points_message_pool"] == 100
+    assert config["points_message_pool_per_speaker"] == 5
+    assert config["points_message_interval_seconds"] == 0

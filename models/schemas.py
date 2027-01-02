@@ -326,6 +326,7 @@ class ServerUpdate(BaseModel):
 
 
 CommandFilterMode = Literal["off", "blacklist", "whitelist"]
+ChatPointsMode = Literal["count", "share"]
 # 依次为 ASS/SSA、SRT、VTT、SUB/IDX 与 SUP
 SubtitleFormat = Literal["ass", "srt", "vtt", "sub", "sup"]
 
@@ -370,7 +371,11 @@ class SystemConfigResponse(BaseModel):
     points_checkin_max: int = 3
     points_checkin_consecutive_bonus: int = 2
     points_checkin_lucky_interval: int = 7
+    points_message_mode: ChatPointsMode = "count"
+    points_message_pool: int = 100
+    points_message_pool_per_speaker: int = 5
     points_message_daily_cap: int = 20
+    points_message_interval_seconds: int = 60
     points_spam_threshold: int = 5
     points_discount_enabled: bool = False
     points_discount_active: bool = False
@@ -480,7 +485,11 @@ class PointsConfigUpdateDto(BaseModel):
     points_checkin_max: int = 3
     points_checkin_consecutive_bonus: int = 2
     points_checkin_lucky_interval: int = 7
+    points_message_mode: ChatPointsMode = "count"
+    points_message_pool: int = 100
+    points_message_pool_per_speaker: int = 5
     points_message_daily_cap: int = 20
+    points_message_interval_seconds: int = 60
     points_spam_threshold: int = 5
     points_discount_enabled: bool = False
     points_discount_rate: FiniteFloat = 0.8

@@ -243,7 +243,14 @@ POINTS: SettingGroup = {
     "points_checkin_max": _integer("points:checkin_max", 3, None),
     "points_checkin_consecutive_bonus": _integer("points:checkin_consecutive_bonus", 2),
     "points_checkin_lucky_interval": _integer("points:checkin_lucky_interval", 7),
+    # count：每条 1 分；share：限定每次发放的总量，按发言占比分
+    "points_message_mode": _choice("points:message_mode", "count", "share"),
+    "points_message_pool": _integer("points:message_pool", 100, 1),
+    "points_message_pool_per_speaker": _integer("points:message_pool_per_speaker", 5),
     "points_message_daily_cap": _integer("points:message_daily_cap", 20),
+    "points_message_interval_seconds": _integer(
+        "points:message_interval_seconds", 60, 0, 86400
+    ),
     "points_spam_threshold": _integer("points:spam_threshold", 5),
     "points_discount_enabled": _switch("points:discount_enabled", False),
     "points_discount_rate": _within(

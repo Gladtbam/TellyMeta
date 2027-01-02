@@ -1,5 +1,6 @@
 import json
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio.session import AsyncSession
@@ -20,6 +21,9 @@ from services.result import Result
 class MessageTrackingState:
     last_user_id: int = 0
     consecutive_count: int = 0
+    # 当前这一轮连续发言是否已经计过分；换人发言后重新开始
+    is_run_counted: bool = False
+    last_counted_at: dict[int, datetime] = field(default_factory=dict)
     message_counts: dict[int, int] = field(default_factory=dict)
 
     def clear_user(self, user_id: int) -> int:
@@ -74,6 +78,7 @@ class ScoreService:
         count_score: bool = True,
         *,
         client: Any,
+        sent_at: datetime,
     ) -> Result | None:
         """处理群聊用户消息，按需累计发言积分并检测连续刷屏行为。
 
@@ -82,6 +87,7 @@ class ScoreService:
             admin_ids: 管理员 ID 列表或集合。
             count_score: 调用方判定的是否允许计分标记（如过滤水贴或已关闭群聊积分）。
             client: Telegram 客户端，仅在警告时用于查询昵称。
+            sent_at: 消息的发送时间，用于判断是否到了计分间隔。
 
         Returns:
             仅在触发连续刷屏警告门槛时返回带警告文案的 ``Result``，否则返回 ``None``。
@@ -91,24 +97,27 @@ class ScoreService:
         if self.state.last_user_id != user_id:
             self.state.last_user_id = user_id
             self.state.consecutive_count = 1
-
-            # 即使直调服务，也需受总开关与群聊发言积分开关控制；非积分防刷屏计数已在上方保留
-            chat_points_enabled = self.config_repo.is_points_feature_enabled(
-                ConfigRepository.KEY_ENABLE_POINTS_CHAT
-            )
-            if user_id in admin_ids or not count_score or not chat_points_enabled:
-                return None
-
-            self.state.message_counts[user_id] = (
-                self.state.message_counts.get(user_id, 0) + 1
-            )
-
-            return None
-
-        if user_id not in admin_ids:
+            self.state.is_run_counted = False
+        elif user_id not in admin_ids:
             self.state.consecutive_count += 1
 
         points_cfg = self.config_repo.get_points_config()
+        # 即使直调服务，也需受总开关与群聊发言积分开关控制
+        if (
+            count_score
+            and user_id not in admin_ids
+            and self.config_repo.is_points_feature_enabled(
+                ConfigRepository.KEY_ENABLE_POINTS_CHAT
+            )
+        ):
+            self._count_message(
+                user_id,
+                sent_at,
+                interval=timedelta(
+                    seconds=points_cfg["points_message_interval_seconds"]
+                ),
+            )
+
         spam_threshold = int(points_cfg["points_spam_threshold"])
         if spam_threshold > 0 and self.state.consecutive_count > spam_threshold:
             # 重置状态以防止重复处罚
@@ -123,6 +132,21 @@ class ScoreService:
             )
 
         return None
+
+    def _count_message(
+        self, user_id: int, sent_at: datetime, *, interval: timedelta
+    ) -> None:
+        """累计一条计分的发言：连续发言只计一条，且距上次计分不短于 ``interval``。"""
+        if self.state.is_run_counted:
+            return
+        last_counted_at = self.state.last_counted_at.get(user_id)
+        if last_counted_at is not None and sent_at - last_counted_at < interval:
+            return
+        self.state.is_run_counted = True
+        self.state.last_counted_at[user_id] = sent_at
+        self.state.message_counts[user_id] = (
+            self.state.message_counts.get(user_id, 0) + 1
+        )
 
     async def warn_member(
         self,
@@ -165,16 +189,27 @@ class ScoreService:
 
     @staticmethod
     def _calculate_distribution(counts: dict[int, int]) -> dict[int, int]:
-        """积分计算逻辑: 简单线性模型
-        每条消息 = 1 积分
-        单次结算每人上限 = 可配置的 points_message_daily_cap（默认 20 积分）
+        """按设置的方式把计分的发言条数换算为积分，每人不超过单次结算上限。
+
+        ``count`` 方式每条 1 分。``share`` 方式限定发放总量，总量随当次发言的人数增加：
+        全群条数不超过总量时仍是每条 1 分，超过后按各人条数的占比分，舍去小数，
+        不足 1 分的按 1 分算。
         """
         points_cfg = ConfigRepository.get_points_config()
-        daily_cap = int(points_cfg["points_message_daily_cap"])
+        cap = points_cfg["points_message_daily_cap"]
+        scores = counts
+        if points_cfg["points_message_mode"] == "share":
+            per_speaker = points_cfg["points_message_pool_per_speaker"]
+            pool = points_cfg["points_message_pool"] + per_speaker * len(counts)
+            total = sum(counts.values())
+            scores = {
+                user_id: min(count, max(1, pool * count // total))
+                for user_id, count in counts.items()
+            }
         return {
             user_id: score
-            for user_id, count in counts.items()
-            if (score := min(count, daily_cap)) > 0
+            for user_id, earned in scores.items()
+            if (score := min(earned, cap)) > 0
         }
 
     async def settle_and_clear_scores(self) -> SettlementResult | None:

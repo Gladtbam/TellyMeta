@@ -315,7 +315,9 @@ PUBLISHED_KEYS = {
         discount_start_at enable_chat enable_checkin enable_generate_code
         enable_register enable_rename enable_renew enable_request
         enable_spam enable_traffic_pack enable_warn message_daily_cap
-        renew_fixed renew_max renew_min renew_mode spam_threshold
+        message_interval_seconds message_mode message_pool
+        message_pool_per_speaker renew_fixed renew_max renew_min renew_mode
+        spam_threshold
     """,
     "policy": """
         account_delete_grace_days account_renew_advance_days

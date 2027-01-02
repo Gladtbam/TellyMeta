@@ -35,7 +35,11 @@ const state = useSystemForm(
     points_checkin_max: s.points_checkin_max,
     points_checkin_consecutive_bonus: s.points_checkin_consecutive_bonus,
     points_checkin_lucky_interval: s.points_checkin_lucky_interval,
+    points_message_mode: s.points_message_mode,
+    points_message_pool: s.points_message_pool,
+    points_message_pool_per_speaker: s.points_message_pool_per_speaker,
     points_message_daily_cap: s.points_message_daily_cap,
+    points_message_interval_seconds: s.points_message_interval_seconds,
     points_spam_threshold: s.points_spam_threshold,
     points_discount_enabled: s.points_discount_enabled,
     points_discount_rate: s.points_discount_rate,
@@ -60,6 +64,11 @@ const state = useSystemForm(
       },
     }),
 )
+
+const poolExample = computed(() => {
+  const { points_message_pool: base, points_message_pool_per_speaker: perSpeaker } = state.form
+  return `按当次发言的人数计算，例如 50 人发言时，总量为 ${(base ?? 0) + (perSpeaker ?? 0) * 50} 积分`
+})
 
 const discountStatus = computed(() => {
   if (!state.form.points_discount_enabled) return '未开启'
@@ -102,20 +111,53 @@ const discountStatus = computed(() => {
           />
         </template>
         <SystemSwitch setting="enable_points_chat" title="群聊发言" subtitle="统计每天的发言，定时结算为积分；服务重启前会在群里说明" />
-        <NumberField
-          v-if="system.enable_points_chat"
-          v-model="state.form.points_message_daily_cap"
-          label="每次结算上限"
-          note="每人每次结算最多获得的积分"
-          unit="积分"
-          :min="0"
-        />
-        <AppCell
-          v-if="system.enable_points_chat"
-          to="/settings/group-filter"
-          title="不计积分的消息"
-          :value="`${countLines(system.unscored_messages)} 条`"
-        />
+        <template v-if="system.enable_points_chat">
+          <SelectField
+            v-model="state.form.points_message_mode"
+            label="发言积分算法"
+            :options="[
+              { value: 'count', label: '每条发言 1 分' },
+              { value: 'share', label: '限定总量，按发言占比分' },
+            ]"
+            stacked
+          />
+          <template v-if="state.form.points_message_mode === 'share'">
+            <NumberField
+              v-model="state.form.points_message_pool"
+              label="基础总量"
+              note="全群发言条数不超过总量时，仍是每条 1 分；超过后按占比分，不足 1 分的按 1 分算"
+              unit="积分"
+              :min="1"
+            />
+            <NumberField
+              v-model="state.form.points_message_pool_per_speaker"
+              label="每多一人发言增加"
+              :note="poolExample"
+              unit="积分"
+              :min="0"
+            />
+          </template>
+          <NumberField
+            v-model="state.form.points_message_daily_cap"
+            label="每次结算上限"
+            note="每人每次结算最多获得的积分"
+            unit="积分"
+            :min="0"
+          />
+          <NumberField
+            v-model="state.form.points_message_interval_seconds"
+            label="计分间隔"
+            note="每人每隔这么久最多计 1 条发言，0 表示不限制"
+            unit="秒"
+            :min="0"
+            :max="86400"
+          />
+          <AppCell
+            to="/settings/group-filter"
+            title="不计积分的消息"
+            :value="`${countLines(system.unscored_messages)} 条`"
+          />
+        </template>
       </AppSection>
 
       <AppSection title="使用积分">

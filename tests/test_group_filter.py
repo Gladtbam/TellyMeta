@@ -1,7 +1,7 @@
 """主群的指令与消息名单：真实的 Telethon 客户端按注册顺序分发消息。"""
 
 from collections.abc import AsyncIterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from types import SimpleNamespace
 from typing import Any
@@ -105,6 +105,7 @@ class Group:
         sender: Any = MEMBER,
         edit: int | None = None,
         chat: Any = None,
+        sent_at: datetime | None = None,
         **fields: Any,
     ) -> bool:
         """发送或编辑一条消息，返回消息是否被删除。"""
@@ -116,7 +117,7 @@ class Group:
             id=message_id,
             peer_id=chat or PeerChat(GROUP),
             from_id=peer,
-            date=utc_now(),
+            date=sent_at or utc_now(),
             message=text,
             **fields,
         )
@@ -159,6 +160,10 @@ async def group(
     await env.add_user(MEMBER, OTHER, score=100)
     env.app.state.message_tracker = MessageTrackingState()
     monkeypatch.setattr("bot.system.asyncio.sleep", AsyncMock())
+    async with async_session() as session:
+        await ConfigRepository(session).set_settings(
+            "points:message_interval_seconds", "0"
+        )
     yield Group(env, api)
     await env.settle()
 

@@ -375,6 +375,12 @@ class SettingsServices:
             return Result(success=False, message="幸运签到周期不能为负数")
         if payload.points_message_daily_cap < 0 or payload.points_spam_threshold < 0:
             return Result(success=False, message="发言积分上限与刷屏阈值不能为负数")
+        if payload.points_message_pool < 1:
+            return Result(success=False, message="发放总量至少为 1 积分")
+        if payload.points_message_pool_per_speaker < 0:
+            return Result(success=False, message="每人增加的总量不能为负数")
+        if not 0 <= payload.points_message_interval_seconds <= 86400:
+            return Result(success=False, message="计分间隔必须在 0 到 86400 秒之间")
 
         discount_rate = round(float(payload.points_discount_rate), 2)
         if discount_rate < 0.01 or discount_rate > 0.99:
