@@ -93,7 +93,18 @@ radarr:
 
 ## 与 TRaSH Guides 合用
 
-可以合用，**不同的剧集各选各的质量配置**即可，例如欧美剧用官方的 `WEB-1080p`，动漫用这里的 `[动漫] 简体中文 1080p`。两边的自定义格式和质量配置没有重名或重复的 ID，分数按质量配置分开计算，互不影响。
+可以合用，有两种方法。两边的自定义格式和质量配置没有重名或重复的 ID。
+
+| 方法 | 适合 |
+| :--- | :--- |
+| [各用各的质量配置](#各用各的质量配置) | 服务器里还有欧美剧等其他影视；动漫只要中文版 |
+| [放进同一个质量配置](#放进同一个质量配置) | 动漫优先中文版，没有中文版时先看官方推荐组的版本 |
+
+不论哪种方法，**文件大小和命名都只能选一套**：命名对整台服务器生效，文件大小在 Sonarr v4 和 Radarr 上也是如此。还有其他影视时，建议都用官方的。
+
+### 各用各的质量配置
+
+不同的剧集各选各的，例如欧美剧用官方的 `WEB-1080p`，动漫用这里的 `[动漫] 简体中文 1080p`。分数按质量配置分开计算，互不影响。
 
 使用 Recyclarr 时，`settings.yml` 仍按上面的方法添加，再在 `recyclarr.yml` 中同时列出两个配置：
 
@@ -111,13 +122,108 @@ sonarr:
 
 其他官方配置的 ID 用 `recyclarr list quality-profiles sonarr` 查看，Radarr 把 `sonarr` 换成 `radarr`。
 
-合用时注意：
+用 TellyMeta 同步官方指南时，不要给这里的质量配置选官方的推荐配置，否则官方的分数会写进去。同步到其他质量配置没有影响。
 
-* **不要把官方的动漫格式加进这里的质量配置。** 官方的 `Anime LQ Groups`、`Anime Raws`、`Dubs Only` 和 `VOSTFR` 都是 -10000 分。用 7766 条真实标题测试，简体配置原本接受 5216 条，加入后有 515 条被屏蔽：504 条是 LoliHouse，另外 11 条被 `Dubs Only` 屏蔽，其中有标着「Japanese Dub」的日语原声版。
-* **文件大小和命名只能选一套。** 命名对整台服务器生效，文件大小在 Sonarr v4 和 Radarr 上也是如此。还有其他影视时，建议都用官方的。
-* **用 TellyMeta 同步官方指南时，不要选这里的质量配置作为目标**，否则官方的分数会写进去。同步到其他质量配置没有影响。
+### 放进同一个质量配置
 
-同一部番只能选一个质量配置。要看中文字幕就用这里的，官方的动漫配置要求至少 100 分，上述标题中只有 15 条达到。
+以这里的简体或繁体配置为底，只加入官方的动漫组分级 `Anime BD Tier` 和 `Anime Web Tier`，再改两个分数：
+
+| 设置 | 原来 | 改成 | 作用 |
+| :--- | ---: | ---: | :--- |
+| 无中文字幕 | -10000 | -3000 | 不再屏蔽，但始终排在中文版后面 |
+| 最低自定义格式分数 | -1000 | -2900 | 没有中文字幕的 WEB 版，只接受官方分级里的组和 LoliHouse |
+
+没有中文版时会先下载官方推荐组的版本，中文版出来后再替换，所以同一集可能下载两次。
+
+**使用 Recyclarr**：`settings.yml` 仍按上面的方法添加。繁体把 `zh-hans` 都改成 `zh-hant`。
+
+```yaml
+sonarr:
+  main:
+    base_url: http://sonarr:8989
+    api_key: 你的密钥
+    quality_profiles:
+      - trash_id: anime-zh-sonarr-profile-zh-hans # [动漫] 简体中文 1080p
+        min_format_score: -2900 # 原来是 -1000
+    custom_formats:
+      - trash_ids:
+          - anime-zh-sonarr-cf-no-chinese-sub # 无中文字幕，原来是 -10000 分
+        assign_scores_to:
+          - trash_id: anime-zh-sonarr-profile-zh-hans
+            score: -3000
+      - trash_ids: # 使用官方分数，100～1400 分
+          - 949c16fe0a8147f50ba82cc2df9411c9 # Anime BD Tier 01
+          - ed7f1e315e000aef424a58517fa48727 # Anime BD Tier 02
+          - 096e406c92baa713da4a72d88030b815 # Anime BD Tier 03
+          - 30feba9da3030c5ed1e0f7d610bcadc4 # Anime BD Tier 04
+          - 545a76b14ddc349b8b185a6344e28b04 # Anime BD Tier 05
+          - 25d2afecab632b1582eaf03b63055f72 # Anime BD Tier 06
+          - 0329044e3d9137b08502a9f84a7e58db # Anime BD Tier 07
+          - c81bbfb47fed3d5a3ad027d077f889de # Anime BD Tier 08
+          - e0014372773c8f0e1bef8824f00c7dc4 # Anime Web Tier 01
+          - 19180499de5ef2b84b6ec59aae444696 # Anime Web Tier 02
+          - c27f2ae6a4e82373b0f1da094e2489ad # Anime Web Tier 03
+          - 4fd5528a3a8024e6b49f9c67053ea5f3 # Anime Web Tier 04
+          - 29c2a13d091144f63307e4a8ce963a39 # Anime Web Tier 05
+          - dc262f88d74c651b12e9d90b39f6c753 # Anime Web Tier 06
+        assign_scores_to:
+          - trash_id: anime-zh-sonarr-profile-zh-hans
+```
+
+<details>
+<summary>Radarr 的写法（官方 ID 与 Sonarr 不同）</summary>
+
+```yaml
+radarr:
+  main:
+    base_url: http://radarr:7878
+    api_key: 你的密钥
+    quality_profiles:
+      - trash_id: anime-zh-radarr-profile-zh-hans # [动漫] 简体中文 1080p
+        min_format_score: -2900 # 原来是 -1000
+    custom_formats:
+      - trash_ids:
+          - anime-zh-radarr-cf-no-chinese-sub # 无中文字幕，原来是 -10000 分
+        assign_scores_to:
+          - trash_id: anime-zh-radarr-profile-zh-hans
+            score: -3000
+      - trash_ids: # 使用官方分数，100～1400 分
+          - fb3ccc5d5cc8f77c9055d4cb4561dded # Anime BD Tier 01
+          - 66926c8fa9312bc74ab71bf69aae4f4a # Anime BD Tier 02
+          - fa857662bad28d5ff21a6e611869a0ff # Anime BD Tier 03
+          - f262f1299d99b1a2263375e8fa2ddbb3 # Anime BD Tier 04
+          - ca864ed93c7b431150cc6748dc34875d # Anime BD Tier 05
+          - 9dce189b960fddf47891b7484ee886ca # Anime BD Tier 06
+          - 1ef101b3a82646b40e0cab7fc92cd896 # Anime BD Tier 07
+          - 6115ccd6640b978234cc47f2c1f2cadc # Anime BD Tier 08
+          - 8167cffba4febfb9a6988ef24f274e7e # Anime Web Tier 01
+          - 8526c54e36b4962d340fce52ef030e76 # Anime Web Tier 02
+          - de41e72708d2c856fa261094c85e965d # Anime Web Tier 03
+          - 9edaeee9ea3bcd585da9b7c0ac3fc54f # Anime Web Tier 04
+          - 22d953bbe897857b517928f3652b8dd3 # Anime Web Tier 05
+          - a786fbc0eae05afe3bb51aee3c83a9d4 # Anime Web Tier 06
+        assign_scores_to:
+          - trash_id: anime-zh-radarr-profile-zh-hans
+```
+
+</details>
+
+**使用 TellyMeta 同步页**：先按上面的方法导入这里的质量配置，然后：
+
+1. 在同步页点开它，选择「不用推荐配置，自己挑格式」，分数标准保持默认。
+2. 展开「发布组 · 动画」，只勾选 `Anime BD Tier 01`～`08` 和 `Anime Web Tier 01`～`06`，再写入。不要点「全选」，同组还有 `Anime LQ Groups` 和 `Anime Raws`。
+3. 到 Sonarr/Radarr 的质量配置中，按上表修改「无中文字幕」和最低分。
+
+> [!WARNING]
+> 官方的 `Anime LQ Groups`、`Anime Raws`、`Dubs Only` 和 `VOSTFR` 都是 -10000 分，不要按原分数加进来。用 7766 条真实标题测试，简体配置原本接受 5216 条，加入后有 515 条被屏蔽：504 条是 LoliHouse，另外 11 条被 `Dubs Only` 屏蔽，其中有标着「Japanese Dub」的日语原声版。
+
+还要注意：
+
+* **不要反过来以官方配置为底。** 官方 `WEB-1080p` 默认带的 `Language: Not Original` 和 `x265 (HD)` 会屏蔽约六成中文版；官方的动漫配置要求至少 100 分，上述标题中只有 15 条达到。
+* **欧美剧不要用合并后的配置。** 它们大多没有中文字幕，会被扣 3000 分，仍应选用官方的配置。
+* **可能下载到没有字幕的蓝光**，例如 VCB-Studio 单独发布的。不能接受时，保留原来的两个分数，改用上一种方法。
+
+用 Sonarr 和 Radarr 的官方代码测试了上述标题和 942 条英文圈标题：原来能下载的中文版一条没少，并且都排在没有中文字幕的版本前面。
 
 ## 分数
 
