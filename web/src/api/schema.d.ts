@@ -2813,6 +2813,11 @@ export interface components {
             /** Allowed Topic Ids */
             allowed_topic_ids?: number[];
             /**
+             * Card Follow Messages
+             * @default 10
+             */
+            card_follow_messages: number;
+            /**
              * Chest Enabled
              * @default true
              */
@@ -3029,6 +3034,11 @@ export interface components {
             allow_admin_participate: boolean;
             /** Allowed Topic Ids */
             allowed_topic_ids?: number[];
+            /**
+             * Card Follow Messages
+             * @default 10
+             */
+            card_follow_messages: number;
             /**
              * Chest Enabled
              * @default true

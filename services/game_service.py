@@ -30,10 +30,7 @@ from services.games.quiz_media import (
     pick_quiz_media_candidate,
 )
 from services.games.sudoku import SudokuGame
-from services.games.sudoku_puzzle import (
-    generate_unique_sudoku,
-    render_sudoku_preview_image,
-)
+from services.games.sudoku_puzzle import generate_unique_sudoku
 
 
 class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
@@ -52,7 +49,7 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
         game_type: GameType,
         cfg: dict[str, Any],
     ) -> tuple[dict[str, Any], int, bytes | None] | None:
-        """为指定玩法准备初始状态字典、超时秒数及可选初始图片字节；返回 ``None`` 表示需回退其他玩法。"""
+        """为指定玩法准备初始状态字典、超时秒数及竞猜的原图；返回 ``None`` 表示需回退其他玩法。"""
         if game_type == GameType.CHEST:
             return (
                 {
@@ -132,7 +129,6 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
                 return None
             difficulty = str(cfg.get("sudoku_difficulty") or "easy")
             generated = generate_unique_sudoku(difficulty=difficulty)
-            preview = render_sudoku_preview_image(generated.puzzle)
             return (
                 {
                     "puzzle": generated.puzzle,
@@ -146,7 +142,7 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
                     "first_viewed_at": {},
                 },
                 max(60, int(cfg.get("sudoku_duration_seconds", 300))),
-                preview.getvalue(),
+                None,
             )
         return None
 
@@ -228,7 +224,7 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
 
             chosen_type: GameType | None = None
             prepared_state: dict[str, Any] | None = None
-            initial_image_bytes: bytes | None = None
+            quiz_image: bytes | None = None
             duration_seconds = 60
 
             # 若某个玩法准备阶段失败（如猜片无可用片源），从候选中移除并回退尝试其他已启用玩法
@@ -241,7 +237,7 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
                 prepared = await self._prepare_round_payload(picked_type, cfg)
                 if prepared is not None:
                     chosen_type = picked_type
-                    prepared_state, duration_seconds, initial_image_bytes = prepared
+                    prepared_state, duration_seconds, quiz_image = prepared
                     break
 
             if chosen_type is None or prepared_state is None:
@@ -261,13 +257,17 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
                 expires_at=expires_at,
             )
             self.drop_state.has_active_round = True
-            if initial_image_bytes is not None and chosen_type == GameType.QUIZ:
-                self.drop_state.quiz_images[round_obj.id] = initial_image_bytes
+            if quiz_image is not None:
+                self.drop_state.quiz_images[round_obj.id] = quiz_image
             # 先登记超时任务再发卡片，保证发送阶段出错时本局仍会按时收口
             self._schedule_timeout_job(round_obj)
             try:
-                await self._send_initial_round_card(
-                    round_obj, prepared_state, initial_image_bytes=initial_image_bytes
+                text, buttons = self._render_card(round_obj, prepared_state, [])
+                await self._send_or_edit_card(
+                    round_obj,
+                    text,
+                    buttons=buttons,
+                    file=await self._render_card_image(round_obj, prepared_state),
                 )
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 logger.exception("发送游戏局 {} 开局卡片失败，已取消本局", round_obj.id)

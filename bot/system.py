@@ -29,6 +29,7 @@ from services.games.common import (
     extract_message_topic_id,
     get_or_create_chat_drop_state,
 )
+from services.games.follow import follow_chat
 from services.group_filter import current_rules
 from services.group_members import display_name_or_id
 from services.score_service import MessageTrackingState, ScoreService
@@ -135,7 +136,13 @@ async def group_message_handler(
     副作用：更新内存连续发言与防刷屏状态；触发刷屏阈值时回复警告并记录警告次数；
     当小游戏开启或存在进行中游戏局时，更新分话题内存掉落计数、路由同话题作答并在需要时回复 10 秒自毁提示。
     """
-    if not event.message or not event.message.text:
+    if not event.message:
+        return
+    # 不能用 text 判断：指令带有加粗等格式时，它以格式标记开头
+    is_command = (event.message.raw_text or "").lstrip().startswith("/")
+    if not is_command:  # 指令消息随后会被清理，不会把卡片刷走
+        follow_chat(app, extract_message_topic_id(event.message))
+    if not event.message.text:
         return  # 忽略无文本的消息
     if (event.sender_id or 0) <= 0:
         return  # 以频道或匿名管理员身份发言，不是具体成员，不计分也不参与游戏
@@ -147,8 +154,7 @@ async def group_message_handler(
 
     user_id = event.sender_id
 
-    # 不能用 text 判断：指令带有加粗等格式时，它以格式标记开头
-    if (event.message.raw_text or "").lstrip().startswith("/"):
+    if is_command:
         return  # 指令不计发言积分，也不算连续发言
     text = event.message.text.strip()
 

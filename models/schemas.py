@@ -1759,6 +1759,7 @@ class ChatDropGamesConfigUpdateDto(BaseModel):
     daily_award_limit: int = Field(default=5, ge=1, le=100)
     allow_admin_participate: bool = True
     allowed_topic_ids: list[int] = Field(default_factory=list)
+    card_follow_messages: int = Field(default=10, ge=0, le=200)
 
     chest_enabled: bool = True
     chest_weight: int = Field(default=30, ge=0, le=1000)

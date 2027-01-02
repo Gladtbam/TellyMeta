@@ -408,6 +408,7 @@ GAMES: SettingGroup = {
     "daily_award_limit": _integer("game:daily_award_limit", 5, 1),
     "allow_admin_participate": _switch("game:allow_admin_participate", True),
     "allowed_topic_ids": _id_list("game:allowed_topic_ids"),
+    "card_follow_messages": _integer("game:card_follow_messages", 10, 0, 200),
     "chest_enabled": _switch("game:chest_enabled", True),
     "chest_weight": _integer("game:chest_weight", 30),
     "chest_duration_seconds": _integer("game:chest_duration_seconds", 60, 15),

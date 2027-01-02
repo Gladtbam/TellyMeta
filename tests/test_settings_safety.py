@@ -261,6 +261,7 @@ PUBLISHED_KEYS = {
     "game": """
         allow_admin_participate allowed_topic_ids bomb_duration_seconds
         bomb_enabled bomb_max_number bomb_participation_reward bomb_weight
+        card_follow_messages
         chest_duration_seconds chest_enabled chest_slots chest_weight
         cooldown_minutes daily_award_limit max_messages min_active_users
         min_messages quiz_duration_seconds quiz_enabled quiz_max_attempts

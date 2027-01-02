@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 
 from models.orm import (
@@ -12,11 +11,8 @@ from models.orm import (
 from services.games.common import (
     parse_json_dict,
 )
-from services.games.quiz_media import (
-    is_quiz_answer_match,
-    render_quiz_image,
-)
-from services.games.rounds import GameRounds
+from services.games.quiz_media import is_quiz_answer_match
+from services.games.rounds import NEARBY_MESSAGES, GameRounds
 
 
 class QuizGame(GameRounds):
@@ -123,17 +119,16 @@ class QuizGame(GameRounds):
             await self.game_repo.save_round(round_obj)
 
             text, buttons = self._render_quiz_card(round_obj, state, [])
-            raw_img = self.drop_state.quiz_images.get(round_obj.id)
-            file_obj = (
-                await asyncio.to_thread(
-                    render_quiz_image,
-                    raw_img,
-                    blur_radius=7.0,
-                    filename=f"quiz_stage{target_stage}.jpg",
-                )
-                if raw_img and target_stage == 2
-                else None
-            )
+            image = await self._render_card_image(round_obj, state)
+            if self._is_card_buried(NEARBY_MESSAGES) and await self._resend_card(
+                round_obj, text, buttons=buttons, file=image
+            ):
+                return
+            # 第 3 阶段的图片与第 2 阶段相同，在原处更新时不必再次上传
             await self._send_or_edit_card(
-                round_obj, text, buttons=buttons, file=file_obj, force=True
+                round_obj,
+                text,
+                buttons=buttons,
+                file=image if target_stage == 2 else None,
+                force=True,
             )

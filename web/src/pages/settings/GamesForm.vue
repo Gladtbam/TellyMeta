@@ -148,6 +148,20 @@ const rewardNote = computed(() => {
       />
     </AppSection>
 
+    <AppSection
+      title="进行中的卡片"
+      footer="避免小游戏被聊天刷走。群里始终只有一张卡片，移动时不会再次提醒成员；填 0 则固定在原处。"
+    >
+      <NumberField
+        v-model="state.form.card_follow_messages"
+        label="移到底部"
+        note="卡片下面每多这么多条消息时"
+        unit="条"
+        :min="0"
+        :max="200"
+      />
+    </AppSection>
+
     <AppSection title="拼手气宝箱">
       <SwitchCell v-model="state.form.chest_enabled" title="开启" />
       <template v-if="state.form.chest_enabled">

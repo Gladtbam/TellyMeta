@@ -50,6 +50,11 @@ class ChatDropState:
 
     last_round_ended_at: datetime | None = None
     has_active_round: bool = False
+    # 进行中的卡片所在的话题、上次发送的时间，以及此后同一话题里的新消息数
+    card_topic_id: int | None = None
+    card_sent_at: float = 0.0
+    messages_below_card: int = 0
+    is_card_moving: bool = False
     topic_buckets: dict[int | None, TopicDropBucket] = field(default_factory=dict)
     last_card_edit_at: dict[int, float] = field(default_factory=dict)
     quiz_images: dict[int, bytes] = field(default_factory=dict)

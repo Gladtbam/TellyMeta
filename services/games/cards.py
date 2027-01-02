@@ -28,6 +28,7 @@ from services.games.quiz_media import (
 from services.games.rewards import GameRewards
 from services.games.sudoku_puzzle import (
     SUDOKU_DIFFICULTY_LABELS,
+    render_sudoku_preview_image,
 )
 
 # 卡片原地编辑最小节流间隔（秒），防止高频抢夺或报数触发 Telegram FloodWaitError
@@ -36,6 +37,36 @@ CARD_EDIT_THROTTLE_SECONDS = 1.5
 
 class GameCards(GameRewards):
     """渲染各玩法的卡片，并限制编辑频率。"""
+
+    async def _send_card(
+        self,
+        round_obj: GameRound,
+        text: str,
+        *,
+        buttons: Any = None,
+        file: Any = None,
+        silent: bool = False,
+    ) -> bool:
+        """在群聊底部发送卡片并记下其消息 ID；发送失败时返回 ``False``。"""
+        client = self.app.state.telethon_client
+        kwargs: dict[str, Any] = {"buttons": buttons, "parse_mode": "markdown"}
+        if file is not None:
+            kwargs["file"] = file
+        if round_obj.topic_id is not None:
+            kwargs["reply_to"] = round_obj.topic_id
+        if silent:
+            kwargs["silent"] = True
+        try:
+            sent = await client.send_message(round_obj.chat_id, text, **kwargs)
+        except errors.RPCError as exc:
+            logger.warning("发送游戏局 {} 主群卡片失败: {}", round_obj.id, exc)
+            return False
+        round_obj.message_id = sent.id
+        state = self.drop_state
+        state.last_card_edit_at[round_obj.id] = state.card_sent_at = time.monotonic()
+        state.card_topic_id = round_obj.topic_id
+        state.messages_below_card = 0
+        return True
 
     async def _send_or_edit_card(
         self,
@@ -46,7 +77,7 @@ class GameCards(GameRewards):
         clear_buttons: bool = False,
         file: Any = None,
         force: bool = False,
-    ) -> int | None:
+    ) -> None:
         """发送或节流原地编辑主群游戏卡片，防高频更新触发 Telegram 限流。
 
         Args:
@@ -57,39 +88,19 @@ class GameCards(GameRewards):
             file: 可选附带图片或媒体文件（如猜片剧照、数独盘面预览）。
             force: 为 ``True`` 时跳过 1.5s 节流间隔立即编辑（阶段推进/结榜必传）。
 
-        Returns:
-            主群游戏卡片的 Telegram 消息 ID；发送失败或无客户端时返回当前值或 ``None``。
-
         副作用：调用 Telethon 群发或编辑消息，更新 ``round_obj.message_id`` 与内存节流时间戳。
         """
         client = getattr(getattr(self.app, "state", None), "telethon_client", None)
         if client is None:
-            return round_obj.message_id
-
+            return
         if round_obj.message_id is None:
-            send_kwargs: dict[str, Any] = {
-                "buttons": buttons,
-                "parse_mode": "markdown",
-            }
-            if file is not None:
-                send_kwargs["file"] = file
-            if round_obj.topic_id is not None:
-                send_kwargs["reply_to"] = round_obj.topic_id
-            try:
-                sent = await client.send_message(round_obj.chat_id, text, **send_kwargs)
-                msg_id = getattr(sent, "id", None)
-                if isinstance(msg_id, int):
-                    round_obj.message_id = msg_id
-                    self.drop_state.last_card_edit_at[round_obj.id] = time.monotonic()
-                return round_obj.message_id
-            except (errors.FloodWaitError, errors.RPCError) as exc:
-                logger.warning("发送游戏局 {} 主群卡片失败: {}", round_obj.id, exc)
-                return None
+            await self._send_card(round_obj, text, buttons=buttons, file=file)
+            return
 
         now_mono = time.monotonic()
         last_edit = self.drop_state.last_card_edit_at.get(round_obj.id, 0.0)
         if not force and (now_mono - last_edit) < CARD_EDIT_THROTTLE_SECONDS:
-            return round_obj.message_id
+            return
 
         edit_kwargs: dict[str, Any] = {
             "clear_buttons": clear_buttons,
@@ -116,47 +127,75 @@ class GameCards(GameRewards):
             errors.RPCError,
         ) as exc:
             logger.warning("原地编辑游戏局 {} 卡片失败: {}", round_obj.id, exc)
-        return round_obj.message_id
 
-    async def _send_initial_round_card(
+    async def _resend_card(
+        self, round_obj: GameRound, text: str, *, buttons: Any = None, file: Any = None
+    ) -> bool:
+        """把卡片移到群聊底部：静默重新发送，再删除旧的；没能发送时保留旧的。"""
+        old_message_id = round_obj.message_id
+        try:
+            is_sent = await self._send_card(
+                round_obj, text, buttons=buttons, file=file, silent=True
+            )
+        except (ConnectionError, ValueError) as exc:
+            logger.warning("重新发送游戏局 {} 的卡片失败: {}", round_obj.id, exc)
+            is_sent = False
+        if not is_sent:
+            # 隔一段时间再试，而不是每条新消息都试；图片可能已读到末尾，之后还要用
+            self.drop_state.card_sent_at = time.monotonic()
+            if file is not None:
+                file.seek(0)
+            return False
+        await self.game_repo.save_round(round_obj)
+        if old_message_id is not None:
+            try:
+                await self.app.state.telethon_client.delete_messages(
+                    round_obj.chat_id, [old_message_id]
+                )
+            except (errors.RPCError, ConnectionError, ValueError) as exc:
+                logger.warning("删除游戏局 {} 的旧卡片失败: {}", round_obj.id, exc)
+        return True
+
+    def _is_card_buried(self, distance: int) -> bool:
+        """卡片下面的新消息是否超过 ``distance`` 条；设置为不移动时始终为否。"""
+        return (
+            self.config_repo.get_chat_drop_games_config()["card_follow_messages"] > 0
+            and self.drop_state.messages_below_card > distance
+        )
+
+    def _render_card(
         self,
         round_obj: GameRound,
         state: dict[str, Any],
-        initial_image_bytes: bytes | None = None,
-    ) -> None:
-        """发送新开启游戏局的主群首张卡片并持久化消息 ID。"""
-        if round_obj.game_type == GameType.CHEST:
-            text, buttons = self._render_chest_card(round_obj, state, [])
-            await self._send_or_edit_card(round_obj, text, buttons=buttons, force=True)
-        elif round_obj.game_type == GameType.QUIZ:
-            text, buttons = self._render_quiz_card(round_obj, state, [])
-            file_obj = (
-                await asyncio.to_thread(
-                    render_quiz_image,
-                    initial_image_bytes,
-                    blur_radius=18.0,
-                    filename="quiz_stage1.jpg",
-                )
-                if initial_image_bytes
-                else None
-            )
-            await self._send_or_edit_card(
-                round_obj, text, buttons=buttons, file=file_obj, force=True
-            )
-        elif round_obj.game_type == GameType.BOMB:
-            text, buttons = self._render_bomb_card(round_obj, state, [])
-            await self._send_or_edit_card(round_obj, text, buttons=buttons, force=True)
-        elif round_obj.game_type == GameType.SUDOKU:
-            text, buttons = self._render_sudoku_card(round_obj, state, [])
-            file_obj: Any = None
-            if initial_image_bytes:
-                import io
+        awards: Sequence[GameAwardRecord],
+        *,
+        ended_reason: str | None = None,
+    ) -> tuple[str, list[list[Any]] | None]:
+        """生成某一局卡片的文字与按钮；已结束时传入 ``ended_reason``。"""
+        render = {
+            GameType.CHEST: self._render_chest_card,
+            GameType.QUIZ: self._render_quiz_card,
+            GameType.BOMB: self._render_bomb_card,
+            GameType.SUDOKU: self._render_sudoku_card,
+        }[GameType(round_obj.game_type)]
+        return render(round_obj, state, awards, ended_reason=ended_reason)
 
-                file_obj = io.BytesIO(initial_image_bytes)
-                file_obj.name = "sudoku_preview.png"
-            await self._send_or_edit_card(
-                round_obj, text, buttons=buttons, file=file_obj, force=True
-            )
+    async def _render_card_image(
+        self, round_obj: GameRound, state: dict[str, Any]
+    ) -> Any:
+        """生成进行中的卡片附带的图片：竞猜为当前阶段的模糊剧照，数独为题面。"""
+        if round_obj.game_type == GameType.SUDOKU:
+            return await asyncio.to_thread(render_sudoku_preview_image, state["puzzle"])
+        raw_image = self.drop_state.quiz_images.get(round_obj.id)
+        if not raw_image:
+            return None
+        stage = int(state.get("stage", 1))
+        return await asyncio.to_thread(
+            render_quiz_image,
+            raw_image,
+            blur_radius=18.0 if stage == 1 else 7.0,
+            filename=f"quiz_stage{stage}.jpg",
+        )
 
     def _build_pending_claim_buttons(
         self, awards: Sequence[GameAwardRecord]

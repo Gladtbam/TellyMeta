@@ -36,6 +36,9 @@ _TIMEOUT_REASONS: dict[GameType, tuple[str, str]] = {
     GameType.SUDOKU: ("时间到，结榜公布", "时间到，无人解出"),
 }
 
+# 公布线索与结果时，卡片下面的新消息超过这个数就发到底部，否则在原处更新
+NEARBY_MESSAGES = 3
+
 
 class GameRounds(GameCards):
     """各玩法共用的单局生命周期。"""
@@ -83,7 +86,7 @@ class GameRounds(GameCards):
         status: GameRoundStatus,
         ended_reason: str,
     ) -> None:
-        """在持有互斥锁的前提下完成单局收口、取消定时器、清除活跃标记并强制更新主群结榜卡。
+        """在持有互斥锁的前提下完成单局收口、取消定时器、清除活跃标记并在主群公布结果。
 
         Args:
             round_obj: 待收口的游戏局 ORM 对象。
@@ -91,53 +94,71 @@ class GameRounds(GameCards):
             ended_reason: 展示在结榜卡片标题中的结束原因文案。
 
         副作用：持久化游戏局终态与结束时间、移除 APScheduler 内存任务、清空活跃局标记与图片缓存，
-        并强制原地更新主群卡片（含可选补领按钮或清除按钮）。
+        并更新主群卡片（含可选补领按钮或清除按钮）；卡片已被聊天刷走时，改为发到底部。
         """
         now = self.clock()
         round_obj.status = status.value
         round_obj.ended_at = now
         await self.game_repo.save_round(round_obj)
 
+        is_buried = self._is_card_buried(NEARBY_MESSAGES)
         raw_quiz_img = self._clear_round_runtime(round_obj.id)
         self.drop_state.last_round_ended_at = now
 
         state = parse_json_dict(round_obj.state_json)
         awards = await self.game_repo.list_awards_for_round(round_obj.id)
-        text: str | None = None
-        buttons: list[list[Any]] | None = None
+        text, buttons = self._render_card(
+            round_obj, state, awards, ended_reason=ended_reason
+        )
         file_obj: Any = None
-        if round_obj.game_type == GameType.CHEST:
-            text, buttons = self._render_chest_card(
-                round_obj, state, awards, ended_reason=ended_reason
+        if raw_quiz_img:
+            file_obj = await asyncio.to_thread(
+                render_quiz_image,
+                raw_quiz_img,
+                blur_radius=0.0,
+                filename="quiz_reveal.jpg",
             )
-        elif round_obj.game_type == GameType.QUIZ:
-            text, buttons = self._render_quiz_card(
-                round_obj, state, awards, ended_reason=ended_reason
-            )
-            if raw_quiz_img:
-                file_obj = await asyncio.to_thread(
-                    render_quiz_image,
-                    raw_quiz_img,
-                    blur_radius=0.0,
-                    filename="quiz_reveal.jpg",
-                )
-        elif round_obj.game_type == GameType.BOMB:
-            text, buttons = self._render_bomb_card(
-                round_obj, state, awards, ended_reason=ended_reason
-            )
-        elif round_obj.game_type == GameType.SUDOKU:
-            text, buttons = self._render_sudoku_card(
-                round_obj, state, awards, ended_reason=ended_reason
-            )
+        if is_buried and await self._resend_card(
+            round_obj,
+            text,
+            buttons=buttons,
+            file=file_obj or await self._render_card_image(round_obj, state),
+        ):
+            return
+        await self._send_or_edit_card(
+            round_obj,
+            text,
+            buttons=buttons,
+            clear_buttons=(buttons is None),
+            file=file_obj,
+            force=True,
+        )
 
-        if text is not None:
-            await self._send_or_edit_card(
+    async def move_card_down(self) -> None:
+        """进行中的卡片被聊天刷走时，把它移到群聊底部。"""
+        async with self.drop_state.round_lock:
+            follow = self.config_repo.get_chat_drop_games_config()[
+                "card_follow_messages"
+            ]
+            round_obj = await self.game_repo.get_active_round(
+                int(get_settings().telegram_chat_id)
+            )
+            # 等待期间可能已经结束，或刚因新线索移动过
+            if (
+                round_obj is None
+                or round_obj.message_id is None
+                or self.clock() >= round_obj.expires_at
+                or not self._is_card_buried(follow - 1)
+            ):
+                return
+            state = parse_json_dict(round_obj.state_json)
+            awards = await self.game_repo.list_awards_for_round(round_obj.id)
+            text, buttons = self._render_card(round_obj, state, awards)
+            await self._resend_card(
                 round_obj,
                 text,
                 buttons=buttons,
-                clear_buttons=(buttons is None),
-                file=file_obj,
-                force=True,
+                file=await self._render_card_image(round_obj, state),
             )
 
     async def _abort_unsent_round_locked(self, round_obj: GameRound) -> None:
