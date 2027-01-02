@@ -1708,51 +1708,6 @@ class NotificationMarkReadResponse(BaseModel):
     has_unread_mandatory: bool
 
 
-class SudokuWinnerDto(BaseModel):
-    """数独游戏局单条完赛获奖者榜单条目 DTO"""
-
-    rank: int
-    user_id: int
-    user_name: str
-    elapsed_seconds: float | None = None
-    reward_summary: str
-
-
-class SudokuRoundViewDto(BaseModel):
-    """Mini App 数独题面与实时榜单只读响应（严格不包含 solution 字段）"""
-
-    round_id: int
-    status: str
-    difficulty: str
-    difficulty_label: str
-    puzzle: str
-    remaining_seconds: int
-    max_winners: int
-    already_won: bool = False
-    my_reward_summary: str | None = None
-    my_pending_claim: bool = False
-    winners: list[SudokuWinnerDto] = Field(default_factory=list)
-
-
-class SudokuSubmitDto(BaseModel):
-    """Mini App 提交 81 格数独终盘请求体"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    grid: str = Field(..., min_length=81, max_length=81)
-
-
-class SudokuSubmitResponseDto(BaseModel):
-    """Mini App 数独提交成功响应"""
-
-    success: bool
-    message: str
-    rank: int
-    elapsed_seconds: float
-    reward_summary: str
-    pending_claim: bool = False
-
-
 class ChatDropGamesStatusDto(BaseModel):
     """聊天掉落与限时小游戏实时有效可用态（综合 ADR-0004 与 WebApp 依赖）"""
 
@@ -1762,7 +1717,7 @@ class ChatDropGamesStatusDto(BaseModel):
     has_any_reward: bool = False
     points_master_enabled: bool = True
     traffic_master_enabled: bool = False
-    sudoku_webapp_configured: bool = False
+    webapp_configured: bool = False
     playable_games: list[str] = Field(default_factory=list)
 
 
@@ -1802,6 +1757,32 @@ class ChatDropGamesConfigUpdateDto(BaseModel):
     sudoku_difficulty: Literal["easy", "medium", "hard"] = "easy"
     sudoku_max_winners: int = Field(default=3, ge=1, le=20)
     sudoku_min_solve_seconds: int = Field(default=8, ge=1, le=300)
+
+    boss_enabled: bool = True
+    boss_weight: int = Field(default=25, ge=0, le=1000)
+    boss_duration_seconds: int = Field(default=180, ge=30, le=1800)
+    boss_players: int = Field(default=3, ge=1, le=100)
+    boss_max_attacks: int = Field(default=10, ge=1, le=100)
+    boss_attack_interval_seconds: int = Field(default=3, ge=1, le=60)
+
+    riddle_enabled: bool = True
+    riddle_weight: int = Field(default=25, ge=0, le=1000)
+    riddle_duration_seconds: int = Field(default=120, ge=30, le=1800)
+    riddle_max_attempts: int = Field(default=5, ge=1, le=50)
+
+    order_enabled: bool = True
+    order_weight: int = Field(default=15, ge=0, le=1000)
+    order_duration_seconds: int = Field(default=180, ge=60, le=3600)
+    order_count: int = Field(default=4, ge=3, le=6)
+    order_max_attempts: int = Field(default=2, ge=1, le=10)
+    order_max_winners: int = Field(default=3, ge=1, le=20)
+    order_min_solve_seconds: int = Field(default=5, ge=1, le=60)
+
+    memory_enabled: bool = True
+    memory_weight: int = Field(default=15, ge=0, le=1000)
+    memory_duration_seconds: int = Field(default=240, ge=60, le=3600)
+    memory_pairs: int = Field(default=8, ge=4, le=12)
+    memory_max_winners: int = Field(default=3, ge=1, le=20)
 
     reward_points_enabled: bool = True
     reward_points_weight: int = Field(default=60, ge=0, le=1000)

@@ -8,6 +8,7 @@ from typing import Literal, NamedTuple
 from core.config import get_settings
 from models.events import NotificationRouteCategory
 from repositories.config_repo import ConfigRepository
+from services.games.common import GAME_TYPE_LABELS
 from services.giveaways.blind_boxes import is_open as is_blind_box_open
 from services.group_filter import current_rules
 
@@ -99,8 +100,11 @@ COMMANDS = (
         "立即开始一局小游戏，后面可写类型或 cancel",
         is_admin_only=True,
         is_enabled=ConfigRepository.is_chat_drop_games_enabled,
-        args=r"(?:\s+(chest|quiz|bomb|sudoku|cancel))?",
-        usage="参数无效，可选：`/drop`、`/drop chest`、`/drop quiz`、`/drop bomb`、`/drop sudoku` 或 `/drop cancel`。",
+        args=rf"(?:\s+({'|'.join(GAME_TYPE_LABELS)}|cancel))?",
+        usage="参数无效。`/drop` 随机开始一局，`/drop cancel` 取消当前这局，也可以指定玩法：\n"
+        + "\n".join(
+            f"`/drop {name}` {label}" for name, label in GAME_TYPE_LABELS.items()
+        ),
     ),
     Command(
         "bind",

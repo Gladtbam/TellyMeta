@@ -55,6 +55,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/system/riddles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Riddle Bank Endpoint
+         * @description 脑筋急转弯的题库设置，以及全部自带题。
+         */
+        get: operations["get_riddle_bank_endpoint_api_settings_system_riddles_get"];
+        put?: never;
+        /**
+         * Update Riddle Bank Endpoint
+         * @description 保存脑筋急转弯的题库设置。
+         */
+        post: operations["update_riddle_bank_endpoint_api_settings_system_riddles_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/system/crontab": {
         parameters: {
             query?: never;
@@ -1567,7 +1591,7 @@ export interface paths {
         };
         /**
          * Get Current Sudoku Round
-         * @description 获取当前主群正在进行的数独游戏局题面与实时榜单（响应严格不暴露答案）。
+         * @description 主群正在进行的数独题面与榜单，不包含答案。
          */
         get: operations["get_current_sudoku_round_api_miniapp_games_sudoku_current_get"];
         put?: never;
@@ -1587,7 +1611,7 @@ export interface paths {
         };
         /**
          * Get Sudoku Round
-         * @description 拉取指定数独游戏局题面与实时完赛榜单（响应严格不暴露答案）。
+         * @description 指定一局数独的题面与榜单，不包含答案。
          */
         get: operations["get_sudoku_round_api_miniapp_games_sudoku__round_id__get"];
         put?: never;
@@ -1609,9 +1633,111 @@ export interface paths {
         put?: never;
         /**
          * Submit Sudoku Round
-         * @description 校验并提交 81 格数独终盘，按限时内完成先后发放梯度奖励。
+         * @description 提交数独终盘，按完成的先后发奖。
          */
         post: operations["submit_sudoku_round_api_miniapp_games_sudoku__round_id__submit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/games/order/{round_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Order Round
+         * @description 影视排序的题目与榜单。
+         */
+        get: operations["get_order_round_api_miniapp_games_order__round_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/games/order/{round_id}/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Order Round
+         * @description 提交影视排序的顺序，按排对的先后发奖。
+         */
+        post: operations["submit_order_round_api_miniapp_games_order__round_id__submit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/games/memory/{round_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Memory Round
+         * @description 海报翻牌的牌面、进度与排名。
+         */
+        get: operations["get_memory_round_api_miniapp_games_memory__round_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/games/memory/{round_id}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Memory Round
+         * @description 发一副牌并开始计时；已经开始过时不会重新发牌。
+         */
+        post: operations["start_memory_round_api_miniapp_games_memory__round_id__start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/games/memory/{round_id}/flip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Flip Memory Card
+         * @description 翻开一张牌。
+         *
+         *     翻牌很频繁，不再每次向 Telegram 核验身份：开始时已经核验过，没有开始的人不能翻牌。
+         */
+        post: operations["flip_memory_card_api_miniapp_games_memory__round_id__flip_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2936,6 +3062,116 @@ export interface components {
              */
             sudoku_min_solve_seconds: number;
             /**
+             * Boss Enabled
+             * @default true
+             */
+            boss_enabled: boolean;
+            /**
+             * Boss Weight
+             * @default 25
+             */
+            boss_weight: number;
+            /**
+             * Boss Duration Seconds
+             * @default 180
+             */
+            boss_duration_seconds: number;
+            /**
+             * Boss Players
+             * @default 3
+             */
+            boss_players: number;
+            /**
+             * Boss Max Attacks
+             * @default 10
+             */
+            boss_max_attacks: number;
+            /**
+             * Boss Attack Interval Seconds
+             * @default 3
+             */
+            boss_attack_interval_seconds: number;
+            /**
+             * Riddle Enabled
+             * @default true
+             */
+            riddle_enabled: boolean;
+            /**
+             * Riddle Weight
+             * @default 25
+             */
+            riddle_weight: number;
+            /**
+             * Riddle Duration Seconds
+             * @default 120
+             */
+            riddle_duration_seconds: number;
+            /**
+             * Riddle Max Attempts
+             * @default 5
+             */
+            riddle_max_attempts: number;
+            /**
+             * Order Enabled
+             * @default true
+             */
+            order_enabled: boolean;
+            /**
+             * Order Weight
+             * @default 15
+             */
+            order_weight: number;
+            /**
+             * Order Duration Seconds
+             * @default 180
+             */
+            order_duration_seconds: number;
+            /**
+             * Order Count
+             * @default 4
+             */
+            order_count: number;
+            /**
+             * Order Max Attempts
+             * @default 2
+             */
+            order_max_attempts: number;
+            /**
+             * Order Max Winners
+             * @default 3
+             */
+            order_max_winners: number;
+            /**
+             * Order Min Solve Seconds
+             * @default 5
+             */
+            order_min_solve_seconds: number;
+            /**
+             * Memory Enabled
+             * @default true
+             */
+            memory_enabled: boolean;
+            /**
+             * Memory Weight
+             * @default 15
+             */
+            memory_weight: number;
+            /**
+             * Memory Duration Seconds
+             * @default 240
+             */
+            memory_duration_seconds: number;
+            /**
+             * Memory Pairs
+             * @default 8
+             */
+            memory_pairs: number;
+            /**
+             * Memory Max Winners
+             * @default 3
+             */
+            memory_max_winners: number;
+            /**
              * Reward Points Enabled
              * @default true
              */
@@ -3158,6 +3394,116 @@ export interface components {
              */
             sudoku_min_solve_seconds: number;
             /**
+             * Boss Enabled
+             * @default true
+             */
+            boss_enabled: boolean;
+            /**
+             * Boss Weight
+             * @default 25
+             */
+            boss_weight: number;
+            /**
+             * Boss Duration Seconds
+             * @default 180
+             */
+            boss_duration_seconds: number;
+            /**
+             * Boss Players
+             * @default 3
+             */
+            boss_players: number;
+            /**
+             * Boss Max Attacks
+             * @default 10
+             */
+            boss_max_attacks: number;
+            /**
+             * Boss Attack Interval Seconds
+             * @default 3
+             */
+            boss_attack_interval_seconds: number;
+            /**
+             * Riddle Enabled
+             * @default true
+             */
+            riddle_enabled: boolean;
+            /**
+             * Riddle Weight
+             * @default 25
+             */
+            riddle_weight: number;
+            /**
+             * Riddle Duration Seconds
+             * @default 120
+             */
+            riddle_duration_seconds: number;
+            /**
+             * Riddle Max Attempts
+             * @default 5
+             */
+            riddle_max_attempts: number;
+            /**
+             * Order Enabled
+             * @default true
+             */
+            order_enabled: boolean;
+            /**
+             * Order Weight
+             * @default 15
+             */
+            order_weight: number;
+            /**
+             * Order Duration Seconds
+             * @default 180
+             */
+            order_duration_seconds: number;
+            /**
+             * Order Count
+             * @default 4
+             */
+            order_count: number;
+            /**
+             * Order Max Attempts
+             * @default 2
+             */
+            order_max_attempts: number;
+            /**
+             * Order Max Winners
+             * @default 3
+             */
+            order_max_winners: number;
+            /**
+             * Order Min Solve Seconds
+             * @default 5
+             */
+            order_min_solve_seconds: number;
+            /**
+             * Memory Enabled
+             * @default true
+             */
+            memory_enabled: boolean;
+            /**
+             * Memory Weight
+             * @default 15
+             */
+            memory_weight: number;
+            /**
+             * Memory Duration Seconds
+             * @default 240
+             */
+            memory_duration_seconds: number;
+            /**
+             * Memory Pairs
+             * @default 8
+             */
+            memory_pairs: number;
+            /**
+             * Memory Max Winners
+             * @default 3
+             */
+            memory_max_winners: number;
+            /**
              * Reward Points Enabled
              * @default true
              */
@@ -3264,10 +3610,10 @@ export interface components {
              */
             traffic_master_enabled: boolean;
             /**
-             * Sudoku Webapp Configured
+             * Webapp Configured
              * @default false
              */
-            sudoku_webapp_configured: boolean;
+            webapp_configured: boolean;
             /** Playable Games */
             playable_games?: string[];
         };
@@ -3397,6 +3743,46 @@ export interface components {
             expires_at: string;
             /** Auto Renew */
             auto_renew: boolean;
+        };
+        /**
+         * GameSubmitResponseDto
+         * @description 答对并获奖
+         */
+        GameSubmitResponseDto: {
+            /**
+             * Success
+             * @default true
+             */
+            success: boolean;
+            /** Message */
+            message: string;
+            /** Rank */
+            rank: number;
+            /** Elapsed Seconds */
+            elapsed_seconds: number;
+            /** Reward Summary */
+            reward_summary: string;
+            /**
+             * Pending Claim
+             * @default false
+             */
+            pending_claim: boolean;
+        };
+        /**
+         * GameWinnerDto
+         * @description 获奖名单中的一人
+         */
+        GameWinnerDto: {
+            /** Rank */
+            rank: number;
+            /** User Id */
+            user_id: number;
+            /** User Name */
+            user_name: string;
+            /** Elapsed Seconds */
+            elapsed_seconds?: number | null;
+            /** Reward Summary */
+            reward_summary: string;
         };
         /**
          * GiveawayAudience
@@ -4305,6 +4691,95 @@ export interface components {
             media_name: components["schemas"]["MediaNameInput"];
         };
         /**
+         * MemoryFlipDto
+         * @description 翻开的位置
+         */
+        MemoryFlipDto: {
+            /** Index */
+            index: number;
+        };
+        /**
+         * MemoryFlipResponseDto
+         * @description 翻开后的图片；``is_match`` 在翻开第一张时为空
+         */
+        MemoryFlipResponseDto: {
+            /** Image */
+            image: string;
+            /** Is Match */
+            is_match?: boolean | null;
+            /** Steps */
+            steps: number;
+            /** Is Finished */
+            is_finished: boolean;
+        };
+        /**
+         * MemoryResultDto
+         * @description 翻牌的一份成绩
+         */
+        MemoryResultDto: {
+            /** User Id */
+            user_id: number;
+            /** Name */
+            name: string;
+            /** Steps */
+            steps: number;
+            /** Seconds */
+            seconds: number;
+        };
+        /**
+         * MemoryRoundViewDto
+         * @description 海报翻牌的牌面与排名；``faces`` 只包含本人已经翻开的牌
+         */
+        MemoryRoundViewDto: {
+            /** Round Id */
+            round_id: number;
+            /** Status */
+            status: string;
+            /** Remaining Seconds */
+            remaining_seconds: number;
+            /** Max Winners */
+            max_winners: number;
+            /**
+             * Already Won
+             * @default false
+             */
+            already_won: boolean;
+            /** My Reward Summary */
+            my_reward_summary?: string | null;
+            /**
+             * My Pending Claim
+             * @default false
+             */
+            my_pending_claim: boolean;
+            /**
+             * No Reward Reason
+             * @default
+             */
+            no_reward_reason: string;
+            /** Winners */
+            winners?: components["schemas"]["GameWinnerDto"][];
+            /** Cards */
+            cards: number;
+            /** Is Started */
+            is_started: boolean;
+            /** Is Finished */
+            is_finished: boolean;
+            /** Faces */
+            faces: {
+                [key: string]: string;
+            };
+            /** Opened */
+            opened?: number | null;
+            /** Steps */
+            steps: number;
+            /** Elapsed Seconds */
+            elapsed_seconds: number;
+            /** My Place */
+            my_place?: number | null;
+            /** Results */
+            results: components["schemas"]["MemoryResultDto"][];
+        };
+        /**
          * MetadataConfigUpdateDto
          * @description TMDB / TVDB 元数据 API Key 更新请求
          */
@@ -4755,6 +5230,67 @@ export interface components {
             severity: string;
             /** Server Types */
             server_types?: string[];
+        };
+        /**
+         * OrderFilmDto
+         * @description 影视排序中的一部；年份在本局结束或本人排对后才有
+         */
+        OrderFilmDto: {
+            /** Title */
+            title: string;
+            /** Kind */
+            kind: string;
+            /** Year */
+            year?: number | null;
+            /** Poster */
+            poster?: string | null;
+        };
+        /**
+         * OrderRoundViewDto
+         * @description 影视排序的题目与榜单；正确顺序与年份同时公布
+         */
+        OrderRoundViewDto: {
+            /** Round Id */
+            round_id: number;
+            /** Status */
+            status: string;
+            /** Remaining Seconds */
+            remaining_seconds: number;
+            /** Max Winners */
+            max_winners: number;
+            /**
+             * Already Won
+             * @default false
+             */
+            already_won: boolean;
+            /** My Reward Summary */
+            my_reward_summary?: string | null;
+            /**
+             * My Pending Claim
+             * @default false
+             */
+            my_pending_claim: boolean;
+            /**
+             * No Reward Reason
+             * @default
+             */
+            no_reward_reason: string;
+            /** Winners */
+            winners?: components["schemas"]["GameWinnerDto"][];
+            /** Attempts Left */
+            attempts_left: number;
+            /** Films */
+            films: components["schemas"]["OrderFilmDto"][];
+            /** Answer */
+            answer?: number[] | null;
+        };
+        /**
+         * OrderSubmitDto
+         * @description 提交的顺序：从最早到最晚，各部影视在题目中的位置
+         */
+        OrderSubmitDto: {
+            /** Order */
+            order: number[];
         };
         /**
          * OverviewDto
@@ -5212,6 +5748,42 @@ export interface components {
             library_name: string;
             /** Media Id */
             media_id: number;
+        };
+        /**
+         * RiddleBankResponse
+         * @description 题库设置与全部自带题
+         */
+        RiddleBankResponse: {
+            /** Use Builtin */
+            use_builtin: boolean;
+            /** Custom */
+            custom: string;
+            /** Disabled */
+            disabled: string[];
+            /** Builtin */
+            builtin: components["schemas"]["RiddleDto"][];
+        };
+        /**
+         * RiddleBankUpdateDto
+         * @description 题库设置；自己添加的每行一题：题目|答案|其他答案
+         */
+        RiddleBankUpdateDto: {
+            /** Use Builtin */
+            use_builtin: boolean;
+            /** Custom */
+            custom: string;
+            /** Disabled */
+            disabled: string[];
+        };
+        /**
+         * RiddleDto
+         * @description 一道自带的脑筋急转弯
+         */
+        RiddleDto: {
+            /** Question */
+            question: string;
+            /** Answers */
+            answers: string[];
         };
         /**
          * RouteAdminDto
@@ -5912,19 +6484,13 @@ export interface components {
         };
         /**
          * SudokuRoundViewDto
-         * @description Mini App 数独题面与实时榜单只读响应（严格不包含 solution 字段）
+         * @description 数独的题面与榜单，不包含答案
          */
         SudokuRoundViewDto: {
             /** Round Id */
             round_id: number;
             /** Status */
             status: string;
-            /** Difficulty */
-            difficulty: string;
-            /** Difficulty Label */
-            difficulty_label: string;
-            /** Puzzle */
-            puzzle: string;
             /** Remaining Seconds */
             remaining_seconds: number;
             /** Max Winners */
@@ -5941,53 +6507,27 @@ export interface components {
              * @default false
              */
             my_pending_claim: boolean;
+            /**
+             * No Reward Reason
+             * @default
+             */
+            no_reward_reason: string;
             /** Winners */
-            winners?: components["schemas"]["SudokuWinnerDto"][];
+            winners?: components["schemas"]["GameWinnerDto"][];
+            /** Difficulty */
+            difficulty: string;
+            /** Difficulty Label */
+            difficulty_label: string;
+            /** Puzzle */
+            puzzle: string;
         };
         /**
          * SudokuSubmitDto
-         * @description Mini App 提交 81 格数独终盘请求体
+         * @description 提交 81 格数独终盘
          */
         SudokuSubmitDto: {
             /** Grid */
             grid: string;
-        };
-        /**
-         * SudokuSubmitResponseDto
-         * @description Mini App 数独提交成功响应
-         */
-        SudokuSubmitResponseDto: {
-            /** Success */
-            success: boolean;
-            /** Message */
-            message: string;
-            /** Rank */
-            rank: number;
-            /** Elapsed Seconds */
-            elapsed_seconds: number;
-            /** Reward Summary */
-            reward_summary: string;
-            /**
-             * Pending Claim
-             * @default false
-             */
-            pending_claim: boolean;
-        };
-        /**
-         * SudokuWinnerDto
-         * @description 数独游戏局单条完赛获奖者榜单条目 DTO
-         */
-        SudokuWinnerDto: {
-            /** Rank */
-            rank: number;
-            /** User Id */
-            user_id: number;
-            /** User Name */
-            user_name: string;
-            /** Elapsed Seconds */
-            elapsed_seconds?: number | null;
-            /** Reward Summary */
-            reward_summary: string;
         };
         /**
          * SystemConfigResponse
@@ -7425,6 +7965,72 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ChatDropGamesConfigUpdateDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_riddle_bank_endpoint_api_settings_system_riddles_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RiddleBankResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_riddle_bank_endpoint_api_settings_system_riddles_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RiddleBankUpdateDto"];
             };
         };
         responses: {
@@ -10279,7 +10885,178 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SudokuSubmitResponseDto"];
+                    "application/json": components["schemas"]["GameSubmitResponseDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_order_round_api_miniapp_games_order__round_id__get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                round_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderRoundViewDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_order_round_api_miniapp_games_order__round_id__submit_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                round_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrderSubmitDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GameSubmitResponseDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_memory_round_api_miniapp_games_memory__round_id__get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                round_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryRoundViewDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_memory_round_api_miniapp_games_memory__round_id__start_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                round_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    flip_memory_card_api_miniapp_games_memory__round_id__flip_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path: {
+                round_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryFlipDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryFlipResponseDto"];
                 };
             };
             /** @description Validation Error */

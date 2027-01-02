@@ -1,15 +1,14 @@
 <script setup lang="ts">
 import { Eraser, Pencil, Undo2 } from '@lucide/vue'
-import { computed, onScopeDispose, type Ref, ref } from 'vue'
-import { call, errorMessage } from '@/api/client'
+import { computed, ref } from 'vue'
+import { call } from '@/api/client'
 import type { SudokuRound } from '@/api/types'
-import AppCell from '@/components/AppCell.vue'
-import AppSection from '@/components/AppSection.vue'
+import GameStatus from '@/components/GameStatus.vue'
+import GameWinners from '@/components/GameWinners.vue'
 import StateView from '@/components/StateView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
-import { useAction } from '@/lib/action'
 import { formatClock } from '@/lib/format'
-import { createResource } from '@/lib/resource'
+import { useGameRound } from '@/lib/gameRound'
 import { haptic } from '@/lib/telegram'
 
 const props = defineProps<{ roundId: number | null }>()
@@ -27,24 +26,16 @@ const history = ref<Move[]>([])
 const selected = ref(-1)
 const noteMode = ref(false)
 const steps = ref(0)
-const submitError = ref('')
-
-const now = ref(Date.now())
 const startedAt = ref(0)
-const endsAt = ref(0)
-const ticker = window.setInterval(() => (now.value = Date.now()), 500)
-onScopeDispose(() => window.clearInterval(ticker))
 
-const current = createResource<SudokuRound>(async () => {
-  const id = round.value?.round_id ?? props.roundId
+const game = useGameRound<SudokuRound>(async (current) => {
+  const id = current?.round_id ?? props.roundId
   const next = id
     ? await call('get', '/api/miniapp/games/sudoku/{round_id}', { path: { round_id: id } })
     : await call('get', '/api/miniapp/games/sudoku/current')
-  now.value = Date.now()
-  endsAt.value = now.value + next.remaining_seconds * 1000
   // 提交后刷新榜单时保留已填的盘面
-  if (round.value?.round_id !== next.round_id) {
-    startedAt.value = now.value
+  if (current?.round_id !== next.round_id) {
+    startedAt.value = Date.now()
     values.value = next.puzzle.split('')
     notes.value = Array.from({ length: 81 }, () => [])
     history.value = []
@@ -52,15 +43,9 @@ const current = createResource<SudokuRound>(async () => {
   }
   return next
 })
-const { error, loading, load } = current
-const round: Ref<SudokuRound | null> = current.data
+const { round, error, loading, load, now, remaining, active, banner, submitError, busy } = game
 void load()
 
-const winners = computed(() => round.value?.winners ?? [])
-const remaining = computed(() => Math.max(0, Math.ceil((endsAt.value - now.value) / 1000)))
-const active = computed(
-  () => round.value?.status === 'active' && !round.value.already_won && remaining.value > 0,
-)
 const elapsed = ref(0)
 const elapsedText = computed(() => {
   if (active.value) elapsed.value = (now.value - startedAt.value) / 1000
@@ -149,38 +134,13 @@ function onKeydown(event: KeyboardEvent) {
   event.preventDefault()
 }
 
-const { busy, run } = useAction()
 const submit = () =>
-  run('submit', async () => {
-    if (!round.value) return
-    try {
-      await call('post', '/api/miniapp/games/sudoku/{round_id}/submit', {
-        path: { round_id: round.value.round_id },
-        body: { grid: values.value.join('') },
-      })
-      haptic.success()
-      await load()
-    } catch (e) {
-      haptic.error()
-      submitError.value = errorMessage(e)
-    }
-  })
-
-const banner = computed(() => {
-  const current = round.value
-  if (!current) return null
-  if (current.already_won) {
-    return current.my_pending_claim
-      ? {
-          ok: false,
-          text: `你已获奖（${current.my_reward_summary}），但激活码私聊未送达。请先向机器人发送 /start，再到主群的游戏卡片点击补领。`,
-        }
-      : { ok: true, text: `完赛成功，奖励：${current.my_reward_summary}` }
-  }
-  if (current.status !== 'active') return { ok: false, text: '本局挑战已结束。' }
-  if (remaining.value <= 0) return { ok: false, text: '时间到，本局已截止。' }
-  return submitError.value ? { ok: false, text: submitError.value } : null
-})
+  game.submit(() =>
+    call('post', '/api/miniapp/games/sudoku/{round_id}/submit', {
+      path: { round_id: round.value!.round_id },
+      body: { grid: values.value.join('') },
+    }),
+  )
 </script>
 
 <template>
@@ -190,19 +150,19 @@ const banner = computed(() => {
       <StateView :loading="loading" :error="error" @retry="load" />
     </template>
     <template v-else>
-      <header class="head">
-        <h1 class="page__title">数独挑战</h1>
-        <StatusBadge tone="info">{{ round.difficulty_label }}</StatusBadge>
-      </header>
-
-      <dl class="meta">
-        <div><dt>剩余</dt><dd :class="{ 'is-urgent': active && remaining <= 60 }">{{ formatClock(remaining) }}</dd></div>
-        <div><dt>用时</dt><dd>{{ elapsedText }}</dd></div>
-        <div><dt>步数</dt><dd>{{ steps }}</dd></div>
-        <div><dt>已获奖</dt><dd>{{ winners.length }}/{{ round.max_winners }}</dd></div>
-      </dl>
-
-      <p v-if="banner" class="banner" :class="{ 'is-ok': banner.ok }" role="status">{{ banner.text }}</p>
+      <GameStatus
+        title="数独挑战"
+        :remaining="remaining"
+        :active="active"
+        :banner="banner"
+        :stats="[
+          ['用时', elapsedText],
+          ['步数', steps],
+          ['已获奖', `${round.winners?.length ?? 0}/${round.max_winners}`],
+        ]"
+      >
+        <template #badge><StatusBadge tone="info">{{ round.difficulty_label }}</StatusBadge></template>
+      </GameStatus>
 
       <div ref="board" class="board" role="group" aria-label="数独盘面" @keydown="onKeydown">
         <button
@@ -251,66 +211,12 @@ const banner = computed(() => {
         </button>
       </template>
 
-      <AppSection :title="round.status === 'active' ? '完赛榜 · 进行中' : '完赛榜 · 已结束'">
-        <StateView v-if="!winners.length" empty="还没有人完赛" />
-        <AppCell
-          v-for="winner in winners"
-          :key="winner.rank"
-          :title="`${winner.rank}. ${winner.user_name}`"
-          :subtitle="winner.elapsed_seconds != null ? `用时 ${winner.elapsed_seconds} 秒` : undefined"
-          :value="winner.reward_summary"
-        />
-      </AppSection>
+      <GameWinners :round="round" empty="还没有人完赛" />
     </template>
   </main>
 </template>
 
 <style scoped>
-.head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-right: var(--cell-x);
-}
-
-.meta {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
-  margin: 14px 0 12px;
-  padding: 0 var(--cell-x);
-}
-
-.meta dt {
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-
-.meta dd {
-  margin: 0;
-  font-size: 1.0625rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.meta .is-urgent {
-  color: var(--danger);
-}
-
-.banner {
-  margin-bottom: 12px;
-  padding: 12px var(--cell-x);
-  border-left: 4px solid var(--warn);
-  border-radius: 8px;
-  background: var(--surface);
-  font-size: 0.9375rem;
-}
-
-.banner.is-ok {
-  border-color: var(--ok);
-}
-
 .board {
   display: grid;
   grid-template-columns: repeat(9, 1fr);

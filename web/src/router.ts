@@ -22,9 +22,9 @@ function resolveStartParam(): string | null {
   if (param === 'join') return '/join'
   const board = /^leaderboard_([a-z_]+)$/.exec(param)?.[1]
   if (board) return `/leaderboards/${board}`
-  const [, kind, id] = /^(user_info|sudoku)_(\d+)$/.exec(param) ?? []
+  const [, kind, id] = /^(user_info|sudoku|order|memory)_(\d+)$/.exec(param) ?? []
   if (!kind) return null
-  return kind === 'user_info' ? `/user/${id}` : `/sudoku/${id}`
+  return kind === 'user_info' ? `/user/${id}` : `/${kind}/${id}`
 }
 
 const settingsHome = () => '/settings'
@@ -127,6 +127,18 @@ export const router = createRouter({
       props: (route) => ({ roundId: route.params.roundId ? Number(route.params.roundId) : null }),
       meta: { title: '数独挑战' },
     },
+    {
+      path: '/order/:roundId(\\d+)',
+      component: () => import('@/pages/OrderPage.vue'),
+      props: (route) => ({ roundId: Number(route.params.roundId) }),
+      meta: { title: '影视排序' },
+    },
+    {
+      path: '/memory/:roundId(\\d+)',
+      component: () => import('@/pages/MemoryPage.vue'),
+      props: (route) => ({ roundId: Number(route.params.roundId) }),
+      meta: { title: '海报翻牌' },
+    },
     // 申请入群的人看到的页面，由 Bot 弹出或从私聊按钮进入
     { path: '/join', component: () => import('@/pages/JoinPage.vue'), meta: { title: '入群验证' } },
     {
@@ -176,6 +188,11 @@ export const router = createRouter({
           path: 'subtitles',
           component: () => import('@/pages/settings/SubtitlesPage.vue'),
           meta: { title: '上传字幕', parent: settingsHome },
+        },
+        {
+          path: 'riddles',
+          component: () => import('@/pages/settings/RiddlesPage.vue'),
+          meta: { title: '脑筋急转弯题库', parent: () => '/settings/games?tab=games' },
         },
         {
           path: 'join-notice',

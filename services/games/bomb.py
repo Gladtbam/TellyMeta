@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from core.telegram_message import TelegramMessage
 from models.orm import (
@@ -10,9 +11,26 @@ from models.orm import (
     GameType,
 )
 from services.games.common import (
+    RewardTier,
     parse_json_dict,
 )
 from services.games.rounds import GameRounds
+
+
+def _list_bomb_winners(
+    state: dict[str, Any], winner_id: int | None, *, exploded_id: int | None = None
+) -> list[tuple[int, RewardTier]]:
+    """主奖得主，以及开启参与奖时其余安全报数的人；踩中炸弹的人没有奖励。"""
+    if winner_id is None:
+        return []
+    winners: list[tuple[int, RewardTier]] = [(winner_id, "grand")]
+    if state.get("participation_reward", True):
+        winners.extend(
+            (user_id, "participation")
+            for user_id in state.get("safe_participant_ids") or []
+            if user_id not in (winner_id, exploded_id)
+        )
+    return winners
 
 
 class BombGame(GameRounds):
@@ -82,14 +100,13 @@ class BombGame(GameRounds):
                 state["exploded_user_id"] = user_id
                 round_obj.state_json = json.dumps(state, ensure_ascii=False)
                 await self.game_repo.save_round(round_obj)
-                await self._grant_bomb_winners(
+                await self._grant_winners(
                     round_obj=round_obj,
                     state=state,
                     cfg=cfg,
-                    winner_user_id=last_guesser_id,
-                    winner_tier="grand",
-                    include_participation=bool(state.get("participation_reward", True)),
-                    excluded_user_ids={user_id},
+                    winners=_list_bomb_winners(
+                        state, last_guesser_id, exploded_id=user_id
+                    ),
                 )
                 await self._finalize_round_locked(
                     round_obj,
@@ -125,14 +142,11 @@ class BombGame(GameRounds):
                 state["defuser_user_id"] = user_id
                 round_obj.state_json = json.dumps(state, ensure_ascii=False)
                 await self.game_repo.save_round(round_obj)
-                await self._grant_bomb_winners(
+                await self._grant_winners(
                     round_obj=round_obj,
                     state=state,
                     cfg=cfg,
-                    winner_user_id=user_id,
-                    winner_tier="grand",
-                    include_participation=bool(state.get("participation_reward", True)),
-                    excluded_user_ids=set(),
+                    winners=_list_bomb_winners(state, user_id),
                 )
                 await self._finalize_round_locked(
                     round_obj,

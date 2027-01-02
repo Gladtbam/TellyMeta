@@ -1,4 +1,4 @@
-"""影视片库竞猜。"""
+"""在群里发送文字抢答的玩法：影视竞猜与脑筋急转弯。"""
 
 from __future__ import annotations
 
@@ -12,13 +12,14 @@ from services.games.common import (
     parse_json_dict,
 )
 from services.games.quiz_media import is_quiz_answer_match
+from services.games.riddle_rules import could_be_answer, is_riddle_answer
 from services.games.rounds import NEARBY_MESSAGES, GameRounds
 
 
-class QuizGame(GameRounds):
-    """处理抢答与分阶段线索。"""
+class AnswerGames(GameRounds):
+    """处理抢答与分阶段线索，第一个答对的人获奖。"""
 
-    async def _handle_quiz_guess(
+    async def _handle_answer(
         self,
         round_id: int,
         *,
@@ -26,26 +27,23 @@ class QuizGame(GameRounds):
         username: str,
         text: str,
     ) -> str | None:
-        """处理「影视片库竞猜」同话题文字抢答：限猜次数，首位命中立即结榜并揭示清晰原图。
+        """判断一条群消息是否答对；答对时发奖、公布答案并结束本局。
 
         Args:
-            round_id: 当前进行中的影视片库竞猜游戏局 ID。
-            user_id: 抢答的 Telegram 用户 ID。
-            username: 抢答者展示名称。
-            text: 群聊抢答文本。
+            round_id: 进行中的一局。
+            user_id: 发言的人。
+            username: 展示名称。
+            text: 消息正文。
 
         Returns:
-            若用户达到本局最大猜测次数则返回 10 秒短提示文案；否则返回 ``None``。
-
-        副作用：累加用户猜测次数并写库；首位命中时发放主奖、揭示清晰原图并强制结榜。
+            作答次数刚用完时提示一次；之后继续聊天不再提示，避免刷屏。
         """
         async with self.drop_state.round_lock:
             round_obj = await self.game_repo.get_round_by_id(round_id)
-            if (
-                round_obj is None
-                or round_obj.game_type != GameType.QUIZ
-                or round_obj.status != GameRoundStatus.ACTIVE
-            ):
+            if round_obj is None or round_obj.status != GameRoundStatus.ACTIVE:
+                return None
+            is_riddle = round_obj.game_type == GameType.RIDDLE
+            if is_riddle and not could_be_answer(text):
                 return None
 
             if self.clock() >= round_obj.expires_at:
@@ -53,26 +51,32 @@ class QuizGame(GameRounds):
                 return None
 
             cfg = await self._resolve_round_config(round_obj)
-            # 若禁止管理员参与，静默忽略管理员群聊消息，避免管理员正常发言误触猜片或空奖终结
+            # 若禁止管理员参与，静默忽略管理员群聊消息，避免管理员正常发言误触抢答或空奖终结
             if self._is_admin_blocked(user_id, cfg):
                 return None
 
             state = parse_json_dict(round_obj.state_json)
             max_attempts = max(1, int(state.get("max_attempts", 5)))
             attempts: dict[str, int] = state.setdefault("attempts", {})
-            user_key = str(user_id)
-            used = int(attempts.get(user_key, 0))
-            if used >= max_attempts:
-                return f"你本局的猜测次数（{max_attempts}/{max_attempts}）已用完，把机会留给其他群友吧！"
-
-            attempts[user_key] = used + 1
-            accepted_titles: list[str] = state.get("accepted_titles") or []
-            if not is_quiz_answer_match(text, accepted_titles):
+            used = int(attempts.get(str(user_id), 0))
+            if used > max_attempts:
+                return None
+            attempts[str(user_id)] = used + 1
+            is_right = used < max_attempts and (
+                is_riddle_answer(text, state["answers"])
+                if is_riddle
+                else is_quiz_answer_match(text, state.get("accepted_titles") or [])
+            )
+            if not is_right:
                 round_obj.state_json = json.dumps(state, ensure_ascii=False)
                 await self.game_repo.save_round(round_obj)
-                return None
+                if used < max_attempts:
+                    return None
+                return (
+                    f"你本局的 {max_attempts} 次作答机会已用完，把机会留给其他群友吧！"
+                )
 
-            # 首位猜中者立即锁定胜局并结算发奖
+            # 第一个答对的人立即锁定胜局并发奖
             state["winner_user_id"] = user_id
             state["winner_name"] = username or str(user_id)
             ok_elig, reason = await self._check_user_award_eligibility(
@@ -100,15 +104,15 @@ class QuizGame(GameRounds):
             )
             return None
 
-    async def advance_quiz_stage(self, round_id: int, target_stage: int) -> None:
-        """推进「影视片库竞猜」阶段线索（第 2 阶段中度模糊图+简介/演职员，第 3 阶段字数首字提示）。"""
+    async def advance_stage(self, round_id: int, target_stage: int) -> None:
+        """放出下一条线索。
+
+        竞猜第 2 阶段为较清晰的剧照、简介与演职员，第 3 阶段为片名的字数与首字；
+        脑筋急转弯只有第 2 阶段，为答案的字数与首字。
+        """
         async with self.drop_state.round_lock:
             round_obj = await self.game_repo.get_round_by_id(round_id)
-            if (
-                round_obj is None
-                or round_obj.game_type != GameType.QUIZ
-                or round_obj.status != GameRoundStatus.ACTIVE
-            ):
+            if round_obj is None or round_obj.status != GameRoundStatus.ACTIVE:
                 return
             state = parse_json_dict(round_obj.state_json)
             current_stage = int(state.get("stage", 1))
@@ -118,7 +122,7 @@ class QuizGame(GameRounds):
             round_obj.state_json = json.dumps(state, ensure_ascii=False)
             await self.game_repo.save_round(round_obj)
 
-            text, buttons = self._render_quiz_card(round_obj, state, [])
+            text, buttons = self._render_card(round_obj, state, [])
             image = await self._render_card_image(round_obj, state)
             if self._is_card_buried(NEARBY_MESSAGES) and await self._resend_card(
                 round_obj, text, buttons=buttons, file=image

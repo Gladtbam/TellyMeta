@@ -19,7 +19,7 @@ from core.database import async_session
 from models.orm import GameType, ServerInstance
 from repositories.config_repo import ConfigRepository
 from services.game_service import GameService
-from services.games import quiz_media
+from services.games import library
 from services.games.quiz_media import QuizMediaCandidate, pick_quiz_media_candidate
 from tests.support import AppEnv
 
@@ -45,6 +45,7 @@ class Shelf:
                     "Type": "Movie",
                     "ParentId": name,
                     "Path": f"/media/{name}/{title}.mkv",
+                    "ProductionYear": 1950 + index,
                 }
                 for index, title in enumerate(
                     titles
@@ -64,6 +65,7 @@ class Shelf:
         )
         self.is_library_list_broken = False
         self.broken_images: set[str] = set()
+        self.images: dict[str, bytes] = {}
         self.delay = 0.0
         client = EmbyClient if kind == "emby" else JellyfinClient
         self.client = client(
@@ -90,7 +92,9 @@ class Shelf:
             is_page = path.endswith("/Query")
             return httpx2.Response(200, json={"Items": folders} if is_page else folders)
         if image := re.fullmatch(r"/Items/(.+)/Images/\w+", path):
-            content = b"broken" if image[1] in self.broken_images else IMAGE
+            content = self.images.get(image[1], IMAGE)
+            if image[1] in self.broken_images:
+                content = b"broken"
             return httpx2.Response(
                 200, content=content, headers={"content-type": "image/jpeg"}
             )
@@ -191,7 +195,7 @@ async def test_nsfw_content_is_never_used():
 async def test_unusable_servers_and_images_are_skipped(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.setattr(quiz_media, "_LIST_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(library, "_LIST_TIMEOUT_SECONDS", 0.2)
     slow = Shelf(1, "emby", 电影=500)
     slow.delay = 5
     good = Shelf(2, "emby", 电影=3)

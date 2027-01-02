@@ -15,6 +15,7 @@ from core.config import get_settings
 from models.orm import (
     GameType,
 )
+from services.games.memory_board import MemoryBoard
 
 # 游戏局单次超时与阶段任务前缀（挂载在 APScheduler 内存 JobStore）
 GAME_TIMEOUT_JOB_PREFIX = "game_round_timeout_"
@@ -24,8 +25,19 @@ GAME_TYPE_LABELS: dict[str, str] = {
     GameType.QUIZ: "影视片库竞猜",
     GameType.BOMB: "数字炸弹",
     GameType.SUDOKU: "数独挑战",
+    GameType.BOSS: "全群打 Boss",
+    GameType.RIDDLE: "脑筋急转弯",
+    GameType.ORDER: "影视排序",
+    GameType.MEMORY: "海报翻牌",
 }
+# 在小程序中进行的玩法，没有配置小程序地址时不能使用
+PAGE_GAMES = frozenset({GameType.SUDOKU, GameType.ORDER, GameType.MEMORY})
 RewardTier = Literal["grand", "standard", "bronze", "participation"]
+
+
+def rank_tier(rank: int) -> RewardTier:
+    """按名次发奖的玩法中，第一、第二和之后各名对应的档位。"""
+    return "grand" if rank == 1 else "standard" if rank == 2 else "bronze"
 
 
 @dataclass
@@ -55,9 +67,14 @@ class ChatDropState:
     card_sent_at: float = 0.0
     messages_below_card: int = 0
     is_card_moving: bool = False
+    is_card_refreshing: bool = False
     topic_buckets: dict[int | None, TopicDropBucket] = field(default_factory=dict)
     last_card_edit_at: dict[int, float] = field(default_factory=dict)
     quiz_images: dict[int, bytes] = field(default_factory=dict)
+    # 排序与翻牌用到的海报，结束后仍保留，供打开着的页面显示；下一局开始时清空
+    posters: dict[int, list[bytes]] = field(default_factory=dict)
+    # 翻牌中每个人各自的牌面，以用户 ID 为键
+    memory_boards: dict[int, MemoryBoard] = field(default_factory=dict)
     round_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def get_topic_bucket(self, topic_id: int | None) -> TopicDropBucket:
@@ -93,20 +110,20 @@ def extract_message_topic_id(message: Any) -> int | None:
     return None
 
 
-def is_sudoku_webapp_configured() -> bool:
-    """判断当前部署是否配置了构造数独 Mini App 深链所需的 WebApp URL 与 Bot 用户名。"""
+def is_webapp_configured() -> bool:
+    """是否配置了小程序地址与 Bot 用户名，两者都有才能从群里打开小程序。"""
     settings = get_settings()
     clean_bot_name = (settings.telegram_bot_name or "").lstrip("@").strip()
     webapp_url = (settings.telegram_webapp_url or "").strip()
     return bool(clean_bot_name and webapp_url)
 
 
-def build_sudoku_deep_link(round_id: int) -> str | None:
-    """构造指向指定数独游戏局的 Telegram Mini App ``startapp`` 深链。"""
-    if not is_sudoku_webapp_configured():
+def build_game_link(game_type: str, round_id: int) -> str | None:
+    """打开小程序中某一局页面的链接；没有配置小程序时返回 ``None``。"""
+    if not is_webapp_configured():
         return None
     clean_bot_name = (get_settings().telegram_bot_name or "").lstrip("@").strip()
-    return f"https://t.me/{clean_bot_name}?startapp=sudoku_{round_id}"
+    return f"https://t.me/{clean_bot_name}?startapp={game_type}_{round_id}"
 
 
 def game_timeout_job_id(round_id: int) -> str:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import Any
 
@@ -23,8 +24,10 @@ from services.games.common import (
     game_stage_job_id,
     game_timeout_job_id,
     parse_json_dict,
+    rank_tier,
     remove_game_round_jobs,
 )
+from services.games.memory_rules import rank_results
 from services.games.quiz_media import (
     render_quiz_image,
 )
@@ -34,6 +37,10 @@ _TIMEOUT_REASONS: dict[GameType, tuple[str, str]] = {
     GameType.CHEST: ("时间到", "无人领取已结束"),
     GameType.QUIZ: ("时间到", "时间到，无人猜中"),
     GameType.SUDOKU: ("时间到，结榜公布", "时间到，无人解出"),
+    GameType.BOSS: ("已打倒", "时间到，Boss 逃走了"),
+    GameType.RIDDLE: ("时间到", "时间到，无人答对"),
+    GameType.ORDER: ("时间到", "时间到，无人排对"),
+    GameType.MEMORY: ("时间到，公布名次", "时间到"),
 }
 
 # 公布线索与结果时，卡片下面的新消息超过这个数就发到底部，否则在原处更新
@@ -53,19 +60,21 @@ class GameRounds(GameCards):
             round_obj.id,
         )
 
-    def _schedule_quiz_stage_jobs(
-        self, round_obj: GameRound, duration_seconds: int
-    ) -> None:
-        """为影视片库竞猜登记第 2、3 阶段渐进线索定时任务（挂载在内存 JobStore）。"""
-        stage2_offset = max(10, min(40, duration_seconds // 3))
-        stage3_offset = max(stage2_offset + 10, min(80, (duration_seconds * 2) // 3))
-        if stage3_offset >= duration_seconds:
-            return
-        for stage, offset in ((2, stage2_offset), (3, stage3_offset)):
+    def _schedule_stage_jobs(self, round_obj: GameRound, duration_seconds: int) -> None:
+        """为有线索的玩法登记公布线索的时间；限时太短时不再给线索。"""
+        if round_obj.game_type == GameType.RIDDLE:
+            offsets = [duration_seconds // 2]
+        elif round_obj.game_type == GameType.QUIZ:
+            stage2 = max(10, min(40, duration_seconds // 3))
+            stage3 = max(stage2 + 10, min(80, (duration_seconds * 2) // 3))
+            offsets = [stage2, stage3] if stage3 < duration_seconds else []
+        else:
+            offsets = []
+        for stage, offset in enumerate(offsets, start=2):
             schedule_once(
                 self.app,
                 game_stage_job_id(round_obj.id, stage),
-                "jobs.games:run_game_quiz_stage",
+                "jobs.games:run_game_stage",
                 round_obj.started_at + timedelta(seconds=offset),
                 round_obj.id,
                 stage,
@@ -161,6 +170,21 @@ class GameRounds(GameCards):
                 file=await self._render_card_image(round_obj, state),
             )
 
+    async def refresh_card(self) -> None:
+        """把进行中的卡片更新为当前进度。"""
+        async with self.drop_state.round_lock:
+            round_obj = await self.game_repo.get_active_round(
+                int(get_settings().telegram_chat_id)
+            )
+            if round_obj is None or round_obj.message_id is None:
+                return
+            text, buttons = self._render_card(
+                round_obj,
+                parse_json_dict(round_obj.state_json),
+                await self.game_repo.list_awards_for_round(round_obj.id),
+            )
+            await self._send_or_edit_card(round_obj, text, buttons=buttons, force=True)
+
     async def _abort_unsent_round_locked(self, round_obj: GameRound) -> None:
         """取消主群卡片未能发出的游戏局，仅清理状态与定时任务，不再尝试编辑卡片。"""
         round_obj.status = GameRoundStatus.CANCELLED.value
@@ -168,84 +192,51 @@ class GameRounds(GameCards):
         await self.game_repo.save_round(round_obj)
         self._clear_round_runtime(round_obj.id)
 
-    async def _grant_bomb_winners(
+    async def _grant_winners(
         self,
         *,
         round_obj: GameRound,
         state: dict[str, Any],
         cfg: dict[str, Any],
-        winner_user_id: int | None,
-        winner_tier: RewardTier,
-        include_participation: bool,
-        excluded_user_ids: set[int],
+        winners: Sequence[tuple[int, RewardTier]],
     ) -> None:
-        """为数字炸弹主奖得主与可选安全参与者依次按资格与每日上限发奖，并记录空奖池提示名单。
+        """依次给一局的多名获胜者发奖，没能得到奖励的人记入状态，由结束时的卡片说明。
 
         Args:
-            round_obj: 当前结算的数字炸弹游戏局对象。
-            state: 游戏局内存状态字典（含安全参与者列表与名称快照）。
-            cfg: 本局生效的游戏配置字典。
-            winner_user_id: 主奖得主 Telegram 用户 ID（可能为 ``None``）。
-            winner_tier: 主奖奖励档位。
-            include_participation: 是否向其余安全参与者发放轻量参与奖。
-            excluded_user_ids: 需排除发奖的用户 ID 集合（例如踩雷者）。
-
-        副作用：发放奖励并写入获奖记录；若有符合资格但个体奖池为空的用户，写回
-        ``state["empty_pool_user_ids"]`` 供结榜卡片展示友好提示且不消耗每日获奖次数。
+            round_obj: 正在结算的一局。
+            state: 这一局的状态。
+            cfg: 开局时的设置。
+            winners: 获胜者与档位；第一个为主奖，名次固定为 1。
         """
-        empty_pool_user_ids: list[int] = []
-        upstream_error_user_ids: list[int] = []
-        if winner_user_id is not None:
+        missed: dict[str, list[int]] = {
+            "limit_reached_user_ids": [],
+            "empty_pool_user_ids": [],
+            "upstream_error_user_ids": [],
+        }
+        next_rank = 2
+        for index, (user_id, tier) in enumerate(winners):
             ok_elig, _ = await self._check_user_award_eligibility(
-                round_obj=round_obj, user_id=winner_user_id, cfg=cfg
+                round_obj=round_obj, user_id=user_id, cfg=cfg
             )
-            if ok_elig:
-                granted, award = await self._grant_and_record_award(
-                    round_obj=round_obj,
-                    user_id=winner_user_id,
-                    rank=1,
-                    tier=winner_tier,
-                    cfg=cfg,
-                )
-                if not granted.granted or award is None:
-                    if granted.upstream_error:
-                        upstream_error_user_ids.append(winner_user_id)
-                    else:
-                        empty_pool_user_ids.append(winner_user_id)
+            if not ok_elig:
+                missed["limit_reached_user_ids"].append(user_id)
+                continue
+            granted, award = await self._grant_and_record_award(
+                round_obj=round_obj,
+                user_id=user_id,
+                rank=next_rank if index else 1,
+                tier=tier,
+                cfg=cfg,
+            )
+            if award is not None:
+                next_rank += bool(index)
+            elif granted.upstream_error:
+                missed["upstream_error_user_ids"].append(user_id)
+            else:
+                missed["empty_pool_user_ids"].append(user_id)
 
-        if include_participation:
-            rank = 2
-            for uid in state.get("safe_participant_ids") or []:
-                if uid == winner_user_id or uid in excluded_user_ids:
-                    continue
-                ok_elig, _ = await self._check_user_award_eligibility(
-                    round_obj=round_obj, user_id=uid, cfg=cfg
-                )
-                if not ok_elig:
-                    continue
-                granted, award = await self._grant_and_record_award(
-                    round_obj=round_obj,
-                    user_id=uid,
-                    rank=rank,
-                    tier="participation",
-                    cfg=cfg,
-                )
-                if not granted.granted or award is None:
-                    target_list = (
-                        upstream_error_user_ids
-                        if granted.upstream_error
-                        else empty_pool_user_ids
-                    )
-                    if uid not in target_list:
-                        target_list.append(uid)
-                elif granted.granted and award is not None:
-                    rank += 1
-
-        if empty_pool_user_ids or upstream_error_user_ids:
-            if empty_pool_user_ids:
-                state["empty_pool_user_ids"] = empty_pool_user_ids
-            if upstream_error_user_ids:
-                state["upstream_error_user_ids"] = upstream_error_user_ids
+        if any(missed.values()):
+            state |= {key: user_ids for key, user_ids in missed.items() if user_ids}
             round_obj.state_json = json.dumps(state, ensure_ascii=False)
             await self.game_repo.save_round(round_obj)
 
@@ -257,14 +248,11 @@ class GameRounds(GameCards):
         cfg = await self._resolve_round_config(round_obj)
 
         if safe_count >= 2 and isinstance(last_guesser_id, int):
-            await self._grant_bomb_winners(
+            await self._grant_winners(
                 round_obj=round_obj,
                 state=state,
                 cfg=cfg,
-                winner_user_id=last_guesser_id,
-                winner_tier="standard",
-                include_participation=False,
-                excluded_user_ids=set(),
+                winners=[(last_guesser_id, "standard")],
             )
             await self._finalize_round_locked(
                 round_obj,
@@ -278,11 +266,36 @@ class GameRounds(GameCards):
                 ended_reason="时间到，本局流局",
             )
 
+    async def _grant_memory_winners(self, round_obj: GameRound) -> None:
+        """翻牌在截止后按步数排名发奖；当天次数已满的人由下一名递补。"""
+        state = parse_json_dict(round_obj.state_json)
+        cfg = await self._resolve_round_config(round_obj)
+        rank = 1
+        for user_id in rank_results(state):
+            if rank > state["max_winners"]:
+                return
+            ok_elig, _ = await self._check_user_award_eligibility(
+                round_obj=round_obj, user_id=user_id, cfg=cfg
+            )
+            if not ok_elig:
+                continue
+            _, award = await self._grant_and_record_award(
+                round_obj=round_obj,
+                user_id=user_id,
+                rank=rank,
+                tier=rank_tier(rank),
+                cfg=cfg,
+                elapsed_seconds=state["results"][str(user_id)]["seconds"],
+            )
+            rank += award is not None
+
     async def _settle_timeout_locked(self, round_obj: GameRound) -> None:
         """在持锁状态下按玩法规则结算已到截止时间的游戏局。"""
         if round_obj.game_type == GameType.BOMB:
             await self._settle_bomb_timeout_locked(round_obj)
             return
+        if round_obj.game_type == GameType.MEMORY:
+            await self._grant_memory_winners(round_obj)
         awards = await self.game_repo.list_awards_for_round(round_obj.id)
         settled_reason, expired_reason = _TIMEOUT_REASONS[GameType(round_obj.game_type)]
         await self._finalize_round_locked(
@@ -336,6 +349,13 @@ class GameRounds(GameCards):
         async with self.drop_state.round_lock:
             active_rounds = await self.game_repo.list_all_active_rounds()
             for round_obj in active_rounds:
+                if round_obj.game_type == GameType.MEMORY and parse_json_dict(
+                    round_obj.state_json
+                ).get("results"):
+                    # 已有人翻完，按现有的成绩发奖，不让他们白玩
+                    await self._settle_timeout_locked(round_obj)
+                    recovered += 1
+                    continue
                 is_past_expiry = now >= round_obj.expires_at
                 target_status = (
                     GameRoundStatus.EXPIRED

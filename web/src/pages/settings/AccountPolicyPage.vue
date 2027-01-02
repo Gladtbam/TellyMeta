@@ -61,7 +61,7 @@ const state = useSystemForm(
       <NumberField
         v-model="state.form.newcomer_wait_days"
         label="新成员等候期"
-        note="入群满多少天后，才能抢红包、开宝箱、开盲盒和参加抽奖；填 0 则不限"
+        note="入群满多少天后，才能抢红包、开宝箱、打 Boss、开盲盒和参加抽奖；填 0 则不限"
         unit="天"
         :min="0"
         :max="365"

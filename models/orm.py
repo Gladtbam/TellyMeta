@@ -1030,6 +1030,10 @@ class GameType(StrEnum):
     QUIZ = "quiz"
     BOMB = "bomb"
     SUDOKU = "sudoku"
+    BOSS = "boss"
+    RIDDLE = "riddle"
+    ORDER = "order"
+    MEMORY = "memory"
 
 
 class GameRoundStatus(StrEnum):

@@ -55,6 +55,7 @@ from services.giveaways import common  # noqa: E402
 from services.notification_renderer import NotificationRenderer  # noqa: E402
 from services.notification_service import NotificationService  # noqa: E402
 from tests.deployment import Deployment  # noqa: E402
+from tests.games import save_points_only  # noqa: E402
 from tests.giveaways import ADMIN, MEMBERS, SENDER, Dms  # noqa: E402
 from tests.support import AppEnv, SentNotification, open_app_env  # noqa: E402
 
@@ -188,4 +189,13 @@ async def group(env: AppEnv, instant_cards: None) -> AppEnv:
     """有一名管理员、一名发送者与十名成员的群。"""
     env.app.state.admin_ids = {ADMIN}
     await env.add_user(ADMIN, SENDER, *MEMBERS, score=100)
+    return env
+
+
+@pytest.fixture
+async def games(env: AppEnv, api: httpx2.AsyncClient) -> AppEnv:
+    """开启小游戏，奖励只有 5 ~ 10 积分。"""
+    ConfigRepository.cache[ConfigRepository.KEY_ENABLE_CHAT_DROP_GAMES] = "true"
+    ConfigRepository.cache[ConfigRepository.KEY_ENABLE_POINTS] = "true"
+    await save_points_only(api, 5, 10)
     return env

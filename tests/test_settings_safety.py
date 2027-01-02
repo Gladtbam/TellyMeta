@@ -264,16 +264,23 @@ PUBLISHED_KEYS = {
     "game": """
         allow_admin_participate allowed_topic_ids bomb_duration_seconds
         bomb_enabled bomb_max_number bomb_participation_reward bomb_weight
+        boss_attack_interval_seconds boss_duration_seconds boss_enabled
+        boss_max_attacks boss_players boss_weight
         card_follow_messages
         chest_duration_seconds chest_enabled chest_slots chest_weight
-        cooldown_minutes daily_award_limit max_messages min_active_users
-        min_messages quiz_duration_seconds quiz_enabled quiz_max_attempts
+        cooldown_minutes daily_award_limit max_messages
+        memory_duration_seconds memory_enabled memory_max_winners
+        memory_pairs memory_weight min_active_users min_messages
+        order_count order_duration_seconds order_enabled order_max_attempts
+        order_max_winners order_min_solve_seconds order_weight
+        quiz_duration_seconds quiz_enabled quiz_max_attempts
         quiz_server_ids quiz_weight reward_code_renew_enabled
         reward_code_renew_weight reward_code_signup_enabled
         reward_code_signup_weight reward_extend_days reward_extend_enabled
         reward_extend_weight reward_points_enabled reward_points_max
         reward_points_min reward_points_weight reward_traffic_enabled
-        reward_traffic_ratio reward_traffic_weight sudoku_difficulty
+        reward_traffic_ratio reward_traffic_weight riddle_duration_seconds
+        riddle_enabled riddle_max_attempts riddle_weight sudoku_difficulty
         sudoku_duration_seconds sudoku_enabled sudoku_max_winners
         sudoku_min_solve_seconds sudoku_weight trigger_probability
     """,
@@ -323,6 +330,9 @@ PUBLISHED_KEYS = {
         account_delete_grace_days account_renew_advance_days
         newcomer_wait_days request_expire_days verification_max_failures
         verification_timeout_minutes welcome_message_keep_minutes
+    """,
+    "riddle": """
+        custom disabled use_builtin
     """,
     "subtitle": """
         daily_mb daily_uploads formats

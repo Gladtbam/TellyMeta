@@ -1,6 +1,5 @@
 """小游戏奖励：任何名次都不能超出后台设置的范围。"""
 
-import json
 from datetime import timedelta
 from typing import Any
 
@@ -10,15 +9,12 @@ from sqlalchemy import select
 from core.database import async_session
 from core.time_utils import utc_now
 from models.orm import GameAwardRecord, GameRound, GameType, TelegramUser
-from repositories.config_repo import ConfigRepository
-from repositories.game_repo import GameRepository
-from services.game_service import GameService
 from services.games.common import RewardTier
 from services.games.rewards import GameRewards
 from services.reward_service import RewardOption
-from tests.support import AppEnv, login
+from tests.games import FIRST, SECOND, THIRD, Player, save_points_only
+from tests.support import AppEnv
 
-ADMIN, FIRST, SECOND, THIRD, FOURTH = 1, 11, 12, 13, 14
 RANKS: tuple[RewardTier, ...] = ("grand", "standard", "bronze", "participation")
 
 
@@ -70,73 +66,6 @@ def test_no_rank_exceeds_the_configured_traffic_and_days():
         return [option.traffic_pack_ratio or option.extend_days for option in options]
 
     assert [values(tier) for tier in RANKS] == [[0.2, 1], [0.2, 1], [0.15, 1], [0.1]]
-
-
-class Player:
-    """操作一局小游戏；随机积分固定取上限或下限。"""
-
-    def __init__(self, env: AppEnv, *, highest: bool) -> None:
-        self.env = env
-        self.highest = highest
-        self.now = utc_now()
-        self.round_id = 0
-
-    async def run(self, method: str, *args: Any, **kwargs: Any) -> Any:
-        async with async_session() as session:
-            service = GameService(
-                self.env.app,
-                session,
-                clock=lambda: self.now,
-                randint_fn=lambda low, high: high if self.highest else low,
-            )
-            return await getattr(service, method)(*args, **kwargs)
-
-    async def start(self, game: GameType) -> dict[str, Any]:
-        """开始一局并返回其内部状态，例如数独的答案。"""
-        started, message, round_obj = await self.run(
-            "start_round",
-            game,
-            trigger_source="manual",
-            topic_id=None,
-            triggered_by_user_id=ADMIN,
-        )
-        assert started, message
-        self.round_id = round_obj.id
-        return json.loads(round_obj.state_json)
-
-    async def say(self, user_id: int, text: str) -> None:
-        await self.run(
-            "handle_group_message",
-            user_id=user_id,
-            username=str(user_id),
-            text=text,
-            topic_id=None,
-            is_unscored=False,
-        )
-
-    async def awards(self) -> dict[int, int]:
-        async with async_session() as session:
-            records = await GameRepository(session).list_awards_for_round(self.round_id)
-            return {record.user_id: record.points_delta for record in records}
-
-
-async def save_points_only(api: Any, low: int, high: int) -> None:
-    """通过设置接口保存奖励范围，只发积分。"""
-    url, headers = "/api/settings/system/games", login(ADMIN)
-    body = (await api.get(url, headers=headers)).json()
-    body |= {"reward_points_min": low, "reward_points_max": high}
-    for kind in ("traffic", "extend", "code_signup", "code_renew"):
-        body[f"reward_{kind}_enabled"] = False
-    response = await api.post(url, json=body, headers=headers)
-    assert response.status_code == 200, response.text
-
-
-@pytest.fixture
-async def games(env: AppEnv, api: Any) -> AppEnv:
-    ConfigRepository.cache[ConfigRepository.KEY_ENABLE_CHAT_DROP_GAMES] = "true"
-    ConfigRepository.cache[ConfigRepository.KEY_ENABLE_POINTS] = "true"
-    await save_points_only(api, 5, 10)
-    return env
 
 
 @pytest.mark.parametrize(("highest", "expected"), [(True, 10), (False, 8)])

@@ -64,6 +64,7 @@ export default defineConfig({
           { text: '服务器设置', link: '/usage/servers' },
           { text: '小程序页面', link: '/usage/miniapp' },
           { text: '指令手册', link: '/usage/commands' },
+          { text: '小游戏', link: '/usage/games' },
           { text: '入群验证', link: '/usage/verification' },
           { text: '通知与告警', link: '/usage/notifications' },
           { text: '流量采集', link: '/usage/traffic' },

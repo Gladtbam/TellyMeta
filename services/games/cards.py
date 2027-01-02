@@ -13,19 +13,28 @@ from telethon import Button, errors
 from core.telegram_message import TelegramMessage
 from core.time_utils import format_local
 from models.orm import (
-    GameAwardClaimStatus,
     GameAwardRecord,
     GameRound,
     GameType,
 )
 from repositories.config_repo import ConfigRepository
-from services.games.common import (
-    build_sudoku_deep_link,
+from services.games.boss_rules import render_boss_card
+from services.games.card_parts import (
+    claim_buttons,
+    claim_note,
+    first_winner_line,
+    page_buttons,
+    ranked_award_lines,
+    ungranted_lines,
 )
+from services.games.memory_rules import render_memory_card
+from services.games.order_rules import render_order_card
+from services.games.posters import join_posters
 from services.games.quiz_media import (
     render_quiz_image,
 )
 from services.games.rewards import GameRewards
+from services.games.riddle_rules import render_riddle_card
 from services.games.sudoku_puzzle import (
     SUDOKU_DIFFICULTY_LABELS,
     render_sudoku_preview_image,
@@ -177,15 +186,24 @@ class GameCards(GameRewards):
             GameType.QUIZ: self._render_quiz_card,
             GameType.BOMB: self._render_bomb_card,
             GameType.SUDOKU: self._render_sudoku_card,
+            GameType.BOSS: render_boss_card,
+            GameType.RIDDLE: render_riddle_card,
+            GameType.ORDER: render_order_card,
+            GameType.MEMORY: render_memory_card,
         }[GameType(round_obj.game_type)]
         return render(round_obj, state, awards, ended_reason=ended_reason)
 
     async def _render_card_image(
         self, round_obj: GameRound, state: dict[str, Any]
     ) -> Any:
-        """生成进行中的卡片附带的图片：竞猜为当前阶段的模糊剧照，数独为题面。"""
+        """生成进行中的卡片附带的图片：竞猜为模糊剧照，数独为题面，排序为几张海报。"""
         if round_obj.game_type == GameType.SUDOKU:
             return await asyncio.to_thread(render_sudoku_preview_image, state["puzzle"])
+        if round_obj.game_type == GameType.ORDER:
+            posters = self.drop_state.posters.get(round_obj.id)
+            if not posters:
+                return None
+            return await asyncio.to_thread(join_posters, posters, "order.jpg")
         raw_image = self.drop_state.quiz_images.get(round_obj.id)
         if not raw_image:
             return None
@@ -195,43 +213,6 @@ class GameCards(GameRewards):
             raw_image,
             blur_radius=18.0 if stage == 1 else 7.0,
             filename=f"quiz_stage{stage}.jpg",
-        )
-
-    def _build_pending_claim_buttons(
-        self, awards: Sequence[GameAwardRecord]
-    ) -> list[list[Any]]:
-        """为本局中私聊失败的激活码获奖记录构造「补领激活码」内联按钮行。"""
-        rows: list[list[Any]] = []
-        for award in awards:
-            if (
-                award.claim_status == GameAwardClaimStatus.PENDING_CLAIM
-                and award.active_code_id is not None
-            ):
-                rows.append(
-                    [
-                        Button.inline(
-                            f"📩 补领激活码 (#{award.id})",
-                            data=f"game:claim:{award.id}".encode(),
-                        )
-                    ]
-                )
-        return rows
-
-    @staticmethod
-    def _format_pending_claim_note(award: GameAwardRecord) -> str:
-        """统一格式化私聊未送达激活码的补领提示尾巴。"""
-        if award.claim_status == GameAwardClaimStatus.PENDING_CLAIM:
-            return "（私聊未送达，请先私聊 Bot 发送 /start 后点下方按钮补领）"
-        return ""
-
-    @staticmethod
-    def _format_user_mentions(user_ids: Sequence[int], names: dict[str, str]) -> str:
-        """将用户 ID 列表格式化为经过 Markdown 安全转义的 Telegram 提及串。"""
-        return "、".join(
-            TelegramMessage.render_markdown(
-                t"[{names.get(str(uid)) or str(uid)}](tg://user?id={uid})"
-            )
-            for uid in user_ids
         )
 
     def _render_chest_card(
@@ -277,7 +258,7 @@ class GameCards(GameRewards):
             for idx, award in enumerate(awards, start=1):
                 uname = claimed_names.get(str(award.user_id)) or str(award.user_id)
                 crown = " 👑手气最佳" if award.id == best_award_id else ""
-                pending_note = self._format_pending_claim_note(award)
+                pending_note = claim_note(award)
                 lines.append(
                     TelegramMessage.render_markdown(
                         t"{idx}. [{uname}](tg://user?id={award.user_id}) — **{award.reward_summary}**{crown}{pending_note}"
@@ -296,7 +277,7 @@ class GameCards(GameRewards):
                     )
                 ]
             )
-        buttons.extend(self._build_pending_claim_buttons(awards))
+        buttons.extend(claim_buttons(awards))
         return "\n".join(lines), (buttons or None)
 
     def _render_quiz_card(
@@ -366,30 +347,9 @@ class GameCards(GameRewards):
                     TelegramMessage.render_markdown(t"正确答案：《**{title}**》")
                 )
             lines.append(TelegramMessage.render_markdown(t"{meta_line}"))
-            winner_uid = state.get("winner_user_id")
-            winner_name = state.get("winner_name") or (
-                str(winner_uid) if winner_uid else ""
-            )
-            if winner_uid:
-                if awards:
-                    award = awards[0]
-                    pending_note = self._format_pending_claim_note(award)
-                    lines.append(
-                        TelegramMessage.render_markdown(
-                            t"🏆 恭喜 [{winner_name}](tg://user?id={winner_uid}) 率先猜中，获得 **{award.reward_summary}**！{pending_note}"
-                        )
-                    )
-                else:
-                    no_reward_note = str(state.get("winner_no_reward_note") or "")
-                    lines.append(
-                        TelegramMessage.render_markdown(
-                            t"🏆 恭喜 [{winner_name}](tg://user?id={winner_uid}) 率先猜中！{no_reward_note}"
-                        )
-                    )
-            else:
-                lines.append("本局无人猜中，下次加油！")
+            lines.append(first_winner_line(state, awards, "猜中"))
 
-        buttons = self._build_pending_claim_buttons(awards) if ended_reason else []
+        buttons = claim_buttons(awards) if ended_reason else []
         return "\n".join(lines), (buttons or None)
 
     def _render_bomb_card(
@@ -448,37 +408,25 @@ class GameCards(GameRewards):
                     )
                 )
 
-            empty_pool_ids: list[int] = state.get("empty_pool_user_ids") or []
-            upstream_error_ids: list[int] = state.get("upstream_error_user_ids") or []
+            notes = ungranted_lines(state, names)
             if awards:
                 lines.append("")
                 lines.append("🏆 获奖名单：")
                 for award in awards:
                     uname = names.get(str(award.user_id)) or str(award.user_id)
                     role = "主奖" if award.rank == 1 else "参与奖"
-                    pending_note = self._format_pending_claim_note(award)
+                    pending_note = claim_note(award)
                     lines.append(
                         TelegramMessage.render_markdown(
                             t"- [{role}] [{uname}](tg://user?id={award.user_id}) — **{award.reward_summary}**{pending_note}"
                         )
                     )
-            elif not empty_pool_ids and not upstream_error_ids:
+            elif not notes:
                 lines.append("本局无获奖记录。")
 
-            # 若有胜者或参与者因个体奖池为空未获发奖，按 US #26 明确友好提示且不扣今日次数
-            if empty_pool_ids:
-                mentions = self._format_user_mentions(empty_pool_ids, names)
-                lines.append(
-                    f"ℹ️ {mentions} 当前暂无符合账号资格的可用奖励，本次不消耗今日获奖次数。"
-                )
-            # 若因上游媒体服务器异常导致发奖失败，按 US #31 明确区分故障提示而非误报无资格
-            if upstream_error_ids:
-                err_mentions = self._format_user_mentions(upstream_error_ids, names)
-                lines.append(
-                    f"⚠️ {err_mentions} 因媒体服务器暂时异常未能发奖，本次不消耗今日获奖次数。"
-                )
+            lines.extend(notes)
 
-        buttons = self._build_pending_claim_buttons(awards) if ended_reason else []
+        buttons = claim_buttons(awards) if ended_reason else []
         return "\n".join(lines), (buttons or None)
 
     def _render_sudoku_card(
@@ -513,26 +461,12 @@ class GameCards(GameRewards):
 
         if awards:
             lines.append("")
-            for award in awards:
-                uname = names.get(str(award.user_id)) or str(award.user_id)
-                sec_str = (
-                    f"（用时 {award.elapsed_seconds:.1f}s）"
-                    if award.elapsed_seconds is not None
-                    else ""
-                )
-                pending_note = self._format_pending_claim_note(award)
-                lines.append(
-                    TelegramMessage.render_markdown(
-                        t"第 {award.rank} 名：[{uname}](tg://user?id={award.user_id}){sec_str} — **{award.reward_summary}**{pending_note}"
-                    )
-                )
+            lines.extend(ranked_award_lines(awards, names))
         elif ended_reason is not None:
             lines.append("本局限时内无人解出，下次继续挑战！")
 
         buttons: list[list[Any]] = []
         if ended_reason is None:
-            deep_link = build_sudoku_deep_link(round_obj.id)
-            if deep_link:
-                buttons.append([Button.url("🧩 打开小程序解题", deep_link)])
-        buttons.extend(self._build_pending_claim_buttons(awards))
+            buttons.extend(page_buttons(round_obj, "🧩 打开小程序解题"))
+        buttons.extend(claim_buttons(awards))
         return "\n".join(lines), (buttons or None)

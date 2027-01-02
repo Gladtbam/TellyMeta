@@ -23,13 +23,6 @@ from services.group_members import display_name_or_id, find_reward_refusal
 
 settings = get_settings()
 
-_DROP_GAME_MAP: dict[str, GameType] = {
-    "chest": GameType.CHEST,
-    "quiz": GameType.QUIZ,
-    "bomb": GameType.BOMB,
-    "sudoku": GameType.SUDOKU,
-}
-
 
 @TelethonClientWarper.handler(
     events.NewMessage(pattern=command_pattern("drop"), incoming=True)
@@ -39,7 +32,7 @@ _DROP_GAME_MAP: dict[str, GameType] = {
 async def drop_command_handler(
     app: FastAPI, event: events.NewMessage.Event, session: AsyncSession
 ) -> None:
-    """管理员手动开局或取消当前游戏局指令（``/drop [chest|quiz|bomb|sudoku|cancel]``）。"""
+    """管理员手动开局或取消当前游戏局指令（``/drop``，可加玩法名称或 ``cancel``）。"""
     if not ConfigRepository.is_chat_drop_games_enabled():
         await safe_reply(event, "聊天掉落与限时小游戏功能未开启，请先在后台启用。")
         return
@@ -56,7 +49,7 @@ async def drop_command_handler(
         await safe_reply(event, msg)
         return
 
-    requested_type = _DROP_GAME_MAP[raw_arg] if raw_arg else None
+    requested_type = GameType(raw_arg) if raw_arg else None
     topic_id = extract_message_topic_id(event.message)
     ok, msg, _ = await game_service.start_round(
         requested_type,
@@ -92,6 +85,30 @@ async def chest_claim_callback_handler(
         )
     with contextlib.suppress(errors.RPCError):
         await event.answer(toast, alert=not ok)
+
+
+@TelethonClientWarper.handler(events.CallbackQuery(pattern=rb"^game:boss:(\d+)$"))
+@provide_db_session
+async def boss_attack_callback_handler(
+    app: FastAPI, event: events.CallbackQuery.Event, session: AsyncSession
+) -> None:
+    """处理「全群打 Boss」的攻击按钮。"""
+    clicked_at = time.monotonic()
+    round_id = int(event.pattern_match.group(1))  # type: ignore[union-attr]
+    user_id = int(event.sender_id or 0)
+    if refusal := await find_reward_refusal(app, user_id):
+        await event.answer(refusal, alert=True)
+        return
+    username = await display_name_or_id(app.state.telethon_client, user_id)
+    result = await GameService(app, session).handle_boss_attack(
+        round_id, user_id, username
+    )
+    if result.is_hit:
+        get_behavior_watch(app).note_claim(
+            f"game:{round_id}", user_id, clicked_at=clicked_at
+        )
+    with contextlib.suppress(errors.RPCError):
+        await event.answer(result.message, alert=result.is_notice)
 
 
 @TelethonClientWarper.handler(events.CallbackQuery(pattern=rb"^game:claim:(\d+)$"))

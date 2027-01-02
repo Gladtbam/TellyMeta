@@ -1,4 +1,4 @@
-"""让进行中的小游戏卡片跟随聊天，不被新消息刷走。"""
+"""在后台移动与更新进行中的小游戏卡片。"""
 
 from __future__ import annotations
 
@@ -16,6 +16,8 @@ from services.games.rounds import GameRounds
 
 # 两次移动至少间隔多久；聊天很快时也不会频繁重发，同时避免触发 Telegram 的限流
 _MOVE_INTERVAL_SECONDS = 15.0
+# 很多人同时点击时，卡片最快多久更新一次，避免触发 Telegram 的限流
+_REFRESH_INTERVAL_SECONDS = 3.0
 
 
 def follow_chat(app: FastAPI, topic_id: int | None) -> None:
@@ -46,3 +48,25 @@ async def _move_card(app: FastAPI, state: ChatDropState) -> None:
         logger.exception("移动小游戏卡片失败")
     finally:
         state.is_card_moving = False
+
+
+def refresh_card_soon(app: FastAPI, round_id: int) -> None:
+    """进度有变化时在后台更新卡片；短时间内的多次变化合并为一次，最后一次也不会漏掉。"""
+    state = get_or_create_chat_drop_state(app)
+    if not state.is_card_refreshing:
+        state.is_card_refreshing = True
+        create_background_task(_refresh_card(app, state, round_id))
+
+
+async def _refresh_card(app: FastAPI, state: ChatDropState, round_id: int) -> None:
+    next_edit_at = (
+        state.last_card_edit_at.get(round_id, 0.0) + _REFRESH_INTERVAL_SECONDS
+    )
+    await asyncio.sleep(max(0.0, next_edit_at - time.monotonic()))
+    # 先清除标记：更新期间的变化要再更新一次
+    state.is_card_refreshing = False
+    try:
+        async with async_session() as session:
+            await GameRounds(app, session).refresh_card()
+    except Exception:  # pylint: disable=broad-exception-caught
+        logger.exception("更新小游戏卡片失败")

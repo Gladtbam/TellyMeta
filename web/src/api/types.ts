@@ -10,6 +10,10 @@ export type NotificationPreferences = Schemas['UserNotificationPreferencesDto']
 export type OpsAlertLog = Schemas['OpsAlertLogDto']
 export type MediaItem = Schemas['MediaItemDto']
 export type SudokuRound = Schemas['SudokuRoundViewDto']
+/** 各玩法页面共有的内容。 */
+export type GameRound = Omit<SudokuRound, 'difficulty' | 'difficulty_label' | 'puzzle'>
+export type OrderRound = Schemas['OrderRoundViewDto']
+export type MemoryRound = Schemas['MemoryRoundViewDto']
 export type LeaderboardBoard = NonNullable<UserInfo['leaderboards']>[number]
 export type LeaderboardPeriod = NonNullable<
   NonNullable<paths['/api/miniapp/leaderboards/{board}']['get']['parameters']['query']>['period']

@@ -29,9 +29,9 @@ from repositories.config_repo import ConfigRepository
 from services.game_service import GameService
 from services.games import follow
 from services.games.common import get_or_create_chat_drop_state
+from tests.games import add_library
 from tests.support import AppEnv, login, wait_until
 from tests.test_group_filter import ADMIN, LINKED, MEMBER, OTHER, Group
-from tests.test_quiz import Shelf
 
 FOLLOW = 5
 
@@ -160,14 +160,14 @@ async def room(
     await env.settle()
 
 
-async def add_quiz(room: Room) -> None:
-    server_id = await room.env.add_server(name="Emby")
-    shelf = Shelf(server_id, "emby", 电影=["流浪地球"])
+async def add_films(room: Room, films: int | list[str]) -> None:
+    shelf = await add_library(room.env, 电影=films)
     image = Image.effect_noise((200, 120), 90).convert("RGB")
     buffer = io.BytesIO()
     image.save(buffer, "JPEG")
-    shelf.client.get_item_image = AsyncMock(return_value=buffer.getvalue())  # type: ignore[method-assign]
-    room.env.app.state.media_clients[server_id] = shelf.client
+    shelf.images = {
+        str(film["Id"]): buffer.getvalue() for film in shelf.libraries["电影"]
+    }
 
 
 # ------------------------------------------------------------------ 进行中
@@ -175,7 +175,7 @@ async def add_quiz(room: Room) -> None:
 
 @pytest.mark.parametrize("game", list(GameType))
 async def test_card_moves_below_the_chat(room: Room, game: GameType):
-    await add_quiz(room)
+    await add_films(room, 10)
     await room.start(game)
     first = dict(room.cards.only)
     assert not first.get("silent")
@@ -188,7 +188,8 @@ async def test_card_moves_below_the_chat(room: Room, game: GameType):
     moved = room.cards.only
     assert moved.pop("silent") is True, "移动时不能再次提醒成员"
     assert moved == first, "文字、按钮和图片都不变"
-    assert (moved["image"] is not None) == (game in {GameType.QUIZ, GameType.SUDOKU})
+    has_image = game in {GameType.QUIZ, GameType.SUDOKU, GameType.ORDER}
+    assert (moved["image"] is not None) == has_image
 
     await room.chat()
     await room.chat()
@@ -313,13 +314,13 @@ async def test_result_appears_below_the_chat(room: Room):
 
 
 async def test_quiz_clues_and_answer_appear_below_the_chat(room: Room):
-    await add_quiz(room)
+    await add_films(room, ["流浪地球"])
     ConfigRepository.cache["game:quiz_max_attempts"] = "50"  # 竞猜时聊天也算作答
     round_obj = await room.start(GameType.QUIZ)
     images = [room.cards.only["image"]]
     for stage in (2, 3):
         await room.chat(4)
-        await room.service("advance_quiz_stage", round_obj.id, stage)
+        await room.service("advance_stage", round_obj.id, stage)
         assert len(room.cards.sent) == stage
         images.append(room.cards.only["image"])
     await room.chat(3)
@@ -335,11 +336,11 @@ async def test_quiz_clues_and_answer_appear_below_the_chat(room: Room):
 
 
 async def test_quiz_clues_are_updated_in_place_when_visible(room: Room):
-    await add_quiz(room)
+    await add_films(room, ["流浪地球"])
     round_obj = await room.start(GameType.QUIZ)
     before = sharpness(room.cards.only["image"])
-    await room.service("advance_quiz_stage", round_obj.id, 2)
-    await room.service("advance_quiz_stage", round_obj.id, 3)
+    await room.service("advance_stage", round_obj.id, 2)
+    await room.service("advance_stage", round_obj.id, 3)
     assert len(room.cards.sent) == 1 and room.cards.edits == 2
     assert sharpness(room.cards.only["image"]) > before
 
@@ -357,7 +358,7 @@ async def test_sudoku_result_keeps_the_picture(room: Room):
 
 @pytest.mark.parametrize("error", [ChatWriteForbiddenError(None), ConnectionError()])
 async def test_card_stays_when_it_cannot_be_resent(room: Room, error: Exception):
-    await add_quiz(room)
+    await add_films(room, ["流浪地球"])
     await room.start(GameType.QUIZ)
     room.cards.send_error = error
     await room.chat()

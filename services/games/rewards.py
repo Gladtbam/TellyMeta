@@ -26,9 +26,10 @@ from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
 from services.games.common import (
     GAME_TYPE_LABELS,
+    PAGE_GAMES,
     RewardTier,
     get_or_create_chat_drop_state,
-    is_sudoku_webapp_configured,
+    is_webapp_configured,
     parse_json_dict,
 )
 from services.notification_service import NotificationService
@@ -181,15 +182,15 @@ class GameRewards:
     def _list_eligible_game_candidates(
         cfg: dict[str, Any], *, webapp_ready: bool
     ) -> list[tuple[GameType, int]]:
-        """按配置开关、权重与数独 WebApp 前置依赖返回当前可用玩法及权重列表。"""
+        """按配置开关、权重与是否配置了小程序返回当前可用玩法及权重列表。"""
         candidates: list[tuple[GameType, int]] = []
-        for gtype in (GameType.CHEST, GameType.QUIZ, GameType.BOMB, GameType.SUDOKU):
+        for gtype in GameType:
             if not cfg.get(f"{gtype.value}_enabled", False):
                 continue
             weight = int(cfg.get(f"{gtype.value}_weight", 0))
             if weight <= 0:
                 continue
-            if gtype == GameType.SUDOKU and not webapp_ready:
+            if gtype in PAGE_GAMES and not webapp_ready:
                 continue
             candidates.append((gtype, weight))
         return candidates
@@ -239,7 +240,7 @@ class GameRewards:
         master_enabled = bool(resolved_cfg["enable_chat_drop_games"])
         points_master = self.config_repo.is_points_enabled()
         traffic_master = self.config_repo.is_traffic_enabled()
-        webapp_ready = is_sudoku_webapp_configured()
+        webapp_ready = is_webapp_configured()
 
         standard_options = self.build_reward_options(resolved_cfg, tier="standard")
         has_any_reward = await self.reward_service.has_any_system_reward_available(
@@ -270,7 +271,7 @@ class GameRewards:
             "has_any_reward": has_any_reward,
             "points_master_enabled": points_master,
             "traffic_master_enabled": traffic_master,
-            "sudoku_webapp_configured": webapp_ready,
+            "webapp_configured": webapp_ready,
             "playable_games": playable_games,
         }
 

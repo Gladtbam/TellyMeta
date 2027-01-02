@@ -20,6 +20,7 @@ from core.database import get_db
 from core.telegram_manager import TelethonClientWarper
 from core.time_utils import get_configured_timezone
 from models.blind_boxes import BlindBoxConfigDto, BoxValuesDto
+from models.games import RiddleBankResponse, RiddleBankUpdateDto, RiddleDto
 from models.giveaways import GiveawayConfigDto
 from models.schemas import (
     AdminDto,
@@ -52,6 +53,7 @@ from routes.auth import validate_admin_access
 from routes.dependencies import Settings, get_telethon_client
 from routes.responses import to_response
 from services.game_service import GameService
+from services.games.riddle_rules import list_builtin_riddles
 from services.giveaways.blind_boxes import BlindBoxService
 from services.human_check import HumanCheck
 from services.job_schedule import preview_crontab
@@ -164,6 +166,33 @@ async def update_chat_drop_games_config_endpoint(
     """更新聊天掉落与限时小游戏全量配置并即时刷新内存配置缓存。"""
     result = await service.update_chat_drop_games_config(payload)
     return to_response(result, key="chat_drop_games_config")
+
+
+@router.get(
+    "/system/riddles",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=RiddleBankResponse,
+)
+async def get_riddle_bank_endpoint() -> RiddleBankResponse:
+    """脑筋急转弯的题库设置，以及全部自带题。"""
+    config = ConfigRepository.get_riddles_config()
+    return RiddleBankResponse(
+        use_builtin=config["riddle_use_builtin"],
+        custom=config["riddle_custom"],
+        disabled=config["riddle_disabled"].splitlines(),
+        builtin=[RiddleDto(**riddle._asdict()) for riddle in list_builtin_riddles()],
+    )
+
+
+@router.post(
+    "/system/riddles",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=ToggleResponse,
+)
+async def update_riddle_bank_endpoint(payload: RiddleBankUpdateDto, service: Settings):
+    """保存脑筋急转弯的题库设置。"""
+    result = await service.update_riddle_bank(payload)
+    return to_response(result, key="riddles")
 
 
 @router.get(

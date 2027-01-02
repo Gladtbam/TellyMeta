@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Literal
 
 from loguru import logger
 
@@ -15,136 +15,39 @@ from models.orm import (
 )
 from repositories.config_repo import ConfigRepository
 from services.behavior_watch import get_behavior_watch
+from services.games.answers import AnswerGames
 from services.games.bomb import BombGame
+from services.games.boss import BossGame
 from services.games.chest import ChestGame
 from services.games.common import (
     GAME_TYPE_LABELS,
-    is_sudoku_webapp_configured,
-    parse_json_dict,
+    PAGE_GAMES,
+    is_webapp_configured,
 )
-from services.games.quiz import QuizGame
-from services.games.quiz_media import (
-    RECENT_QUIZ_LIMIT,
-    build_title_mask_hint,
-    mask_overview,
-    pick_quiz_media_candidate,
-)
+from services.games.memory import MemoryGame
+from services.games.order import OrderGame
+from services.games.setup import PreparedRound, RoundSetup
 from services.games.sudoku import SudokuGame
-from services.games.sudoku_puzzle import generate_unique_sudoku
 
 
-class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
+class GameService(
+    RoundSetup,
+    ChestGame,
+    AnswerGames,
+    BombGame,
+    BossGame,
+    SudokuGame,
+    OrderGame,
+    MemoryGame,
+):
     """聊天掉落驱动的限时小游戏统一编排服务。
 
     职责边界：
     - 管理单群单局互斥、话题作用域隔离、内存掉落计数与防刷屏过滤；
     - 统一调用 ``CommunityRewardService`` 执行四类真实资产资格过滤与发放，
       并遵守 ADR-0004（独立于积分总开关）与 ADR-0005（激活码脱敏 + 限时私聊补领）；
-    - 为各玩法（开宝箱、影视片库竞猜、数字炸弹、数独）提供统一的开局、卡片节流编辑、
-      超时结榜与启动恢复收口能力。
+    - 为各玩法提供统一的开局、卡片节流编辑、超时结榜与启动恢复收口能力。
     """
-
-    async def _prepare_round_payload(
-        self,
-        game_type: GameType,
-        cfg: dict[str, Any],
-    ) -> tuple[dict[str, Any], int, bytes | None] | None:
-        """为指定玩法准备初始状态字典、超时秒数及竞猜的原图；返回 ``None`` 表示需回退其他玩法。"""
-        if game_type == GameType.CHEST:
-            return (
-                {
-                    "total_slots": max(1, int(cfg["chest_slots"])),
-                    "winner_names": {},
-                },
-                max(15, int(cfg["chest_duration_seconds"])),
-                None,
-            )
-        if game_type == GameType.QUIZ:
-            media_clients: dict[int, Any] = (
-                getattr(getattr(self.app, "state", None), "media_clients", None) or {}
-            )
-            tmdb_client = getattr(getattr(self.app, "state", None), "tmdb_client", None)
-            servers = await self.server_repo.get_all_enabled()
-            recent = await self.game_repo.list_recent_states(
-                GameType.QUIZ, RECENT_QUIZ_LIMIT
-            )
-            candidate = await pick_quiz_media_candidate(
-                servers=servers,
-                media_clients=media_clients,
-                allowed_server_ids=cfg.get("quiz_server_ids") or [],
-                tmdb_client=tmdb_client,
-                recent_titles=[
-                    parse_json_dict(state).get("accepted_titles") or []
-                    for state in recent
-                ],
-            )
-            if candidate is None:
-                return None
-            state: dict[str, Any] = {
-                "server_id": candidate.server_id,
-                "server_name": candidate.server_name,
-                "item_id": candidate.item_id,
-                "title": candidate.title,
-                "original_title": candidate.original_title,
-                "accepted_titles": candidate.accepted_titles,
-                "media_type_label": candidate.media_type_label,
-                "year": candidate.year,
-                "genres": candidate.genres,
-                "masked_overview": mask_overview(
-                    candidate.overview, candidate.accepted_titles
-                ),
-                "people": candidate.people,
-                "title_hint": build_title_mask_hint(candidate.title),
-                "stage": 1,
-                "max_attempts": max(1, int(cfg.get("quiz_max_attempts", 5))),
-                "attempts": {},
-            }
-            return (
-                state,
-                max(30, int(cfg["quiz_duration_seconds"])),
-                candidate.image_bytes,
-            )
-        if game_type == GameType.BOMB:
-            max_num = max(10, int(cfg.get("bomb_max_number", 100)))
-            bomb_num = self.randint_fn(1, max_num)
-            return (
-                {
-                    "low": 1,
-                    "high": max_num,
-                    "bomb": bomb_num,
-                    "safe_count": 0,
-                    "last_guesser_id": None,
-                    "safe_participant_ids": [],
-                    "participant_names": {},
-                    "recent_logs": [],
-                    "participation_reward": bool(
-                        cfg.get("bomb_participation_reward", True)
-                    ),
-                },
-                max(20, int(cfg.get("bomb_duration_seconds", 120))),
-                None,
-            )
-        if game_type == GameType.SUDOKU:
-            if not is_sudoku_webapp_configured():
-                return None
-            difficulty = str(cfg.get("sudoku_difficulty") or "easy")
-            generated = generate_unique_sudoku(difficulty=difficulty)
-            return (
-                {
-                    "puzzle": generated.puzzle,
-                    "solution": generated.solution,
-                    "difficulty": generated.difficulty,
-                    "max_winners": max(1, int(cfg.get("sudoku_max_winners", 3))),
-                    "min_solve_seconds": max(
-                        1, int(cfg.get("sudoku_min_solve_seconds", 8))
-                    ),
-                    "winner_names": {},
-                    "first_viewed_at": {},
-                },
-                max(60, int(cfg.get("sudoku_duration_seconds", 300))),
-                None,
-            )
-        return None
 
     async def start_round(
         self,
@@ -198,13 +101,13 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
                     None,
                 )
 
-            webapp_ready = is_sudoku_webapp_configured()
+            webapp_ready = is_webapp_configured()
             candidates: list[tuple[GameType, int]] = []
             if requested_type is not None:
-                if requested_type == GameType.SUDOKU and not webapp_ready:
+                if requested_type in PAGE_GAMES and not webapp_ready:
                     return (
                         False,
-                        "当前站点未配置 telegram_webapp_url，数独玩法已自动禁用。",
+                        f"当前站点未配置 telegram_webapp_url，玩法「{GAME_TYPE_LABELS[requested_type]}」已自动禁用。",
                         None,
                     )
                 if not cfg.get(f"{requested_type.value}_enabled", False):
@@ -223,9 +126,7 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
                 return False, "当前没有可用的已启用玩法。", None
 
             chosen_type: GameType | None = None
-            prepared_state: dict[str, Any] | None = None
-            quiz_image: bytes | None = None
-            duration_seconds = 60
+            prepared: PreparedRound | None = None
 
             # 若某个玩法准备阶段失败（如猜片无可用片源），从候选中移除并回退尝试其他已启用玩法
             remaining = list(candidates)
@@ -234,40 +135,44 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
                     remaining, [item[1] for item in remaining]
                 )[0]
                 remaining = [item for item in remaining if item[0] != picked_type]
-                prepared = await self._prepare_round_payload(picked_type, cfg)
+                prepared = await self._prepare_round(picked_type, cfg)
                 if prepared is not None:
                     chosen_type = picked_type
-                    prepared_state, duration_seconds, quiz_image = prepared
                     break
 
-            if chosen_type is None or prepared_state is None:
+            if chosen_type is None or prepared is None:
                 return False, "所有已启用玩法均暂不可用，本次开局已跳过。", None
 
             now = self.clock()
+            duration_seconds: int = cfg[f"{chosen_type.value}_duration_seconds"]
             expires_at = now + timedelta(seconds=duration_seconds)
             round_obj = await self.game_repo.create_round(
                 game_type=chosen_type.value,
                 trigger_source=trigger_source,
                 chat_id=chat_id,
                 topic_id=topic_id,
-                state_json=json.dumps(prepared_state, ensure_ascii=False),
+                state_json=json.dumps(prepared.state, ensure_ascii=False),
                 config_snapshot_json=json.dumps(cfg, ensure_ascii=False),
                 triggered_by_user_id=triggered_by_user_id,
                 started_at=now,
                 expires_at=expires_at,
             )
             self.drop_state.has_active_round = True
-            if quiz_image is not None:
-                self.drop_state.quiz_images[round_obj.id] = quiz_image
+            if prepared.quiz_image is not None:
+                self.drop_state.quiz_images[round_obj.id] = prepared.quiz_image
+            self.drop_state.memory_boards.clear()
+            self.drop_state.posters.clear()
+            if prepared.posters:
+                self.drop_state.posters[round_obj.id] = list(prepared.posters)
             # 先登记超时任务再发卡片，保证发送阶段出错时本局仍会按时收口
             self._schedule_timeout_job(round_obj)
             try:
-                text, buttons = self._render_card(round_obj, prepared_state, [])
+                text, buttons = self._render_card(round_obj, prepared.state, [])
                 await self._send_or_edit_card(
                     round_obj,
                     text,
                     buttons=buttons,
-                    file=await self._render_card_image(round_obj, prepared_state),
+                    file=await self._render_card_image(round_obj, prepared.state),
                 )
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 logger.exception("发送游戏局 {} 开局卡片失败，已取消本局", round_obj.id)
@@ -275,8 +180,7 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
                 return False, f"开局卡片发送失败，本局已取消：{exc}", None
             get_behavior_watch(self.app).mark_shown(f"game:{round_obj.id}")
             await self.game_repo.save_round(round_obj)
-            if chosen_type == GameType.QUIZ:
-                self._schedule_quiz_stage_jobs(round_obj, duration_seconds)
+            self._schedule_stage_jobs(round_obj, duration_seconds)
             bucket = self.drop_state.get_topic_bucket(topic_id)
             bucket.last_triggered_at = now
             # 仅重置当前开局所在话题（含 General 话题 None），绝不误清其他话题已累计进度
@@ -387,8 +291,8 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
         text: str,
     ) -> str | None:
         """将同话题群消息分发给当前进行中游戏局的玩法处理器。"""
-        if round_obj.game_type == GameType.QUIZ:
-            return await self._handle_quiz_guess(
+        if round_obj.game_type in (GameType.QUIZ, GameType.RIDDLE):
+            return await self._handle_answer(
                 round_obj.id, user_id=user_id, username=username, text=text
             )
         if round_obj.game_type == GameType.BOMB:
