@@ -39,8 +39,12 @@ RAW_SQL_ALLOWED = {
 }
 
 
-# 可以直接使用标准库随机数的模块：随机源自身，以及需要固定种子的验证码选项
-RANDOM_ALLOWED = {"core.randomness", "services.verification_service"}
+# 可以直接使用标准库随机数的模块：随机源自身，以及需要固定种子的验证码图片与选项
+RANDOM_ALLOWED = {
+    "core.randomness",
+    "services.captcha",
+    "services.verification_service",
+}
 
 
 def _module_name(path: Path) -> str:

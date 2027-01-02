@@ -31,6 +31,7 @@ from services.accounts.media_name import (
     normalize_media_name,
 )
 from services.accounts.permissions import AccountPermissions
+from services.human_check import HumanCheck
 from services.job_schedule import schedule_account_lifecycle_jobs
 from services.notification_renderer import (
     EffectiveEconomyContext,
@@ -60,6 +61,7 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
         *,
         emit_receipt: bool = True,
         verification_input: str = "",
+        human_check_token: str = "",
     ) -> Result:
         """在指定服务器上注册新媒体账号，按服务器注册模式扣费或落库并调度生命周期任务。
 
@@ -70,6 +72,7 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
             skip_checks (bool): 是否跳过注册模式及余额前置校验（激活码注册时为 ``True``）。
             emit_receipt (bool): 是否通过统一通知管线发射脱敏自助注册回执（同步敏感弹窗通道调用时可置 ``False``）。
             verification_input (str): 外部验证模式下用户填写的验证码或链接。
+            human_check_token (str): 开放注册时，在小程序中完成真人验证取得的令牌。
 
         Returns:
             注册结果 ``Result``（成功时包含外部账号初始密码提示）；没有填写用户名时
@@ -110,6 +113,7 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
                     skip_checks,
                     emit_receipt=emit_receipt,
                     verification_input=verification_input,
+                    human_check_token=human_check_token,
                 )
 
     async def _register(
@@ -122,19 +126,19 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
         *,
         emit_receipt: bool,
         verification_input: str,
+        human_check_token: str,
     ) -> Result:
         server_id = server.id
-        if not skip_checks and server.registration_mode == RegistrationMode.CLOSE:
+        mode = server.registration_mode
+        if not skip_checks and mode == RegistrationMode.CLOSE:
             return Result(False, "该服务器当前未开放注册。")
         # 先确认用户名可用，再扣除积分、名额或占用验证码
-        try:
-            is_taken = await self._find_media_id(media_service, media_name) is not None
-        except HTTPError, ValueError:
-            return Result(False, "暂时无法连接媒体服务器，请稍后重试。")
-        if is_taken:
-            return Result(False, f"用户名 {media_name} 已被使用，请换一个。")
-
-        mode = server.registration_mode
+        if refusal := await self._find_name_refusal(media_service, media_name):
+            return Result(False, refusal)
+        # 令牌只能使用一次，因此放在其他不会改变状态的检查之后
+        check = None if skip_checks else HumanCheck.for_signup(mode)
+        if check and (refusal := await check.find_refusal(human_check_token)):
+            return Result(False, refusal)
         server_name = server.name
         reserved_score = 0
         reserved_count = False
@@ -311,6 +315,16 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
             请尽快登录并修改密码，祝您观影愉快！
         """),
         )
+
+    async def _find_name_refusal(
+        self, media_service: MediaService, media_name: str
+    ) -> str | None:
+        """返回不能使用该用户名注册的原因。"""
+        try:
+            is_taken = await self._find_media_id(media_service, media_name) is not None
+        except HTTPError, ValueError:
+            return "暂时无法连接媒体服务器，请稍后重试。"
+        return f"用户名 {media_name} 已被使用，请换一个。" if is_taken else None
 
     async def _close_registration(
         self, server_id: int, reason: Literal["count_exhausted", "time_expired"]

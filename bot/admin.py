@@ -21,6 +21,7 @@ from models.events import (
 from repositories.config_repo import ConfigRepository
 from repositories.notification_repo import NotificationRouteRepository
 from repositories.server_repo import ServerRepository
+from services.app_links import user_card_url
 from services.bot_commands import command_pattern
 from services.notification_service import NotificationService
 from services.score_service import ScoreService, build_score_settlement_payload
@@ -77,12 +78,8 @@ async def info_handler(
             return
 
         # 群组中通过主 Mini App startapp 深链按钮直接在群内弹出 Mini App（需在 @BotFather 配置 Main Mini App）
-        clean_bot_name = settings.telegram_bot_name.lstrip("@")
-        if clean_bot_name:
-            startapp_url = (
-                f"https://t.me/{clean_bot_name}?startapp=user_info_{target_user_id}"
-            )
-            group_buttons = [[Button.url("👤 查看用户卡片", startapp_url)]]
+        if url := user_card_url(target_user_id):
+            group_buttons = [[Button.url("👤 查看用户卡片", url)]]
             await safe_reply(
                 event,
                 TelegramMessage.render_markdown(t"""\

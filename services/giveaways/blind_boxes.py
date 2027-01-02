@@ -62,6 +62,7 @@ from services.giveaways.prizes import (
     read_code,
     render_code,
 )
+from services.group_members import find_reward_refusal
 from services.notification_renderer import (
     ExternalServerErrorPayload,
     SelfActionReceiptPayload,
@@ -201,6 +202,10 @@ class BlindBoxService:
         """在群里发出一个待打开的盲盒，此时不扣积分；不能请求时返回原因。"""
         config = await self.read_config()
         if refusal := await self._find_refusal(user_id, config):
+            return refusal
+        # 查询 Telegram 期间不占用数据库连接
+        await self.session.commit()
+        if refusal := await find_reward_refusal(self.app, user_id):
             return refusal
         now = utc_now()
         if await self.repo.has_waiting(user_id, now - _OPEN_WITHIN):

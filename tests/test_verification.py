@@ -1,6 +1,7 @@
 """入群验证与群内禁言。"""
 
 from datetime import datetime, timedelta
+from random import Random
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -28,7 +29,7 @@ from core.time_utils import utc_now
 from repositories.config_repo import ConfigRepository
 from repositories.verification_repo import VerificationRepository
 from services import verification_service
-from services.captcha import generate_captcha
+from services.captcha import draw_captcha
 from services.verification_service import (
     VerificationService,
     kick_unverified_user,
@@ -262,9 +263,9 @@ async def test_opening_the_bot_twice_keeps_the_answer(env: AppEnv, group: Group)
     assert await answer(env, first)
 
 
-@pytest.mark.parametrize("expected", [0, 7, 2500])
-def test_captcha_for_existing_answer(expected: int):
-    assert generate_captcha(expected)[0] == str(expected)
+@pytest.mark.parametrize("answer", [0, 7, 2500])
+def test_answers_from_older_versions_can_still_be_drawn(answer: int):
+    assert draw_captcha(answer, Random(1)).getvalue().startswith(b"\x89PNG")
 
 
 async def test_member_is_told_even_if_mute_fails(env: AppEnv, group: Group):
@@ -412,7 +413,7 @@ async def test_failing_leaves_nothing_in_the_group(
     elif ending == "timeout":
         assert await kick_unverified_user(MEMBER)
         explanation = [
-            "您未能完成入群验证，已被移出群组。请重新加入群组后再试，还有 2 次机会。"
+            "您未在时限内完成验证，已被移出群组。请重新加入群组后再试，还有 2 次机会。"
         ]
     elif ending == "left":
         await leave(env)
@@ -435,7 +436,9 @@ async def test_opening_the_bot_twice_shows_one_captcha(env: AppEnv, group: Group
     await join(env)
     await open_bot(env)
     await open_bot(env)
-    assert group.left_in(MEMBER) == ["欢迎！请在入群后 **5 分钟内**选择下方正确答案："]
+    assert group.left_in(MEMBER) == [
+        "欢迎！请在入群后 **5 分钟内**算出图中算式的结果，选择正确答案："
+    ]
 
 
 async def test_rejoining_removes_the_previous_prompt(env: AppEnv, group: Group):
@@ -601,7 +604,7 @@ async def test_reopening_never_reveals_the_answer(
             # 同时打开两次时，后生成的答案不能覆盖已经显示的
             assert await repo.set_answer(MEMBER, "99") == str(value)
         first = await read_options()
-        assert len(set(first)) == 4
+        assert len(set(first)) == 9
         assert all(int(option) >= 0 for option in first), "按钮不支持负数"
         for _ in range(5):
             assert await read_options() == first

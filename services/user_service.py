@@ -39,6 +39,7 @@ from repositories.config_repo import ConfigRepository
 from repositories.media_repo import MediaRepository
 from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
+from services.behavior_watch import get_behavior_watch
 from services.external_accounts import delete_external_account
 from services.group_members import resolve_tg_display_name
 from services.job_schedule import (
@@ -142,6 +143,7 @@ class UserService:
             is_consecutive=is_consecutive,
         ):
             return self._already_checked_in(user_id)
+        get_behavior_watch(self.app).note_checkin(user_id)
 
         if not is_lucky:
             checkin_min = int(points_cfg["points_checkin_min"])

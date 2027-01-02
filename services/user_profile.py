@@ -50,6 +50,7 @@ from repositories.verification_repo import VerificationRepository
 from services.accounts.moderation import AccountModeration
 from services.giveaways.blind_boxes import BlindBoxService
 from services.giveaways.red_packets import RedPacketService
+from services.human_check import HumanCheck
 from services.leaderboard_service import LeaderboardService
 from services.watch_time.renewal import evaluate_watch_time_renewal
 
@@ -287,6 +288,7 @@ def _describe_available_server(
         server.registration_mode == RegistrationMode.DEFAULT
         and economy.switches["enable_points_register"]
     )
+    human_check = HumanCheck.for_signup(server.registration_mode)
     return AvailableServerDto(
         server_id=server.id,
         server_name=server.name,
@@ -301,6 +303,7 @@ def _describe_available_server(
         has_external_verification=(
             server.registration_mode == RegistrationMode.EXTERNAL
         ),
+        human_check_site_key=human_check.site_key if human_check else "",
         requires_points=requires_points,
         points_cost=economy.price("register") if requires_points else 0,
         base_points_cost=economy.base_score if requires_points else 0,

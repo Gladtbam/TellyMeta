@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import FastAPI
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
-from telethon import errors, events, utils
+from telethon import Button, errors, events, utils
 from telethon.tl.types import (
     ChannelParticipantBanned,
     ChatInvitePublicJoinRequests,
@@ -16,10 +16,12 @@ from telethon.tl.types import (
     UpdateChannelParticipant,
 )
 
-from bot.decorators import provide_db_session
+from bot.decorators import provide_db_session, require_admin
+from bot.utils import append_outcome
 from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper, is_in_chat, is_muted
 from repositories.config_repo import ConfigRepository
+from services.app_links import user_card_url
 from services.group_members import display_name_or_id
 from services.notification_renderer import MemberLeftCleanupAuditPayload
 from services.notification_service import emit_notification_safely
@@ -272,3 +274,60 @@ async def _handle_leave(
         source_key=f"member_left:{user_id}",
         session=session,
     )
+
+
+@TelethonClientWarper.handler(
+    events.CallbackQuery(pattern=rb"^join_(pass|deny|ban)_(\d{1,19})$")
+)
+@provide_db_session
+@require_admin
+async def join_review_handler(
+    app: FastAPI, event: events.CallbackQuery.Event, session: AsyncSession
+) -> None:
+    """管理员代替验证，决定是否让待验证者通过。"""
+    action, raw_id = (part.decode() for part in event.pattern_match.groups())  # type: ignore
+    user_id = int(raw_id)
+    # 只有群内的验证提示需要在验证结束后删除，通知中的消息编号与群内无关
+    is_prompt = event.chat_id == settings.telegram_chat_id
+    prompt_id = event.message_id if is_prompt else None
+    service = VerificationService(app, session)
+    if action == "pass":
+        result = await service.approve_by_admin(user_id, prompt_id)
+    else:
+        result = await service.reject_verification(
+            user_id, is_ban=action == "ban", prompt_id=prompt_id
+        )
+    await event.answer(result.message, alert=not result.success)
+    if is_prompt:
+        return
+    operator = await display_name_or_id(app.state.telethon_client, event.sender_id or 0)
+    if await service.is_pending(user_id):
+        return  # 没有处理成功，保留按钮以便重试
+    await append_outcome(event, f"{operator}: {result.message}")
+
+
+@TelethonClientWarper.handler(events.CallbackQuery(pattern=rb"^sus_mute_(\d{1,19})$"))
+@provide_db_session
+@require_admin
+async def suspicious_mute_handler(
+    app: FastAPI, event: events.CallbackQuery.Event, session: AsyncSession
+) -> None:
+    """可疑行为提醒-禁言按钮。"""
+    user_id = int(event.pattern_match.group(1))  # type: ignore[union-attr]
+    client: TelethonClientWarper = app.state.telethon_client
+    name = await display_name_or_id(client, user_id)
+    try:
+        await VerificationService.mute_member(session, client, user_id)
+    except (errors.RPCError, ConnectionError, ValueError) as exc:
+        logger.warning("禁言用户 {} 失败: {}", user_id, exc)
+        await event.answer(f"没能禁言 {name}，对方可能已退群或是群管理员。", alert=True)
+        return
+    message = f"已禁言 {name}，可以在 Telegram 的群成员管理中解除。"
+    await event.answer(message)
+    operator = await display_name_or_id(client, event.sender_id or 0)
+    buttons = (
+        [[Button.url("👤 查看用户卡片", url)]]
+        if (url := user_card_url(user_id))
+        else None
+    )
+    await append_outcome(event, f"{operator}: {message}", buttons=buttons)

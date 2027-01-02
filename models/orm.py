@@ -454,6 +454,24 @@ class PendingVerification(Base):
     is_notice_read: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False
     )
+    # 无法完成验证，已请管理员处理；等待期间不按原来的时限移出
+    is_help_requested: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+
+
+class BehaviorSign(Base):
+    """成员疑似自动操作的迹象，每人每种一行，只用于提醒管理员"""
+
+    __tablename__ = "behavior_signs"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=False
+    )
+    kind: Mapped[str] = mapped_column(String(32), primary_key=True)
+    samples_json: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    alerted_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
 
 class VerificationFailure(Base):

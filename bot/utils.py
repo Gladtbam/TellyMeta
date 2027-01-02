@@ -4,9 +4,11 @@ from typing import Any
 
 from loguru import logger
 from telethon import errors
+from telethon.extensions import html as telethon_html
 from telethon.tl.types import MessageMediaWebPage
 
 from core.task_utils import create_background_task
+from core.telegram_message import TelegramMessage
 
 
 async def _delayed_delete(message, delay: int = 10) -> None:
@@ -81,3 +83,19 @@ async def safe_delete(message) -> None:
     except errors.RPCError as e:
         # 记录其他 RPC 错误但不要崩溃
         logger.warning(t"删除消息失败 (RPCError): {e}")
+
+
+async def append_outcome(event: Any, outcome: str, *, buttons: Any = None) -> None:
+    """在通知末尾注明处理结果并更换按钮；``outcome`` 为空时只更换按钮。"""
+    message = await event.get_message()
+    if message is None:
+        return
+    # 按原有排版重新输出再追加结果，避免通知中的设备名等内容被当作标记解析
+    text = telethon_html.unparse(message.message, message.entities or [])
+    if outcome:
+        text += TelegramMessage.render_html(t"\n\n🛠️ {outcome}")
+    try:
+        await event.edit(text, parse_mode="html", buttons=buttons, link_preview=False)
+    except errors.RPCError as exc:
+        # 操作已经完成，只是通知未能更新
+        logger.warning("更新通知失败: {}", exc)

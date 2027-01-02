@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import time
 
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,10 +15,11 @@ from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
 from models.orm import GameType
 from repositories.config_repo import ConfigRepository
+from services.behavior_watch import get_behavior_watch
 from services.bot_commands import command_pattern
 from services.game_service import GameService
 from services.games.common import extract_message_topic_id
-from services.group_members import display_name_or_id, find_member_refusal
+from services.group_members import display_name_or_id, find_reward_refusal
 
 settings = get_settings()
 
@@ -72,10 +74,11 @@ async def chest_claim_callback_handler(
     app: FastAPI, event: events.CallbackQuery.Event, session: AsyncSession
 ) -> None:
     """处理「拼手气开宝箱」内联按钮抢夺回调。"""
+    clicked_at = time.monotonic()
     round_id = int(event.pattern_match.group(1).decode("utf-8"))  # type: ignore[union-attr]
     user_id = int(event.sender_id or 0)
     # 公开群组中未加入的人也能看到并点击按钮
-    if refusal := await find_member_refusal(app, user_id):
+    if refusal := await find_reward_refusal(app, user_id):
         await event.answer(refusal, alert=True)
         return
     username = await display_name_or_id(app.state.telethon_client, user_id)
@@ -83,6 +86,10 @@ async def chest_claim_callback_handler(
     ok, toast = await GameService(app, session).handle_chest_claim(
         round_id, user_id, username
     )
+    if ok:
+        get_behavior_watch(app).note_claim(
+            f"game:{round_id}", user_id, clicked_at=clicked_at
+        )
     with contextlib.suppress(errors.RPCError):
         await event.answer(toast, alert=not ok)
 

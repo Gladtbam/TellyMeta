@@ -23,6 +23,7 @@ from models.schemas import (
     AdminDto,
     ChatDropGamesConfigUpdateDto,
     GroupFilterConfigUpdateDto,
+    HumanCheckConfigUpdateDto,
     JoinNoticeConfigUpdateDto,
     JoinWelcomeConfigUpdateDto,
     LeaderboardConfigUpdateDto,
@@ -43,6 +44,7 @@ from services.account_service import AccountService
 from services.accounts.traffic import format_traffic_release_summary
 from services.group_filter import parse_commands, parse_keywords, parse_messages
 from services.group_members import resolve_tg_display_names
+from services.human_check import find_key_problem
 from services.job_schedule import apply_ops_schedules
 from services.join_notice import normalize_join_notice
 from services.join_welcome import normalize_join_welcome
@@ -528,6 +530,28 @@ class SettingsServices:
             return Result(success=False, message=str(exc))
         await self.config_repo.save_group(schema.JOIN_WELCOME, items)
         return Result(success=True, message="欢迎消息与新成员禁言已保存并生效")
+
+    async def update_human_check_config(
+        self, payload: HumanCheckConfigUpdateDto
+    ) -> Result:
+        """保存真人验证的密钥；只有用它们实际通过一次验证才会启用。"""
+        site_key = payload.turnstile_site_key.strip()
+        secret_key = payload.turnstile_secret_key.strip()
+        is_disabling = not site_key and not secret_key
+        if not is_disabling and (
+            problem := await find_key_problem(site_key, secret_key, payload.token)
+        ):
+            return Result(success=False, message=problem)
+        await self.config_repo.save_group(
+            schema.HUMAN_CHECK,
+            {"turnstile_site_key": site_key, "turnstile_secret_key": secret_key},
+        )
+        return Result(
+            success=True,
+            message="真人验证已停用，改用图片验证码"
+            if is_disabling
+            else "真人验证已启用",
+        )
 
     async def update_join_notice_config(
         self, payload: JoinNoticeConfigUpdateDto

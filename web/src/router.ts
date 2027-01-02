@@ -183,6 +183,11 @@ export const router = createRouter({
           meta: { title: '入群须知', parent: () => '/settings/accounts' },
         },
         {
+          path: 'human-check',
+          component: () => import('@/pages/settings/HumanCheckPage.vue'),
+          meta: { title: '真人验证', parent: () => '/settings/accounts' },
+        },
+        {
           path: 'join-welcome',
           component: () => import('@/pages/settings/JoinWelcomePage.vue'),
           meta: { title: '欢迎与新成员禁言', parent: () => '/settings/accounts' },

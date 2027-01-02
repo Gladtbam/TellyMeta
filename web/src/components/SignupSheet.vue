@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import { TriangleAlert } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
-import { call } from '@/api/client'
+import { ApiError, call } from '@/api/client'
 import type { AvailableServer, UserInfo } from '@/api/types'
 import { useAction } from '@/lib/action'
 import { showCredentialResult } from '@/lib/credentials'
+import { showDialog } from '@/lib/feedback'
 import { findInvalidControl } from '@/lib/form'
 import { activeDiscount, me } from '@/stores/me'
 import AppCell from './AppCell.vue'
 import AppSection from './AppSection.vue'
 import BottomSheet from './BottomSheet.vue'
+import HumanCheck from './HumanCheck.vue'
 import MediaNameField from './MediaNameField.vue'
 import PriceTag from './PriceTag.vue'
 import ServerTypeCell from './ServerTypeCell.vue'
@@ -20,8 +22,9 @@ const open = defineModel<boolean>({ required: true })
 
 const name = ref('')
 const verification = ref('')
+const humanToken = ref('')
 watch(open, (isOpen) => {
-  if (isOpen) name.value = verification.value = ''
+  if (isOpen) name.value = verification.value = humanToken.value = ''
 })
 
 const discount = computed(() => (activeDiscount.value?.apply_register ? activeDiscount.value : null))
@@ -35,17 +38,30 @@ const blocker = computed(() => {
 })
 
 const root = ref<HTMLFormElement | null>(null)
+const check = ref<InstanceType<typeof HumanCheck> | null>(null)
 const { busy, run } = useAction()
 function signup() {
   const server = props.server
   if (!server || blocker.value) return
   const control = root.value && findInvalidControl(root.value)
   if (control) return control.focus()
+  if (server.human_check_site_key && !humanToken.value) {
+    void showDialog('请先完成页面上的真人验证，再点注册。')
+    return
+  }
   void run('signup', async () => {
     const result = await call('post', '/api/miniapp/signup/{server_id}', {
       path: { server_id: server.server_id },
-      body: { media_name: name.value, verification_input: verification.value.trim() },
+      body: {
+        media_name: name.value,
+        verification_input: verification.value.trim(),
+        human_check_token: humanToken.value,
+      },
       idempotent: true,
+    }).catch((e: unknown) => {
+      // 每次验证只能使用一次；没收到结果时保留，再次点击才能取得第一次的结果
+      if (e instanceof ApiError && e.status > 0 && e.status < 500) void check.value?.restart()
+      throw e
     })
     open.value = false
     void me.load()
@@ -90,6 +106,9 @@ function signup() {
             note="只填写验证码本身，每个验证码只能使用一次。"
             required
           />
+        </AppSection>
+        <AppSection v-if="server.human_check_site_key && open" title="真人验证">
+          <HumanCheck ref="check" :site-key="server.human_check_site_key" @token="humanToken = $event" />
         </AppSection>
       </template>
     </form>

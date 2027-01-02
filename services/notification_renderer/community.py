@@ -102,6 +102,31 @@ class VerificationRejectSummaryPayload:
 
 
 @dataclass(frozen=True, slots=True)
+class VerificationHelpPayload:
+    """无法完成入群验证，请管理员处理（VERIFICATION_HELP）。"""
+
+    event: ClassVar[NotificationEvent] = NotificationEvent.VERIFICATION_HELP
+
+    user_id: int
+    user_name: str
+    is_join_request: bool
+    wait_hours: int
+    buttons: list[Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SuspiciousBehaviorPayload:
+    """成员疑似使用脚本自动操作（SUSPICIOUS_BEHAVIOR）。"""
+
+    event: ClassVar[NotificationEvent] = NotificationEvent.SUSPICIOUS_BEHAVIOR
+
+    user_id: int
+    user_name: str
+    detail: str
+    buttons: list[Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class MemberLeftCleanupAuditPayload:
     """群成员退群自动清理联动审计载荷（MEMBER_LEFT_CLEANUP_AUDIT）。"""
 
@@ -335,6 +360,47 @@ def _render_verification_reject_audit(
         title=f"入群验证清理审计：{display_name} ({action_label})",
         telegram_html=html_text,
         action_url=payload.action_url,
+    )
+
+
+def _render_verification_help(payload: VerificationHelpPayload) -> RenderedNotification:
+    """渲染 VERIFICATION_HELP 入群验证求助。"""
+    state = "正在申请入群" if payload.is_join_request else "已在群内，暂时不能发言"
+    html_text = TelegramMessage.render_html(t"""\
+        🙋 <b>有人无法完成入群验证</b>
+
+        <a href="tg://user?id={payload.user_id}">{payload.user_name}</a> (<code>{payload.user_id}</code>)
+        {state}，请您决定是否通过。
+
+        脚本也可以发出这样的请求，请先看一下对方的资料。{payload.wait_hours} 小时内没有处理，将视为不通过。
+
+        #社区治理 #入群验证""")
+    return _make_rendered(
+        NotificationEvent.VERIFICATION_HELP,
+        title=f"入群验证求助：{payload.user_name}",
+        telegram_html=html_text,
+        buttons=payload.buttons,
+    )
+
+
+def _render_suspicious_behavior(
+    payload: SuspiciousBehaviorPayload,
+) -> RenderedNotification:
+    """渲染 SUSPICIOUS_BEHAVIOR 疑似自动操作的提醒。"""
+    html_text = TelegramMessage.render_html(t"""\
+        🤖 <b>疑似自动操作</b>
+
+        <a href="tg://user?id={payload.user_id}">{payload.user_name}</a> (<code>{payload.user_id}</code>)
+        {payload.detail}
+
+        也可能只是手快，或使用了 Telegram 的定时发送。没有做任何处理，请您判断。
+
+        #社区治理 #可疑行为""")
+    return _make_rendered(
+        NotificationEvent.SUSPICIOUS_BEHAVIOR,
+        title=f"疑似自动操作：{payload.user_name}",
+        telegram_html=html_text,
+        buttons=payload.buttons,
     )
 
 

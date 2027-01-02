@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { CircleCheck, CircleX } from '@lucide/vue'
 import { computed, ref } from 'vue'
-import { call } from '@/api/client'
+import { call, errorMessage } from '@/api/client'
 import type { JoinPage } from '@/api/types'
+import AppCell from '@/components/AppCell.vue'
 import AppSection from '@/components/AppSection.vue'
+import HumanCheck from '@/components/HumanCheck.vue'
 import JoinNotice from '@/components/JoinNotice.vue'
 import StateView from '@/components/StateView.vue'
 import { useAction } from '@/lib/action'
-import { showDialog } from '@/lib/feedback'
+import { confirmDialog, showDialog } from '@/lib/feedback'
 import { createResource } from '@/lib/resource'
 import { closeApp, haptic } from '@/lib/telegram'
 
@@ -20,11 +22,14 @@ const result = ref<{ success: boolean; message: string } | null>(null)
 const attempt = ref(0)
 
 const goal = computed(() => (page.value?.is_join_request ? '自动批准入群' : '就能留在群里'))
-const lead = computed(() =>
-  page.value?.step === 'notice'
-    ? `请在 ${page.value.timeout_minutes} 分钟内读完须知并完成验证，通过后${goal.value}。`
-    : `最后一步：选择正确答案，通过后${goal.value}。只有一次机会。`,
-)
+const lead = computed(() => {
+  if (page.value?.step === 'notice') {
+    return `请在 ${page.value.timeout_minutes} 分钟内读完须知并完成验证，通过后${goal.value}。`
+  }
+  return page.value?.human_check
+    ? `最后一步：确认您是真人，通过后${goal.value}。`
+    : `最后一步：算出图中算式的结果，答对后${goal.value}。只有一次机会。`
+})
 
 function show(next: JoinPage) {
   page.value = next
@@ -67,6 +72,47 @@ const answerCaptcha = (answer: string) =>
     }
     result.value = outcome
   })
+
+const check = ref<InstanceType<typeof HumanCheck> | null>(null)
+const submitHumanCheck = (token: string) =>
+  run('human', async () => {
+    let message: string
+    try {
+      const outcome = await call('post', '/api/miniapp/join/human_check', { body: { token }, allowFailure: true })
+      if (outcome.success) {
+        haptic.success()
+        result.value = outcome
+        return
+      }
+      message = outcome.message
+    } catch (e) {
+      message = errorMessage(e)
+    }
+    haptic.error()
+    // 没有通过不算答错，验证可能仍未结束；没收到结果时也可能已经通过
+    const next = await call('post', '/api/miniapp/join/open')
+    if (next.step === 'none') result.value = { success: false, message }
+    else if (next.human_check) {
+      page.value = next
+      check.value?.fail(message)
+    } else {
+      show(next)
+      void showDialog(message)
+    }
+  })
+
+const requestHelp = () =>
+  run('help', async () => {
+    const confirmed = await confirmDialog({
+      title: '请管理员批准？',
+      message: '会把您的 Telegram 名字和 ID 发给管理员，由管理员决定是否通过。能自己完成验证时，不需要使用。',
+      confirmText: '发送请求',
+    })
+    if (!confirmed) return
+    const outcome = await call('post', '/api/miniapp/join/help', { allowFailure: true })
+    if (outcome.success && page.value) page.value.is_help_requested = true
+    void showDialog(outcome.message)
+  })
 </script>
 
 <template>
@@ -96,9 +142,16 @@ const answerCaptcha = (answer: string) =>
         :busy="busy !== null"
         @confirm="confirmNotice"
       />
+      <AppSection v-else-if="page.human_check" class="join-step" title="真人验证">
+        <HumanCheck
+          ref="check"
+          :site-key="page.human_check.site_key"
+          @token="$event && submitHumanCheck($event)"
+        />
+      </AppSection>
       <AppSection v-else-if="page.captcha" class="join-step" title="验证码">
         <div class="captcha">
-          <img class="captcha__image" :src="page.captcha.image" alt="一道算术题的图片" width="200" height="70" />
+          <img class="captcha__image" :src="page.captcha.image" alt="一道算术题的图片" width="240" height="84" />
           <div class="captcha__options">
             <button
               v-for="option in page.captcha.options"
@@ -112,6 +165,21 @@ const answerCaptcha = (answer: string) =>
             </button>
           </div>
         </div>
+      </AppSection>
+      <AppSection v-if="page.step === 'captcha'" title="遇到困难？">
+        <AppCell
+          v-if="page.is_help_requested"
+          title="已请管理员处理"
+          subtitle="等待期间不会超时，您也可以继续尝试验证"
+        />
+        <AppCell
+          v-else
+          action
+          title="请管理员批准"
+          subtitle="看不清图片，或无法加载验证时使用"
+          :busy="busy === 'help'"
+          @click="requestHelp"
+        />
       </AppSection>
     </template>
   </main>
@@ -135,7 +203,7 @@ const answerCaptcha = (answer: string) =>
 
 .captcha__options {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 10px;
   width: 100%;
 }

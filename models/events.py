@@ -140,6 +140,8 @@ class NotificationEvent(StrEnum):
     WATCH_TIME_LEADERBOARD = "watch_time_leaderboard"
     SERVICE_ANNOUNCEMENT = "service_announcement"
     VERIFICATION_REJECT_AUDIT = "verification_reject_audit"
+    VERIFICATION_HELP = "verification_help"
+    SUSPICIOUS_BEHAVIOR = "suspicious_behavior"
     MEMBER_LEFT_CLEANUP_AUDIT = "member_left_cleanup_audit"
 
     # --- 系统通用通路测试事件 ---
@@ -636,6 +638,18 @@ NOTIFICATION_EVENT_SPECS: dict[NotificationEvent, NotificationEventSpec] = dict(
             NotificationSeverity.WARNING,
         ),
         _spec(
+            NotificationEvent.VERIFICATION_HELP,
+            NotificationRouteCategory.COMMUNITY_VERIFICATION,
+            NotificationAudience.TOPIC,
+            NotificationSeverity.WARNING,
+        ),
+        _spec(
+            NotificationEvent.SUSPICIOUS_BEHAVIOR,
+            NotificationRouteCategory.COMMUNITY_VERIFICATION,
+            NotificationAudience.TOPIC,
+            NotificationSeverity.WARNING,
+        ),
+        _spec(
             NotificationEvent.MEMBER_LEFT_CLEANUP_AUDIT,
             NotificationRouteCategory.COMMUNITY_LEAVE_AUDIT,
             NotificationAudience.TOPIC,
@@ -817,8 +831,8 @@ ROUTE_CATEGORY_LABELS: dict[NotificationRouteCategory, tuple[str, str]] = {
         "每周公布最近 7 天的观看时长排名，需先在「榜单」设置中开启",
     ),
     NotificationRouteCategory.COMMUNITY_VERIFICATION: (
-        "入群验证拒审审计",
-        "新成员入群验证超时或管理员拒审踢封审计通知",
+        "入群验证与可疑行为",
+        "新成员没有通过验证、请管理员代为批准，以及成员疑似用脚本抢红包或签到时通知",
     ),
     NotificationRouteCategory.COMMUNITY_LEAVE_AUDIT: (
         "退群自动清理审计",

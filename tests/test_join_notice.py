@@ -125,7 +125,7 @@ async def test_applicant_sees_the_page_right_away(
     )
     assert page["captcha"]["image"].startswith("data:image/png;base64,iVBOR")
     assert await right_answer() in page["captcha"]["options"]
-    assert len(set(page["captcha"]["options"])) == 4
+    assert len(set(page["captcha"]["options"])) == 9
 
     result = await visit(api, "captcha", answer=await right_answer())
     assert result == {"success": True, "message": "验证成功！已批准您加入群组。"}
@@ -306,7 +306,7 @@ async def test_failed_approval_does_not_require_reading_again(
     await visit(api, "notice", answer="小程序")
     group.request_error = ConnectionError()
     result = await visit(api, "captcha", answer=await right_answer())
-    assert not result["success"] and "请稍后再次点击答案重试" in result["message"]
+    assert not result["success"] and "请稍后重试" in result["message"]
     assert (await visit(api))["step"] == "captcha"
     group.request_error = None
     assert (await visit(api, "captcha", answer=await right_answer()))["success"]
@@ -391,7 +391,7 @@ async def test_nothing_changes_without_a_notice(
     await save_notice(api, join_notice_enabled=False)
     await apply(env, None)
     [text] = group.chats[MEMBER].values()
-    assert "选择下方正确答案" in text and "须知" not in text
+    assert "选择正确答案" in text and "须知" not in text
     await click(env)
     assert MEMBER in group.inside
 

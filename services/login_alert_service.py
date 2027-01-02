@@ -9,12 +9,12 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import Button
 
-from core.config import get_settings
 from core.time_utils import utc_now
 from models.orm import MediaUser, ServerInstance, ServerType
 from repositories.media_repo import MediaRepository
 from services.accounts.login_lock import remind_login_locked
 from services.accounts.moderation import AccountModeration, describe_restrictions
+from services.app_links import user_card_url
 from services.external_accounts import sync_external_disabled_state
 from services.notification_renderer import (
     LoginLockedPayload,
@@ -45,11 +45,6 @@ class AlertOutcome:
     keep_message: bool = False
 
 
-def _user_card_url(user_id: int) -> str:
-    bot_name = (get_settings().telegram_bot_name or "").lstrip("@").strip()
-    return f"https://t.me/{bot_name}?startapp=user_info_{user_id}" if bot_name else ""
-
-
 def _buttons(
     server_id: int,
     media_id: str,
@@ -66,7 +61,7 @@ def _buttons(
                 for action in actions
             ]
         )
-    if account is not None and (url := _user_card_url(account.id)):
+    if account is not None and (url := user_card_url(account.id)):
         rows.append([Button.url("👤 查看用户卡片", url)])
     return rows or None
 

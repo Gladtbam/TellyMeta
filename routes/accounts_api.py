@@ -97,6 +97,7 @@ async def signup_account(
             server_id,
             emit_receipt=False,
             verification_input=payload.verification_input,
+            human_check_token=payload.human_check_token,
         ),
         label="注册成功",
         private_label="详细信息",

@@ -277,6 +277,9 @@ PUBLISHED_KEYS = {
         members_can_send_red_packets red_packet_daily_points
         red_packet_expire_hours red_packet_min_shares topic_id
     """,
+    "human_check": """
+        turnstile_secret_key turnstile_site_key
+    """,
     "join_notice": """
         answer enabled min_seconds question text url wrong_answers
     """,
@@ -312,7 +315,7 @@ PUBLISHED_KEYS = {
     """,
     "policy": """
         account_delete_grace_days account_renew_advance_days
-        request_expire_days verification_max_failures
+        newcomer_wait_days request_expire_days verification_max_failures
         verification_timeout_minutes welcome_message_keep_minutes
     """,
     "subtitle": """

@@ -216,7 +216,7 @@ async def test_failing_to_shorten_the_mute_can_be_retried(
     await open_bot(env)
     group.mute_error = ConnectionError()
     await click(env)
-    assert "请稍后再次点击答案重试" in list(group.chats[MEMBER].values())[-1]
+    assert "请稍后重试" in list(group.chats[MEMBER].values())[-1]
     assert group.muted_until[MEMBER] is None
     group.mute_error = None
     await click(env)

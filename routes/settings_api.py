@@ -28,6 +28,7 @@ from models.schemas import (
     ChatDropGamesStatusDto,
     CrontabPreviewResponse,
     GroupFilterConfigUpdateDto,
+    HumanCheckConfigUpdateDto,
     JoinGuardDto,
     JoinNoticeConfigUpdateDto,
     JoinWelcomeConfigUpdateDto,
@@ -51,6 +52,7 @@ from routes.dependencies import Settings, get_telethon_client
 from routes.responses import to_response
 from services.game_service import GameService
 from services.giveaways.blind_boxes import BlindBoxService
+from services.human_check import HumanCheck
 from services.job_schedule import preview_crontab
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -98,6 +100,7 @@ async def get_system_config(request: Request, session: AsyncSession = Depends(ge
     llm = repo.get_llm_config()
     metadata = repo.get_metadata_config()
     discount = repo.get_points_discount_snapshot()
+    human_check = HumanCheck.load()
     games_status = await GameService(request.app, session).get_effective_games_status(
         repo.get_chat_drop_games_config()
     )
@@ -118,6 +121,7 @@ async def get_system_config(request: Request, session: AsyncSession = Depends(ge
         **repo.get_group_filter_config(),
         **repo.get_join_welcome_config(),
         **repo.get_join_notice_config(),
+        "turnstile_site_key": human_check.site_key if human_check else "",
         **repo.get_subtitle_config(),
         "giveaways": repo.get_giveaway_config(),
         "blind_box": repo.get_blind_box_config(),
@@ -232,6 +236,19 @@ async def update_join_welcome_config_endpoint(
     """更新新成员的欢迎消息与禁言时长"""
     result = await service.update_join_welcome_config(payload)
     return to_response(result, key="join_welcome")
+
+
+@router.post(
+    "/system/human_check",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=ToggleResponse,
+)
+async def update_human_check_config_endpoint(
+    payload: HumanCheckConfigUpdateDto, service: Settings
+):
+    """启用或停用真人验证"""
+    result = await service.update_human_check_config(payload)
+    return to_response(result, key="human_check")
 
 
 @router.post(

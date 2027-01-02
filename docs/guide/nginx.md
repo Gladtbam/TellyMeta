@@ -45,6 +45,7 @@ sudo nginx -t && sudo systemctl reload nginx
 ```
 
 * 不要为该站点添加 `X-Frame-Options` 或限制 `frame-ancestors` 的响应头，否则网页版 Telegram 无法打开小程序。
+* 自己添加了 `Content-Security-Policy` 响应头，并启用了 [真人验证](/usage/verification#真人验证) 时，需要在 `script-src` 和 `frame-src` 中允许 `https://challenges.cloudflare.com`。
 * 请使用独立的域名或子域名，不支持部署在子路径下。
 * Emby、Sonarr 等的 Webhook 使用小程序中复制的 HTTPS 地址即可，不需要额外配置。
 

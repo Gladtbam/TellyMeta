@@ -18,6 +18,7 @@ MAX_WELCOME_KEEP_MINUTES = 1440
 # Telegram 把超过 366 天的禁言视为永久
 MAX_JOIN_MUTE_MINUTES = 43200
 MAX_JOIN_NOTICE_SECONDS = 300
+MAX_NEWCOMER_WAIT_DAYS = 365
 
 SUBTITLE_FORMATS = ("ass", "srt", "vtt", "sub", "sup")
 
@@ -292,6 +293,10 @@ POLICY: SettingGroup = {
     "verification_max_failures": _integer(
         "policy:verification_max_failures", 3, 0, MAX_VERIFICATION_FAILURES
     ),
+    # 入群满几天后才能领取群内的奖励，0 表示不限
+    "newcomer_wait_days": _integer(
+        "policy:newcomer_wait_days", 0, 0, MAX_NEWCOMER_WAIT_DAYS
+    ),
     "account_delete_grace_days": _integer(
         "policy:account_delete_grace_days", 7, 0, MAX_DAYS
     ),
@@ -313,6 +318,14 @@ JOIN_WELCOME: SettingGroup = {
     ),
     "join_mute_minutes": _integer(
         "join_welcome:mute_minutes", 0, 0, MAX_JOIN_MUTE_MINUTES
+    ),
+}
+
+# Cloudflare Turnstile 的两个密钥，都填写后代替图片验证码
+HUMAN_CHECK: SettingGroup = {
+    "turnstile_site_key": _text("human_check:turnstile_site_key"),
+    "turnstile_secret_key": _text(
+        "human_check:turnstile_secret_key", secret="Turnstile 密钥"
     ),
 }
 
@@ -442,6 +455,7 @@ STORED_GROUPS = (
     POLICY,
     JOIN_WELCOME,
     JOIN_NOTICE,
+    HUMAN_CHECK,
     SUBTITLES,
     GIVEAWAYS,
     OPS,

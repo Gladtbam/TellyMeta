@@ -7,6 +7,7 @@ import NumberField from '@/components/NumberField.vue'
 import SystemSwitch from '@/components/SystemSwitch.vue'
 import { describeJoinNotice } from '@/lib/joinNotice'
 import { describeJoinWelcome } from '@/lib/joinWelcome'
+import { describeHumanCheck } from '@/lib/turnstile'
 import { useSystem, useSystemForm } from '@/stores/settings'
 
 const system = useSystem()
@@ -14,6 +15,7 @@ const state = useSystemForm(
   (s) => ({
     verification_timeout_minutes: s.verification_timeout_minutes,
     verification_max_failures: s.verification_max_failures,
+    newcomer_wait_days: s.newcomer_wait_days,
     account_delete_grace_days: s.account_delete_grace_days,
     account_renew_advance_days: s.account_renew_advance_days,
     request_expire_days: s.request_expire_days,
@@ -31,8 +33,9 @@ const state = useSystemForm(
       <SystemSwitch
         setting="enable_verification"
         title="入群验证"
-        subtitle="新成员需要在私聊中完成人机验证，超时未完成会被移出群组或拒绝申请"
+        subtitle="新成员需要完成人机验证，超时未完成会被移出群组或拒绝申请"
       />
+      <AppCell to="/settings/human-check" title="真人验证" :subtitle="describeHumanCheck(system)" />
       <AppCell
         v-if="system.enable_verification"
         to="/settings/join-notice"
@@ -54,6 +57,14 @@ const state = useSystemForm(
         unit="次"
         :min="0"
         :max="100"
+      />
+      <NumberField
+        v-model="state.form.newcomer_wait_days"
+        label="新成员等候期"
+        note="入群满多少天后，才能抢红包、开宝箱、开盲盒和参加抽奖；填 0 则不限"
+        unit="天"
+        :min="0"
+        :max="365"
       />
       <AppCell
         to="/settings/join-welcome"

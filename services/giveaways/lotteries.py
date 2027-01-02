@@ -56,7 +56,7 @@ from services.giveaways.common import (
     target_topic,
 )
 from services.giveaways.prizes import INTERRUPTED, PrizeDelivery, describe_prize
-from services.group_members import find_member_refusal, get_member_state
+from services.group_members import find_reward_refusal, get_member_state
 from services.notification_service import NotificationService
 from services.result import Result
 from services.reward_service import CommunityRewardService
@@ -198,7 +198,7 @@ class LotteryService:
         if lottery.status == GiveawayStatus.ACTIVE:
             # 查询 Telegram 期间不占用数据库连接
             await self.session.commit()
-            refusal = await find_member_refusal(
+            refusal = await find_reward_refusal(
                 self.app, user_id
             ) or await find_audience_refusal(self.session, user_id, lottery.audience)
             if refusal:

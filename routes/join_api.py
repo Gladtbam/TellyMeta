@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.database import get_db
 from models.schemas import (
     JoinCaptchaAnswerDto,
+    JoinHumanCheckAnswerDto,
     JoinNoticeConfirmDto,
     JoinPageDto,
     JoinResultDto,
@@ -50,3 +51,26 @@ async def answer_join_captcha(
     return await JoinPageService(request.app, session).answer_captcha(
         user_id, payload.answer
     )
+
+
+@router.post("/human_check", response_model=JoinResultDto)
+async def answer_join_human_check(
+    request: Request,
+    payload: JoinHumanCheckAnswerDto,
+    user_id: int = Depends(get_current_user_id),
+    session: AsyncSession = Depends(get_db),
+) -> JoinResultDto:
+    """提交真人验证的令牌；通过后批准入群或解除禁言。"""
+    return await JoinPageService(request.app, session).answer_human_check(
+        user_id, payload.token
+    )
+
+
+@router.post("/help", response_model=JoinResultDto)
+async def request_join_help(
+    request: Request,
+    user_id: int = Depends(get_current_user_id),
+    session: AsyncSession = Depends(get_db),
+) -> JoinResultDto:
+    """无法完成验证时，请管理员处理。"""
+    return await JoinPageService(request.app, session).request_help(user_id)

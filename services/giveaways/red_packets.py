@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Sequence
 from datetime import timedelta
 
@@ -25,6 +26,7 @@ from models.orm import GiveawayAudience, GiveawayStatus, RedPacket, RedPacketCla
 from repositories.config_repo import ConfigRepository
 from repositories.red_packet_repo import RedPacketRepository
 from repositories.telegram_repo import TelegramRepository
+from services.behavior_watch import get_behavior_watch
 from services.giveaways.common import (
     AUDIENCE_LABELS,
     Card,
@@ -37,7 +39,7 @@ from services.giveaways.common import (
     target_topic,
 )
 from services.group_filter import current_rules
-from services.group_members import find_member_refusal
+from services.group_members import find_member_refusal, find_reward_refusal
 from services.result import Result
 
 DEFAULT_NOTE = "恭喜发财，大吉大利"
@@ -158,6 +160,7 @@ class RedPacketService:
             chat_id=packet.chat_id,
             reply_to=packet.topic_id,
         )
+        get_behavior_watch(self.app).mark_shown(f"red_packet:{packet.id}")
         if message_id is None:
             await self.repo.close(packet.id, GiveawayStatus.CANCELLED)
             refunded = "" if packet.is_system else "，积分已全部退回"
@@ -171,6 +174,7 @@ class RedPacketService:
 
     async def claim(self, packet_id: int, user_id: int) -> Result:
         """抢红包，返回显示给点击者的文字。"""
+        clicked_at = time.monotonic()
         packet = await self.repo.get(packet_id)
         if packet is None:
             return Result(False, "这个红包已经不存在了。")
@@ -179,7 +183,7 @@ class RedPacketService:
         if packet.status == GiveawayStatus.ACTIVE:
             # 查询 Telegram 期间不占用数据库连接，否则很多人同时点击会占满连接池
             await self.session.commit()
-            refusal = await find_member_refusal(
+            refusal = await find_reward_refusal(
                 self.app, user_id
             ) or await find_audience_refusal(self.session, user_id, packet.audience)
             if refusal:
@@ -189,6 +193,11 @@ class RedPacketService:
             points = await self.repo.claim(packet_id, user_id, name)
             if points is not None:
                 self.refresh_card(packet_id)
+                # 发送者知道红包何时出现，抢得快并不奇怪
+                if user_id != packet.sender_id:
+                    get_behavior_watch(self.app).note_claim(
+                        f"red_packet:{packet_id}", user_id, clicked_at=clicked_at
+                    )
                 return Result(True, f"🎉 抢到 {points} 积分！")
         # 卡片可能还没来得及更新，顺便刷新，让按钮消失
         self.refresh_card(packet_id)

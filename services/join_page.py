@@ -1,4 +1,4 @@
-"""小程序中的入群验证页面：先阅读须知，再完成验证码。"""
+"""小程序中的入群验证页面：先阅读须知，再完成真人验证或图片验证码。"""
 
 import base64
 import math
@@ -8,9 +8,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.time_utils import utc_now
 from models.orm import PendingVerification
-from models.schemas import JoinCaptchaDto, JoinNoticeDto, JoinPageDto, JoinResultDto
+from models.schemas import (
+    JoinCaptchaDto,
+    JoinHumanCheckDto,
+    JoinNoticeDto,
+    JoinPageDto,
+    JoinResultDto,
+)
 from repositories.config_repo import ConfigRepository
 from repositories.verification_repo import VerificationRepository
+from services.human_check import HumanCheck
 from services.join_notice import JoinNotice
 from services.verification_service import VerificationService
 
@@ -56,6 +63,16 @@ class JoinPageService:
         result = await self.verification.process_verifocation_attempt(user_id, answer)
         return JoinResultDto(success=result.success, message=result.message)
 
+    async def answer_human_check(self, user_id: int, token: str) -> JoinResultDto:
+        """提交真人验证的令牌，返回最终结果。"""
+        result = await self.verification.confirm_human(user_id, token)
+        return JoinResultDto(success=result.success, message=result.message)
+
+    async def request_help(self, user_id: int) -> JoinResultDto:
+        """无法完成验证时，请管理员处理。"""
+        result = await self.verification.request_help(user_id)
+        return JoinResultDto(success=result.success, message=result.message)
+
     async def _remaining_seconds(
         self, challenge: PendingVerification, notice: JoinNotice
     ) -> int:
@@ -76,6 +93,7 @@ class JoinPageService:
             chat_title=await self.verification.get_chat_title(),
             timeout_minutes=policy["verification_timeout_minutes"],
             is_join_request=challenge.is_join_request,
+            is_help_requested=challenge.is_help_requested,
             message=message,
         )
         notice = JoinNotice.load()
@@ -88,6 +106,9 @@ class JoinPageService:
                 question=notice.question,
                 options=notice.shuffled_options(),
             )
+            return page
+        if (check := HumanCheck.load()) is not None:
+            page.human_check = JoinHumanCheckDto(site_key=check.site_key)
             return page
         options, image = await self.verification.issue_captcha(challenge)
         encoded = base64.b64encode(image.getvalue()).decode()

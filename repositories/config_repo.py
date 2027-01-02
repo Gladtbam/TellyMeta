@@ -274,6 +274,10 @@ class ConfigRepository:
         return cls.read_group(schema.JOIN_NOTICE)
 
     @classmethod
+    def get_human_check_config(cls) -> dict[str, str]:
+        return cls.read_group(schema.HUMAN_CHECK)
+
+    @classmethod
     def get_subtitle_config(cls) -> dict[str, Any]:
         return cls.read_group(schema.SUBTITLES)
 

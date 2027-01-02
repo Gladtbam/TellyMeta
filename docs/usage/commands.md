@@ -128,5 +128,5 @@
 | `community_announcement` | 维护公告 |
 | `community_score` | 每日发言积分结算榜单 |
 | `community_watch_time` | 每周观看时长榜 |
-| `community_verification` | 入群验证拒审审计 |
+| `community_verification` | 入群验证与可疑行为 |
 | `community_leave_audit` | 退群自动清理审计 |

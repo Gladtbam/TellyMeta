@@ -155,6 +155,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/system/human_check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Update Human Check Config Endpoint
+         * @description 启用或停用真人验证
+         */
+        post: operations["update_human_check_config_endpoint_api_settings_system_human_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/system/join_notice": {
         parameters: {
             query?: never;
@@ -1638,6 +1658,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/miniapp/join/human_check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Join Human Check
+         * @description 提交真人验证的令牌；通过后批准入群或解除禁言。
+         */
+        post: operations["answer_join_human_check_api_miniapp_join_human_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/miniapp/join/help": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request Join Help
+         * @description 无法完成验证时，请管理员处理。
+         */
+        post: operations["request_join_help_api_miniapp_join_help_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/miniapp/score_records": {
         parameters: {
             query?: never;
@@ -2506,6 +2566,11 @@ export interface components {
              */
             has_external_verification: boolean;
             /**
+             * Human Check Site Key
+             * @default
+             */
+            human_check_site_key: string;
+            /**
              * Requires Points
              * @default false
              */
@@ -3358,6 +3423,25 @@ export interface components {
             detail?: components["schemas"]["ValidationError"][];
         };
         /**
+         * HumanCheckConfigUpdateDto
+         * @description 启用真人验证的请求；两个密钥都留空表示停用
+         */
+        HumanCheckConfigUpdateDto: {
+            /**
+             * Turnstile Site Key
+             * @default
+             */
+            turnstile_site_key: string;
+            /**
+             * Turnstile Secret Key
+             * @default
+             */
+            turnstile_secret_key: string;
+            /** @default  */
+            token: components["schemas"]["HumanCheckToken"];
+        };
+        HumanCheckToken: string;
+        /**
          * JoinCaptchaAnswerDto
          * @description 入群验证码的作答
          */
@@ -3384,6 +3468,21 @@ export interface components {
             is_allowed: boolean;
             /** Is Assigned */
             is_assigned: boolean;
+        };
+        /**
+         * JoinHumanCheckAnswerDto
+         * @description 完成真人验证后取得的令牌
+         */
+        JoinHumanCheckAnswerDto: {
+            token: components["schemas"]["HumanCheckToken"];
+        };
+        /**
+         * JoinHumanCheckDto
+         * @description 以真人验证代替图片验证码时，页面组件使用的站点密钥
+         */
+        JoinHumanCheckDto: {
+            /** Site Key */
+            site_key: string;
         };
         /**
          * JoinNoticeConfigUpdateDto
@@ -3469,6 +3568,12 @@ export interface components {
             message: string;
             notice?: components["schemas"]["JoinNoticeDto"] | null;
             captcha?: components["schemas"]["JoinCaptchaDto"] | null;
+            human_check?: components["schemas"]["JoinHumanCheckDto"] | null;
+            /**
+             * Is Help Requested
+             * @default false
+             */
+            is_help_requested: boolean;
         };
         /**
          * JoinResultDto
@@ -4879,6 +4984,11 @@ export interface components {
              */
             verification_max_failures: number;
             /**
+             * Newcomer Wait Days
+             * @default 0
+             */
+            newcomer_wait_days: number;
+            /**
              * Account Delete Grace Days
              * @default 7
              */
@@ -5733,6 +5843,8 @@ export interface components {
              * @default
              */
             verification_input: string;
+            /** @default  */
+            human_check_token: components["schemas"]["HumanCheckToken"];
         };
         SizeValue: number;
         /**
@@ -6118,6 +6230,16 @@ export interface components {
              * @default 3
              */
             verification_max_failures: number;
+            /**
+             * Newcomer Wait Days
+             * @default 0
+             */
+            newcomer_wait_days: number;
+            /**
+             * Turnstile Site Key
+             * @default
+             */
+            turnstile_site_key: string;
             /**
              * Join Welcome Enabled
              * @default true
@@ -7379,6 +7501,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["JoinWelcomeConfigUpdateDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_human_check_config_endpoint_api_settings_system_human_check_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HumanCheckConfigUpdateDto"];
             };
         };
         responses: {
@@ -10084,6 +10241,72 @@ export interface operations {
                 "application/json": components["schemas"]["JoinCaptchaAnswerDto"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinResultDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    answer_join_human_check_api_miniapp_join_human_check_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JoinHumanCheckAnswerDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinResultDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    request_join_help_api_miniapp_join_help_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

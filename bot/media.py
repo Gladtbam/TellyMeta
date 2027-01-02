@@ -1,11 +1,9 @@
 from fastapi import FastAPI
-from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import events
-from telethon.errors import RPCError
-from telethon.extensions import html as telethon_html
 
 from bot.decorators import provide_db_session, require_admin
+from bot.utils import append_outcome
 from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper
 from core.telegram_message import TelegramMessage
@@ -53,22 +51,12 @@ async def login_alert_handler(
     await event.answer(outcome.result.message, alert=not outcome.result.success)
     if outcome.keep_message:
         return
-    message = await event.get_message()
-    if message is None:
-        return
-    # 按原有排版重新输出再追加结果，避免告警中的设备名等内容被当作标记解析
-    text = telethon_html.unparse(message.message, message.entities or [])
-    if outcome.result.success:
-        text += TelegramMessage.render_html(
-            t"\n\n🛠️ {operator}: {outcome.result.message}"
-        )
-    try:
-        await event.edit(
-            text, parse_mode="html", buttons=outcome.buttons, link_preview=False
-        )
-    except RPCError as exc:
-        # 操作已经完成，只是告警未能更新
-        logger.warning("更新登录告警失败: {}", exc)
+    success = outcome.result.success
+    await append_outcome(
+        event,
+        f"{operator}: {outcome.result.message}" if success else "",
+        buttons=outcome.buttons,
+    )
 
 
 @TelethonClientWarper.handler(events.CallbackQuery(pattern=b"^req_ap_(\\d+)$"))

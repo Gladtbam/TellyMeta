@@ -14,6 +14,7 @@ from models.orm import (
     GameType,
 )
 from repositories.config_repo import ConfigRepository
+from services.behavior_watch import get_behavior_watch
 from services.games.bomb import BombGame
 from services.games.chest import ChestGame
 from services.games.common import (
@@ -272,6 +273,7 @@ class GameService(ChestGame, QuizGame, BombGame, SudokuGame):
                 logger.exception("发送游戏局 {} 开局卡片失败，已取消本局", round_obj.id)
                 await self._abort_unsent_round_locked(round_obj)
                 return False, f"开局卡片发送失败，本局已取消：{exc}", None
+            get_behavior_watch(self.app).mark_shown(f"game:{round_obj.id}")
             await self.game_repo.save_round(round_obj)
             if chosen_type == GameType.QUIZ:
                 self._schedule_quiz_stage_jobs(round_obj, duration_seconds)

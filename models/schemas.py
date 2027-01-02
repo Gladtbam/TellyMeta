@@ -34,6 +34,8 @@ from models.orm import RegistrationMode, ScoreReason
 from models.user_policy import DefaultUserPolicySpec
 
 DefaultUserPolicyDto = DefaultUserPolicySpec
+# 真人验证组件给出的令牌，Cloudflare 规定最长 2048 个字符
+type HumanCheckToken = Annotated[str, Field(max_length=2048)]
 
 
 def _validate_positive_pack_size_gib(value: float | None) -> float | None:
@@ -392,6 +394,9 @@ class SystemConfigResponse(BaseModel):
     blocked_keywords: str = ""
     verification_timeout_minutes: int = 5
     verification_max_failures: int = 3
+    newcomer_wait_days: int = 0
+    # 没有启用真人验证时为空；密钥不会返回
+    turnstile_site_key: str = ""
     join_welcome_enabled: bool = True
     join_welcome_text: str = ""
     welcome_message_keep_minutes: int = 5
@@ -493,9 +498,19 @@ class PolicyConfigUpdateDto(BaseModel):
 
     verification_timeout_minutes: int = 5
     verification_max_failures: int = 3
+    newcomer_wait_days: int = Field(default=0, ge=0, le=365)
     account_delete_grace_days: int = 7
     account_renew_advance_days: int = 7
     request_expire_days: int = 7
+
+
+class HumanCheckConfigUpdateDto(BaseModel):
+    """启用真人验证的请求；两个密钥都留空表示停用"""
+
+    turnstile_site_key: str = ""
+    turnstile_secret_key: str = ""
+    # 用所填的站点密钥刚完成的一次验证，证明设置可用
+    token: HumanCheckToken = ""
 
 
 class JoinWelcomeConfigUpdateDto(BaseModel):
@@ -553,6 +568,12 @@ class JoinCaptchaDto(BaseModel):
     options: list[str]
 
 
+class JoinHumanCheckDto(BaseModel):
+    """以真人验证代替图片验证码时，页面组件使用的站点密钥"""
+
+    site_key: str
+
+
 class JoinPageDto(BaseModel):
     """入群验证页面当前应显示的步骤"""
 
@@ -565,6 +586,9 @@ class JoinPageDto(BaseModel):
     message: str = ""
     notice: JoinNoticeDto | None = None
     captcha: JoinCaptchaDto | None = None
+    human_check: JoinHumanCheckDto | None = None
+    # 已请管理员处理，正在等待
+    is_help_requested: bool = False
 
 
 class JoinNoticeConfirmDto(BaseModel):
@@ -578,6 +602,12 @@ class JoinCaptchaAnswerDto(BaseModel):
     """入群验证码的作答"""
 
     answer: str
+
+
+class JoinHumanCheckAnswerDto(BaseModel):
+    """完成真人验证后取得的令牌"""
+
+    token: HumanCheckToken
 
 
 class JoinResultDto(BaseModel):
@@ -977,6 +1007,7 @@ class SignupDto(BaseModel):
 
     media_name: MediaNameInput = ""
     verification_input: Annotated[str, Field(max_length=2000)] = ""
+    human_check_token: HumanCheckToken = ""
 
 
 class RedeemCodeDto(BaseModel):
@@ -1080,6 +1111,8 @@ class AvailableServerDto(BaseModel):
     status_label: str = ""
     tos: str | None = None
     has_external_verification: bool = False
+    # 注册前需要完成真人验证时，页面组件使用的站点密钥
+    human_check_site_key: str = ""
     requires_points: bool = False
     points_cost: int = 0
     base_points_cost: int = 0

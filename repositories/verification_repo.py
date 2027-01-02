@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
-from sqlalchemy import Update, delete, select, update
+from sqlalchemy import Update, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
@@ -23,6 +23,7 @@ class VerificationMessages(NamedTuple):
     join_query_id: int | None = None
     reading_started_at: datetime | None = None
     is_notice_read: bool = False
+    is_help_requested: bool = False
 
     @property
     def is_delivered(self) -> bool:
@@ -55,6 +56,7 @@ class VerificationRepository:
         challenge.join_query_id = messages.join_query_id
         challenge.reading_started_at = messages.reading_started_at
         challenge.is_notice_read = messages.is_notice_read
+        challenge.is_help_requested = messages.is_help_requested
         await self.session.commit()
         await self.session.refresh(challenge)
         return challenge
@@ -76,6 +78,7 @@ class VerificationRepository:
                 PendingVerification.join_query_id,
                 PendingVerification.reading_started_at,
                 PendingVerification.is_notice_read,
+                PendingVerification.is_help_requested,
             )
         )
         row = result.one_or_none()
@@ -174,6 +177,29 @@ class VerificationRepository:
             .where(PendingVerification.id == user_id)
             .values(is_notice_read=True)
         )
+
+    async def count_help_requests(self) -> int:
+        """返回正在等待管理员处理的人数。"""
+        count = await self.session.scalar(
+            select(func.count())
+            .select_from(PendingVerification)
+            .where(PendingVerification.is_help_requested)
+        )
+        return count or 0
+
+    async def set_help_requested(self, user_id: int, is_requested: bool) -> bool:
+        """更新是否在等待管理员处理，返回是否有变化。"""
+        updated = await self.session.scalar(
+            update(PendingVerification)
+            .where(
+                PendingVerification.id == user_id,
+                PendingVerification.is_help_requested != is_requested,
+            )
+            .values(is_help_requested=is_requested)
+            .returning(PendingVerification.id)
+        )
+        await self.session.commit()
+        return updated is not None
 
     async def set_join_query(self, user_id: int, query_id: int) -> None:
         """申请者再次申请时，改用最新的查询编号回复审批结果。"""
