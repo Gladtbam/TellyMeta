@@ -43,6 +43,7 @@ from models.schemas import (
     SystemConfigResponse,
     ToggleResponse,
     TrafficConfigUpdateDto,
+    UsernameConfigUpdateDto,
     WatchTimeConfigUpdateDto,
 )
 from repositories import settings_schema as schema
@@ -119,6 +120,7 @@ async def get_system_config(request: Request, session: AsyncSession = Depends(ge
         "points_discount_label": discount.label,
         **repo.get_points_config(),
         **repo.get_group_filter_config(),
+        **repo.get_username_config(),
         **repo.get_join_welcome_config(),
         **repo.get_join_notice_config(),
         "turnstile_site_key": human_check.site_key if human_check else "",
@@ -223,6 +225,19 @@ async def update_group_filter_config_endpoint(
     """更新主群的指令黑白名单与消息黑名单"""
     result = await service.update_group_filter_config(payload)
     return to_response(result, key="group_filter")
+
+
+@router.post(
+    "/system/usernames",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=ToggleResponse,
+)
+async def update_username_config_endpoint(
+    payload: UsernameConfigUpdateDto, service: Settings
+):
+    """更新不能用作媒体账号用户名的名称"""
+    result = await service.update_username_config(payload)
+    return to_response(result, key="usernames")
 
 
 @router.post(

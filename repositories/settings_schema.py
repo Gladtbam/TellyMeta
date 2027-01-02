@@ -288,6 +288,21 @@ GROUP_FILTER: SettingGroup = {
     "blocked_keywords": _text("moderation:blocked_keywords"),
 }
 
+# 不能用作媒体账号用户名的名称；每行一条
+USERNAMES: SettingGroup = {
+    # 忽略前后的数字与符号后，整个用户名就是它
+    "blocked_usernames": _text(
+        "account:blocked_usernames",
+        "admin\nadministrator\nsysadmin\nsuperuser\nroot\nsystem\nowner\n"
+        "moderator\nstaff\nofficial\nsupport\nservice\nbot\nemby\njellyfin\n"
+        "系统\n群主\n服主\n站长\n机器人",
+    ),
+    # 出现在用户名的任何位置
+    "blocked_username_words": _text(
+        "account:blocked_username_words", "管理员\n管理員\n官方\n客服"
+    ),
+}
+
 POLICY: SettingGroup = {
     "verification_timeout_minutes": _integer(
         "policy:verification_timeout_minutes", 5, 1, MAX_INTERVAL_MINUTES
@@ -455,6 +470,7 @@ STORED_GROUPS = (
     POINTS,
     DISCOUNT_PIN,
     GROUP_FILTER,
+    USERNAMES,
     POLICY,
     JOIN_WELCOME,
     JOIN_NOTICE,

@@ -34,6 +34,7 @@ from models.schemas import (
     PolicyConfigUpdateDto,
     SubtitleConfigUpdateDto,
     TrafficConfigUpdateDto,
+    UsernameConfigUpdateDto,
     WatchTimeConfigUpdateDto,
 )
 from repositories import settings_schema as schema
@@ -41,6 +42,7 @@ from repositories.config_repo import ConfigRepository
 from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
 from services.account_service import AccountService
+from services.accounts.blocked_names import parse_blocked_names
 from services.accounts.traffic import format_traffic_release_summary
 from services.group_filter import parse_commands, parse_keywords, parse_messages
 from services.group_members import resolve_tg_display_names
@@ -519,6 +521,21 @@ class SettingsServices:
             | {"command_filter_mode": payload.command_filter_mode},
         )
         return Result(success=True, message="名单已保存并生效")
+
+    async def update_username_config(self, payload: UsernameConfigUpdateDto) -> Result:
+        """保存禁用的用户名，对之后的注册与改名生效，已有账号不受影响。"""
+        try:
+            lists = {
+                name: parse_blocked_names(raw)
+                for name, raw in payload.model_dump().items()
+            }
+        except ValueError as exc:
+            return Result(success=False, message=str(exc))
+        await self.config_repo.save_group(
+            schema.USERNAMES,
+            {name: "\n".join(entries) for name, entries in lists.items()},
+        )
+        return Result(success=True, message="禁用的用户名已保存并生效")
 
     async def update_join_welcome_config(
         self, payload: JoinWelcomeConfigUpdateDto

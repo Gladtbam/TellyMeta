@@ -252,6 +252,9 @@ async def test_old_plaintext_is_purged_after_a_crash(
 # 已经发布的设置键名。改名或删除会让服务器上保存过的设置悄悄变回默认值，
 # 确实要改时必须同时用数据库升级脚本迁移旧数据，再更新这里。
 PUBLISHED_KEYS = {
+    "account": """
+        blocked_username_words blocked_usernames
+    """,
     "blind_box": """
         config
     """,

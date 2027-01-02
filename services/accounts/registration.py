@@ -133,7 +133,7 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
         if not skip_checks and mode == RegistrationMode.CLOSE:
             return Result(False, "该服务器当前未开放注册。")
         # 先确认用户名可用，再扣除积分、名额或占用验证码
-        if refusal := await self._find_name_refusal(media_service, media_name):
+        if refusal := await self._find_name_refusal(user_id, media_service, media_name):
             return Result(False, refusal)
         # 令牌只能使用一次，因此放在其他不会改变状态的检查之后
         check = None if skip_checks else HumanCheck.for_signup(mode)
@@ -317,9 +317,11 @@ class AccountRegistration(ExternalVerification, AccountPermissions):
         )
 
     async def _find_name_refusal(
-        self, media_service: MediaService, media_name: str
+        self, user_id: int, media_service: MediaService, media_name: str
     ) -> str | None:
         """返回不能使用该用户名注册的原因。"""
+        if reason := self._find_blocked_reason(user_id, media_name):
+            return reason
         try:
             is_taken = await self._find_media_id(media_service, media_name) is not None
         except HTTPError, ValueError:

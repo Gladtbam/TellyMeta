@@ -97,6 +97,11 @@ class AccountRename(AccountBase):
             )
             if current is None:
                 return Result(False, "媒体服务器上找不到您的账号，请联系管理员。")
+            # 已在媒体服务器后台改成这个名字时，只同步记录
+            if current.Name != name and (
+                reason := self._find_blocked_reason(user_id, name)
+            ):
+                return Result(False, reason)
             if any(
                 user is not current and is_same_media_name(user.Name, name)
                 for user in users

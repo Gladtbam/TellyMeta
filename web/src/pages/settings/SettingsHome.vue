@@ -20,6 +20,7 @@ import {
   Trophy,
   UserCheck,
   UserCog,
+  UserX,
 } from '@lucide/vue'
 import { computed } from 'vue'
 import { call } from '@/api/client'
@@ -28,7 +29,7 @@ import AppSection from '@/components/AppSection.vue'
 import StateView from '@/components/StateView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { formatDiscountRate, formatDuration } from '@/lib/format'
-import { describeGroupFilter } from '@/lib/groupFilter'
+import { countLines, describeGroupFilter } from '@/lib/groupFilter'
 import { WEEKDAYS } from '@/lib/leaderboards'
 import { createResource } from '@/lib/resource'
 import { describeSchedule } from '@/lib/schedule'
@@ -120,6 +121,10 @@ const opsSummary = computed(() => {
   const schedule = describeSchedule(system.value.schedule_backup_db)
   return `${schedule ? `${schedule} ` : '定时'}备份 · ${days ? `保留 ${days} 天` : '永久保留'}`
 })
+const usernameSummary = computed(() => {
+  const count = countLines(system.value.blocked_usernames) + countLines(system.value.blocked_username_words)
+  return count ? `${count} 个` : '未设置'
+})
 const onOff = (enabled: boolean) => (enabled ? '已开启' : '已关闭')
 </script>
 
@@ -157,6 +162,7 @@ const onOff = (enabled: boolean) => (enabled ? '已开启' : '已关闭')
       title="指令与消息名单"
       :subtitle="describeGroupFilter(system)"
     />
+    <AppCell to="/settings/usernames" :icon="UserX" title="禁用的用户名" :subtitle="usernameSummary" />
   </AppSection>
 
   <AppSection title="运营">

@@ -393,6 +393,8 @@ class SystemConfigResponse(BaseModel):
     unscored_messages: str = ""
     blocked_messages: str = ""
     blocked_keywords: str = ""
+    blocked_usernames: str = ""
+    blocked_username_words: str = ""
     verification_timeout_minutes: int = 5
     verification_max_failures: int = 3
     newcomer_wait_days: int = 0
@@ -627,6 +629,13 @@ class GroupFilterConfigUpdateDto(BaseModel):
     unscored_messages: str
     blocked_messages: str
     blocked_keywords: str
+
+
+class UsernameConfigUpdateDto(BaseModel):
+    """媒体账号禁用用户名更新请求；以空白、逗号或顿号分隔"""
+
+    blocked_usernames: str
+    blocked_username_words: str
 
 
 class WatchTimeConfigUpdateDto(BaseModel):

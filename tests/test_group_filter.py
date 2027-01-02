@@ -49,8 +49,9 @@ from core.time_utils import utc_now
 from models.orm import BotConfiguration, ScoreRecord, TelegramUser
 from repositories.config_repo import ConfigRepository
 from services.games.common import get_or_create_chat_drop_state
-from services.group_filter import MAX_ENTRIES, current_rules
+from services.group_filter import current_rules
 from services.score_service import MessageTrackingState
+from services.word_lists import MAX_ENTRIES
 from tests.support import AppEnv, login
 
 ADMIN, MEMBER, OTHER = 1, 9, 10

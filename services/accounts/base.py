@@ -18,6 +18,7 @@ from repositories.config_repo import ConfigRepository
 from repositories.media_repo import MediaRepository
 from repositories.server_repo import ServerRepository
 from repositories.telegram_repo import TelegramRepository
+from services.accounts.blocked_names import find_blocked_reason
 from services.notification_renderer import NotificationPayload
 from services.notification_service import emit_notification_safely
 from services.traffic_service import flush_app_traffic
@@ -76,6 +77,12 @@ class AccountBase:
     def _get_server_expiry_months(server: ServerInstance) -> int:
         """获取服务器配置的有效自然月数，非正整数时回退至默认 1 个月"""
         return max(1, server.registration_expiry_months)
+
+    def _find_blocked_reason(self, user_id: int, name: str) -> str:
+        """返回该用户不能使用这个用户名的原因；Bot 管理员不受名单限制。"""
+        if user_id in self.app.state.admin_ids:
+            return ""
+        return find_blocked_reason(name)
 
     def _get_scheduler(self) -> Any:
         """安全获取挂载在 ``app.state`` 上的 APScheduler 调度器实例（未配置时返回 ``None``）"""

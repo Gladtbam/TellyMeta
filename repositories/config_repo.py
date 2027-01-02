@@ -267,6 +267,10 @@ class ConfigRepository:
         return cls.read_group(schema.GROUP_FILTER)
 
     @classmethod
+    def get_username_config(cls) -> dict[str, str]:
+        return cls.read_group(schema.USERNAMES)
+
+    @classmethod
     def get_join_welcome_config(cls) -> dict[str, Any]:
         return cls.read_group(schema.JOIN_WELCOME)
 

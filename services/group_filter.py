@@ -2,14 +2,12 @@
 
 import re
 import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 
 from repositories.config_repo import ConfigRepository
-
-MAX_ENTRIES = 500
-MAX_ENTRY_LENGTH = 100
+from services.word_lists import check_entries, parse_lines
 
 # Telegram 只把消息开头的 /xxx 或 /xxx@bot 当作指令；/home/user 之类的路径不算
 _COMMAND = re.compile(r"/(\w+)(?:@(\w+))?(?![\w/])")
@@ -39,17 +37,6 @@ def _words(text: str) -> str:
     return words or text
 
 
-def _check_size(entries: list[str]) -> list[str]:
-    if len(entries) > MAX_ENTRIES:
-        raise ValueError(f"每个名单最多 {MAX_ENTRIES} 条，当前 {len(entries)} 条")
-    for entry in entries:
-        if len(entry) > MAX_ENTRY_LENGTH:
-            raise ValueError(
-                f"每条最多 {MAX_ENTRY_LENGTH} 个字符：{entry[:20]}…",
-            )
-    return entries
-
-
 def parse_commands(raw: str) -> list[str]:
     """解析指令名单，返回去重后的小写条目，不含开头的斜杠。
 
@@ -62,16 +49,7 @@ def parse_commands(raw: str) -> list[str]:
         if matched is None:
             raise ValueError(f"无法识别的指令：{item[:32]}")
         entries[matched[1].lower()] = None
-    return _check_size(list(entries))
-
-
-def _parse_lines(raw: str, simplify: Callable[[str], str]) -> list[str]:
-    """每行一条，忽略空行，以及去掉变形后重复的内容。"""
-    entries: dict[str, str] = {}
-    for line in raw.splitlines():
-        if key := simplify(line):
-            entries.setdefault(key, line.strip())
-    return _check_size(list(entries.values()))
+    return check_entries(list(entries))
 
 
 def parse_messages(raw: str) -> list[str]:
@@ -80,7 +58,7 @@ def parse_messages(raw: str) -> list[str]:
     Raises:
         ValueError: 超出数量与长度限制。
     """
-    return _parse_lines(raw, _words)
+    return parse_lines(raw, _words)
 
 
 def parse_keywords(raw: str) -> list[str]:
@@ -89,7 +67,7 @@ def parse_keywords(raw: str) -> list[str]:
     Raises:
         ValueError: 超出数量与长度限制。
     """
-    return _parse_lines(raw, _normalize)
+    return parse_lines(raw, _normalize)
 
 
 def _find_whole(entries: tuple[tuple[str, str], ...], text: str) -> str | None:
