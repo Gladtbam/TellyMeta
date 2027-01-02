@@ -323,7 +323,7 @@ PUBLISHED_KEYS = {
     """,
     "system": """
         ai_api_key ai_base_url ai_concurrency ai_model ai_rpd ai_rpm
-        ai_temperature ai_tpm enable_chat_drop_games
+        ai_temperature ai_tpm enable_alt_detection enable_chat_drop_games
         enable_cleanup_inactive_users enable_llm_translate
         enable_mkv_process enable_points enable_verification
         mkv_exclude_keywords pending_nsfw_revokes secret_purge_pending

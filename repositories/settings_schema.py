@@ -177,6 +177,8 @@ SWITCHES: SettingGroup = {
     "enable_cleanup_inactive_users": _switch(
         "system:enable_cleanup_inactive_users", False
     ),
+    # 会记录登录设备的指纹，因此由管理员主动开启
+    "enable_alt_detection": _switch("system:enable_alt_detection", False),
     "enable_mkv_process": _switch("system:enable_mkv_process", True),
     "enable_llm_translate": _switch("system:enable_llm_translate", False),
     "enable_leaderboards": _switch("leaderboard:enable", True),

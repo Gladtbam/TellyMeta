@@ -5,8 +5,8 @@ import contextlib
 import math
 import time
 from collections.abc import Sequence
-from datetime import timedelta
-from typing import Any, Literal
+from datetime import datetime, timedelta
+from typing import Any, Literal, NamedTuple
 
 from loguru import logger
 from telethon import errors
@@ -49,6 +49,26 @@ async def get_member_state(app: Any, user_id: int) -> MemberState:
     return state
 
 
+class Membership(NamedTuple):
+    """成员在群里的状态与入群时间；时间未知时为 ``None``。"""
+
+    state: MemberState
+    joined_at: datetime | None
+
+
+def _read_joined_at(participant: Any | None) -> datetime | None:
+    # 管理员的日期是任命的时间，群主没有日期
+    if isinstance(participant, (ChannelParticipantAdmin, ChannelParticipantCreator)):
+        return None
+    return getattr(participant, "date", None)
+
+
+async def get_membership(app: Any, user_id: int) -> Membership:
+    """查询成员在群里的状态与入群时间。"""
+    state, participant = await _query_member(app, user_id)
+    return Membership(state, _read_joined_at(participant))
+
+
 async def find_member_refusal(app: Any, user_id: int) -> str | None:
     """返回不能参加群活动的原因：不在群里、被禁言，或还没通过入群验证。"""
     return _MEMBER_REFUSALS.get(await get_member_state(app, user_id))
@@ -60,14 +80,9 @@ async def find_reward_refusal(app: Any, user_id: int) -> str | None:
     if refusal := _MEMBER_REFUSALS.get(state):
         return refusal
     days = ConfigRepository.get_policy_config()["newcomer_wait_days"]
-    # 管理员的日期是任命的时间，群主没有日期
-    if (
-        not days
-        or user_id in app.state.admin_ids
-        or isinstance(participant, (ChannelParticipantAdmin, ChannelParticipantCreator))
-    ):
+    if not days or user_id in app.state.admin_ids:
         return None
-    joined_at = getattr(participant, "date", None)
+    joined_at = _read_joined_at(participant)
     if joined_at is None:
         return None
     left = joined_at + timedelta(days=days) - utc_now()

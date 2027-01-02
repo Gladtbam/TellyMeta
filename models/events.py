@@ -142,6 +142,7 @@ class NotificationEvent(StrEnum):
     VERIFICATION_REJECT_AUDIT = "verification_reject_audit"
     VERIFICATION_HELP = "verification_help"
     SUSPICIOUS_BEHAVIOR = "suspicious_behavior"
+    SHARED_DEVICE = "shared_device"
     MEMBER_LEFT_CLEANUP_AUDIT = "member_left_cleanup_audit"
 
     # --- 系统通用通路测试事件 ---
@@ -645,6 +646,12 @@ NOTIFICATION_EVENT_SPECS: dict[NotificationEvent, NotificationEventSpec] = dict(
         ),
         _spec(
             NotificationEvent.SUSPICIOUS_BEHAVIOR,
+            NotificationRouteCategory.COMMUNITY_VERIFICATION,
+            NotificationAudience.TOPIC,
+            NotificationSeverity.WARNING,
+        ),
+        _spec(
+            NotificationEvent.SHARED_DEVICE,
             NotificationRouteCategory.COMMUNITY_VERIFICATION,
             NotificationAudience.TOPIC,
             NotificationSeverity.WARNING,

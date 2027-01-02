@@ -69,6 +69,7 @@ from services.notification_renderer.community import (
     MemberLeftCleanupAuditPayload,
     ScoreSettlementReportPayload,
     ServiceAnnouncementPayload,
+    SharedDevicePayload,
     SuspiciousBehaviorPayload,
     VerificationHelpPayload,
     VerificationRejectAuditPayload,
@@ -77,6 +78,7 @@ from services.notification_renderer.community import (
     _render_member_left_cleanup_audit,
     _render_score_settlement_report,
     _render_service_announcement,
+    _render_shared_device,
     _render_suspicious_behavior,
     _render_verification_help,
     _render_verification_reject_audit,
@@ -250,6 +252,7 @@ NotificationPayload = (
     | VerificationRejectSummaryPayload
     | VerificationHelpPayload
     | SuspiciousBehaviorPayload
+    | SharedDevicePayload
     | MemberLeftCleanupAuditPayload
     | SystemTestPayload
 )
@@ -329,6 +332,7 @@ _RENDERERS: dict[NotificationEvent, Callable[[Any], RenderedNotification]] = {
     NotificationEvent.VERIFICATION_REJECT_AUDIT: _render_verification_reject_audit,
     NotificationEvent.VERIFICATION_HELP: _render_verification_help,
     NotificationEvent.SUSPICIOUS_BEHAVIOR: _render_suspicious_behavior,
+    NotificationEvent.SHARED_DEVICE: _render_shared_device,
     NotificationEvent.MEMBER_LEFT_CLEANUP_AUDIT: _render_member_left_cleanup_audit,
     NotificationEvent.SYSTEM_TEST: _render_system_test,
 }

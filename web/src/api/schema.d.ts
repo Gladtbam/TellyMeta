@@ -5950,6 +5950,11 @@ export interface components {
             /** Enable Cleanup Inactive Users */
             enable_cleanup_inactive_users: boolean;
             /**
+             * Enable Alt Detection
+             * @default false
+             */
+            enable_alt_detection: boolean;
+            /**
              * Enable Mkv Process
              * @default true
              */

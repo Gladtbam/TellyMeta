@@ -336,6 +336,7 @@ class SystemConfigResponse(BaseModel):
     enable_points: bool
     enable_verification: bool
     enable_cleanup_inactive_users: bool
+    enable_alt_detection: bool = False
     enable_mkv_process: bool = True
     mkvtoolnix_available: bool = False
     mkv_exclude_keywords: str

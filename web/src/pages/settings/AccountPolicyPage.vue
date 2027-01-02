@@ -66,6 +66,11 @@ const state = useSystemForm(
         :min="0"
         :max="365"
       />
+      <SystemSwitch
+        setting="enable_alt_detection"
+        title="大小号提醒"
+        subtitle="不同的人在同一台设备上用过媒体账号时提醒管理员，需要媒体服务器的 Webhook 发送登录或播放事件"
+      />
       <AppCell
         to="/settings/join-welcome"
         title="欢迎与新成员禁言"

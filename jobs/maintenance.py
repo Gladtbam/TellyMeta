@@ -10,6 +10,7 @@ from core.app_context import get_current_app
 from core.database import async_session
 from core.time_utils import utc_now
 from jobs.registry import scheduled_job
+from repositories.alt_account_repo import AltAccountRepository
 from repositories.cache_repo import ApiCacheRepository
 from repositories.score_repo import ScoreRepository
 from services.backup_service import BACKUP_DIR, backup_database
@@ -72,6 +73,17 @@ async def cleanup_score_records() -> None:
         )
     if deleted:
         logger.info("已清理超过一年的积分明细 {} 条", deleted)
+
+
+@scheduled_job(
+    "cron", hour=3, minute=50, id="cleanup_login_devices", replace_existing=True
+)
+async def cleanup_login_devices() -> None:
+    """每日清理太久没有出现的登录设备；关闭大小号检测后同样执行。"""
+    async with async_session() as session:
+        deleted = await AltAccountRepository(session).delete_expired()
+    if deleted:
+        logger.info("已清理过期的登录设备记录 {} 条", deleted)
 
 
 @scheduled_job("cron", hour=4, minute=0, id="auto_backup_db", replace_existing=True)

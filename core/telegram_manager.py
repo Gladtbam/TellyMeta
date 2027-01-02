@@ -132,6 +132,13 @@ def is_in_chat(member: Any) -> bool:
     return member is not None and not isinstance(member, ChannelParticipantLeft)
 
 
+def is_banned(member: Any) -> bool:
+    """成员记录是否表示已被移出，并禁止再次加入。"""
+    return isinstance(member, ChannelParticipantBanned) and bool(
+        member.banned_rights.view_messages
+    )
+
+
 def is_muted(member: Any) -> bool:
     """成员是否被禁止在群里发言；限时禁言到期后，记录不一定会立即消失。"""
     if not isinstance(member, ChannelParticipantBanned):
@@ -438,9 +445,19 @@ class TelethonClientWarper:
         Returns:
             成员信息；用户不在群内（含被限制后已离开）时返回 ``None``
         """
+        result = await self._find_participant(user_id)
+        return result if result and is_in_chat(result.participant) else None
+
+    async def is_banned(self, user_id: int) -> bool:
+        """用户是否已被移出群组并禁止再次加入。"""
+        result = await self._find_participant(user_id)
+        return result is not None and is_banned(result.participant)
+
+    async def _find_participant(self, user_id: int) -> Any | None:
+        """查询主群保存的成员记录；被移出或限制过的人离群后仍有记录。"""
         await self._wait_until_online()
         try:
-            result = await self.client(
+            return await self.client(
                 functions.channels.GetParticipantRequest(
                     channel=self.chat_id,  # type: ignore
                     participant=await self.client.get_input_entity(user_id),
@@ -449,7 +466,6 @@ class TelethonClientWarper:
         except UserNotParticipantError:
             logger.warning("用户 {} 不是频道/群组 {} 的成员。", user_id, self.chat_id)
             return None
-        return result if is_in_chat(result.participant) else None
 
     async def get_mute_source(self, user_id: int) -> Literal["bot", "admin"] | None:
         """返回成员当前的禁言来自 Bot 还是其他管理员；未被禁言时返回 ``None``。"""

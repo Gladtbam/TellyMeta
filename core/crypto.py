@@ -5,6 +5,7 @@
 """
 
 import hashlib
+import hmac
 from functools import lru_cache
 from typing import override
 
@@ -90,6 +91,16 @@ def uses_current_key(value: str) -> bool:
 def hash_token(token: str) -> str:
     """计算高熵随机令牌的查找哈希，使校验令牌时无需解密。"""
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def fingerprint(purpose: str, value: str) -> str:
+    """计算标识的指纹，用于判断两次出现的是否相同，而不保存标识本身。
+
+    以 Bot 令牌为密钥：令牌不在数据库中，只拿到数据库的人无法用猜测的标识逐个比对。
+    更换令牌后，之前的指纹不再匹配。
+    """
+    key = f"{purpose}:{get_settings().telegram_bot_token}"
+    return hmac.new(key.encode(), value.encode(), hashlib.sha256).hexdigest()
 
 
 class EncryptedText(TypeDecorator[str]):

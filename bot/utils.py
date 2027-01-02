@@ -96,6 +96,8 @@ async def append_outcome(event: Any, outcome: str, *, buttons: Any = None) -> No
         text += TelegramMessage.render_html(t"\n\n🛠️ {outcome}")
     try:
         await event.edit(text, parse_mode="html", buttons=buttons, link_preview=False)
+    except errors.MessageNotModifiedError:
+        pass
     except errors.RPCError as exc:
         # 操作已经完成，只是通知未能更新
         logger.warning("更新通知失败: {}", exc)

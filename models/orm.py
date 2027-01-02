@@ -474,6 +474,65 @@ class BehaviorSign(Base):
     alerted_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
 
+class LoginDevice(Base):
+    """媒体账号登录过的设备；只保存设备号的指纹，无法还原出设备号"""
+
+    __tablename__ = "login_devices"
+
+    fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # 被移出群组的人没有 telegram_users 记录，仍要能认出其设备，因此不设外键
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=False
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, nullable=False, index=True
+    )
+
+
+class AltAlert(Base):
+    """一次大小号提醒；管理员认为不是小号后长期保留，用于不再提醒同样的人"""
+
+    __tablename__ = "alt_alerts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    is_cleared: Mapped[bool] = mapped_column(
+        server_default=text("false"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utc_now, nullable=False
+    )
+
+
+class AltAlertMember(Base):
+    """大小号提醒中列出的人"""
+
+    __tablename__ = "alt_alert_members"
+
+    alert_id: Mapped[int] = mapped_column(
+        ForeignKey("alt_alerts.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=False, index=True
+    )
+    # 管理员是否已经知道此人被封禁；之后才被封禁的，需要再提醒一次
+    is_known_banned: Mapped[bool] = mapped_column(
+        server_default=text("false"), nullable=False
+    )
+
+
+class GroupBan(Base):
+    """因大小号被移出群组的人；媒体账号只停用不删除，清理退群用户时须跳过"""
+
+    __tablename__ = "group_bans"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utc_now, nullable=False
+    )
+
+
 class VerificationFailure(Base):
     """入群验证连续失败的次数，达到上限后自动封禁；通过验证或封禁后清零。"""
 

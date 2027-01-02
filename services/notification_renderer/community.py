@@ -9,7 +9,7 @@ from datetime import date, datetime
 from typing import Any, ClassVar, Literal
 
 from core.telegram_message import TelegramMessage
-from core.time_utils import to_local
+from core.time_utils import format_local, to_local
 from models.events import NotificationEvent
 from services.notification_renderer.base import (
     EffectiveEconomyContext,
@@ -123,6 +123,38 @@ class SuspiciousBehaviorPayload:
     user_id: int
     user_name: str
     detail: str
+    buttons: list[Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SharedDevicePerson:
+    """登录过同一台设备的人。"""
+
+    user_id: int
+    name: str
+    # 每个媒体账号一项，格式为“服务器 / 用户名”，停用的会注明
+    accounts: tuple[str, ...] = ()
+    # 关闭积分时为空
+    score: int | None = None
+    joined_at: datetime | None = None
+    is_newest: bool = False
+    # 在群里的状态，正常时为空
+    status: str = ""
+    # 在小程序中打开用户卡片的链接
+    card_url: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class SharedDevicePayload:
+    """不同的人在同一台设备上登录过媒体账号（SHARED_DEVICE）。"""
+
+    event: ClassVar[NotificationEvent] = NotificationEvent.SHARED_DEVICE
+
+    people: tuple[SharedDevicePerson, ...]
+    device_label: str = ""
+    has_banned: bool = False
+    # 人数已达上限，今后不再用这台设备判断
+    is_last: bool = False
     buttons: list[Any] | None = None
 
 
@@ -399,6 +431,73 @@ def _render_suspicious_behavior(
     return _make_rendered(
         NotificationEvent.SUSPICIOUS_BEHAVIOR,
         title=f"疑似自动操作：{payload.user_name}",
+        telegram_html=html_text,
+        buttons=payload.buttons,
+    )
+
+
+def _describe_shared_device_person(index: int, person: SharedDevicePerson) -> str:
+    notes = "".join(
+        f"【{note}】"
+        for note in (person.status, "较晚入群" if person.is_newest else "")
+        if note
+    )
+    joined = (
+        format_local(person.joined_at, "%Y-%m-%d %H:%M") if person.joined_at else "未知"
+    )
+    details = [f"入群: {joined}"]
+    if person.score is not None:
+        details.append(f"积分: {person.score}")
+    accounts = "、".join(person.accounts) or "无"
+    if person.card_url:
+        details.append(
+            TelegramMessage.render_html(t'<a href="{person.card_url}">用户卡片</a>')
+        )
+    return TelegramMessage.render_html(t"""\
+        {index}. <a href="tg://user?id={person.user_id}">{person.name}</a> (<code>{person.user_id}</code>){notes}
+        {" · ".join(details):raw}
+        媒体账号: {accounts}""")
+
+
+def _render_shared_device(payload: SharedDevicePayload) -> RenderedNotification:
+    """渲染 SHARED_DEVICE 疑似大小号的提醒。"""
+    title = "被封的人可能换号回来了" if payload.has_banned else "疑似大小号"
+    icon = "🚨" if payload.has_banned else "👥"
+    people = "\n\n".join(
+        _describe_shared_device_person(index, person)
+        for index, person in enumerate(payload.people, 1)
+    )
+    device = (
+        TelegramMessage.render_html(t"设备: <code>{payload.device_label}</code>")
+        if payload.device_label
+        else ""
+    )
+    last_note = (
+        "登录过这台设备的人太多，更像是播放器给所有人用了相同的设备号，以后不再用它判断。"
+        if payload.is_last
+        else ""
+    )
+    html_text = TelegramMessage.render_html(
+        t"""\
+        {icon} <b>{title}</b>
+
+        下面的人在同一台设备上用过各自的媒体账号。
+        {device:raw}
+
+        {people:raw}
+
+        也可能是家人共用电视，或在朋友家登录过。没有做任何处理，请您判断。
+        {last_note}
+
+        「停用」只停用媒体账号；「移出」会移出群组、禁止再次加入，并停用媒体账号。两者都不会删除数据。
+
+        #社区治理 #大小号""",
+        collapse_blank_lines=True,
+    )
+    names = "、".join(person.name for person in payload.people)
+    return _make_rendered(
+        NotificationEvent.SHARED_DEVICE,
+        title=f"{title}：{names}",
         telegram_html=html_text,
         buttons=payload.buttons,
     )

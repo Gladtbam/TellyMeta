@@ -1,6 +1,7 @@
 """群成员变动：入群申请、入群验证与退群清理。"""
 
 import asyncio
+import contextlib
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -21,6 +22,7 @@ from bot.utils import append_outcome
 from core.config import get_settings
 from core.telegram_manager import TelethonClientWarper, is_in_chat, is_muted
 from repositories.config_repo import ConfigRepository
+from services.alt_accounts import CALLBACK_PATTERN, AltAccountService
 from services.app_links import user_card_url
 from services.group_members import display_name_or_id
 from services.notification_renderer import MemberLeftCleanupAuditPayload
@@ -331,3 +333,25 @@ async def suspicious_mute_handler(
         else None
     )
     await append_outcome(event, f"{operator}: {message}", buttons=buttons)
+
+
+@TelethonClientWarper.handler(events.CallbackQuery(pattern=CALLBACK_PATTERN))
+@provide_db_session
+@require_admin
+async def alt_account_handler(
+    app: FastAPI, event: events.CallbackQuery.Event, session: AsyncSession
+) -> None:
+    """大小号提醒-处理按钮：停用媒体账号、移出群组，或标为不是小号。"""
+    action, alert_id, user_id = event.pattern_match.groups()  # type: ignore[union-attr]
+    operator = await display_name_or_id(app.state.telethon_client, event.sender_id or 0)
+    result, buttons = await AltAccountService(app, session).handle(
+        action.decode(), int(alert_id), int(user_id or 0), operator
+    )
+    # 停用多个账号可能超过 Telegram 等待应答的时间，结果仍会写进提醒
+    with contextlib.suppress(errors.RPCError):
+        await event.answer(result.message[:190], alert=not result.success)
+    await append_outcome(
+        event,
+        f"{operator}: {result.message}" if result.success else "",
+        buttons=buttons,
+    )

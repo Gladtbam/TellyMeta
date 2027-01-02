@@ -44,6 +44,7 @@ class ConfigRepository:
     KEY_ENABLE_CLEANUP_INACTIVE_USERS = schema.SWITCHES[
         "enable_cleanup_inactive_users"
     ].key
+    KEY_ENABLE_ALT_DETECTION = schema.SWITCHES["enable_alt_detection"].key
     KEY_ENABLE_MKV_PROCESS = schema.SWITCHES["enable_mkv_process"].key
     KEY_ENABLE_LLM_TRANSLATE = schema.SWITCHES["enable_llm_translate"].key
     KEY_ENABLE_LEADERBOARDS = schema.SWITCHES["enable_leaderboards"].key

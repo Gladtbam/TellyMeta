@@ -12,9 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from clients.media_service import MediaService
 from models.emby_webhook import (
+    DeviceInfo,
     EmbyPayload,
     LibraryDeletedEvent,
     LibraryNewEvent,
+    NotificationSessionInfo,
     SystemNotificationTestEvent,
     SystemWebhookTestEvent,
     TaskFailedEvent,
@@ -34,6 +36,7 @@ from models.jellyfin_webhook import (
 )
 from models.orm import ServerInstance
 from repositories.config_repo import ConfigRepository
+from services.alt_accounts import get_alt_account_watch
 from services.library_arrival import (
     ArrivedItem,
     collect_library_details,
@@ -157,6 +160,7 @@ class MediaServerEvents:
                     user.id,
                     (session and session.device_id) or (device and device.id),
                 )
+                self._watch_emby_device(user.id, session, device)
             case _:
                 event = normalize_emby_playback_event(payload)
                 if event is None:
@@ -164,6 +168,7 @@ class MediaServerEvents:
                 session = getattr(payload, "session", None)
                 device = getattr(payload, "device_info", None)
                 playback = getattr(payload, "playback_info", None)
+                self._watch_emby_device(event.media_user_id, session, device)
                 await self._track_playback(
                     event,
                     device_id=(session and session.device_id) or (device and device.id),
@@ -244,6 +249,7 @@ class MediaServerEvents:
                 )
             case AuthenticationEvent():
                 self._remember_device(payload.user_id, payload.device_id)
+                self._watch_jellyfin_device(payload)
             case TaskEvent():
                 outcome = f"{payload.task_state} {payload.result_status or ''}"
                 if "fail" in outcome.lower():
@@ -259,6 +265,7 @@ class MediaServerEvents:
                     payload.name or "Jellyfin Webhook 测试通知", payload.description
                 )
             case PlaybackEvent():
+                self._watch_jellyfin_device(payload)
                 await self._track_playback(
                     normalize_jellyfin_playback_event(payload),
                     device_id=payload.device_id,
@@ -390,6 +397,32 @@ class MediaServerEvents:
                 device_id=device_id,
                 play_session_id=play_session_id,
             )
+
+    def _watch_emby_device(
+        self,
+        media_user_id: str,
+        session: NotificationSessionInfo | None,
+        device: DeviceInfo | None,
+    ) -> None:
+        # DeviceInfo.Id 是服务器内部的编号，不同服务器上会重复，不能用来认设备
+        get_alt_account_watch(self.app).note_device(
+            self.server.id,
+            media_user_id,
+            (session and session.device_id) or (device and device.reported_device_id),
+            device_name=(session and session.device_name) or (device and device.name),
+            client_name=(session and session.client) or (device and device.app_name),
+        )
+
+    def _watch_jellyfin_device(
+        self, payload: AuthenticationEvent | PlaybackEvent
+    ) -> None:
+        get_alt_account_watch(self.app).note_device(
+            self.server.id,
+            payload.user_id,
+            payload.device_id,
+            device_name=payload.device_name,
+            client_name=payload.client_name or payload.client_name_pb,
+        )
 
     async def _track_playback(
         self,
