@@ -248,7 +248,7 @@ class NotificationRuntime:
         try:
             error = await self._send_with_retries(job)
         except asyncio.CancelledError:
-            error = "服务停止，未能完成投递"
+            error = "BOT服务停止，未能完成投递"
         finally:
             self._sending.discard(task)
 

@@ -259,7 +259,7 @@ PUBLISHED_KEYS = {
         config
     """,
     "community": """
-        announcement message_counts
+        announcement message_counts restart_notices
     """,
     "game": """
         allow_admin_participate allowed_topic_ids bomb_duration_seconds

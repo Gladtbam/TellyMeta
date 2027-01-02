@@ -890,3 +890,20 @@ async def test_rebound_library_does_not_add_another_movie(desk: RequestDesk):
     assert request.status == "failed"
     assert "已改用其他下载服务" in (request.fail_reason or "")
     assert await desk.score() == before
+
+
+async def test_request_interrupted_by_a_restart_is_refunded(desk: RequestDesk):
+    """审批途中重启：启动时关闭这条求片并退回积分，重复执行不会多退。"""
+    await desk.route("admin_dm_group", 1, 2)
+    before = await desk.score()
+    assert (await desk.submit()).success
+    assert await desk.score() == before - 10
+    async with async_session() as session:
+        await session.execute(update(MediaRequest).values(status="processing"))
+        await session.commit()
+    assert await desk.call("release_interrupted_requests") == 1
+    assert await desk.call("release_interrupted_requests") == 0
+    request = await desk.request()
+    assert (request.status, request.cost_status) == ("failed", "released")
+    assert request.fail_reason == "BOT服务重启导致审批中断，请重新提交求片"
+    assert await desk.score() == before

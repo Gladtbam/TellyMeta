@@ -36,6 +36,8 @@ class ConfigRepository:
     KEY_UNVERIFIED_MEMBERS = "system:unverified_members"
     # 停机前尚未结算的发言条数（JSON）
     KEY_MESSAGE_COUNTS = "community:message_counts"
+    # 停机前发到群里的重启通知，启动后删除（JSON，元素为会话 ID 与消息 ID）
+    KEY_RESTART_NOTICES = "community:restart_notices"
     # 盲盒的全部设置，JSON 格式
     KEY_BLIND_BOX = "blind_box:config"
 

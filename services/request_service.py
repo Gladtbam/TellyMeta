@@ -862,7 +862,7 @@ class RequestService:
         released = 0
         for request_id in await self.request_repo.get_interrupted_ids():
             if await self._fail_request(
-                request_id, "服务重启导致审批中断，请重新提交求片"
+                request_id, "BOT服务重启导致审批中断，请重新提交求片"
             ):
                 released += 1
         return released

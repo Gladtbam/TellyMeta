@@ -318,6 +318,7 @@ async def test_memory_without_results_is_cancelled_by_a_restart(player: Player):
     await player.run("start_memory", player.round_id, FIRST, "x")
     await player.run("recover_active_rounds")
     assert (await player.state())["status"] == GameRoundStatus.CANCELLED
+    assert "BOT服务重启，本局已自动结束" in player.card
 
 
 async def test_memory_ends_on_time(player: Player):

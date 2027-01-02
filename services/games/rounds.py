@@ -363,7 +363,7 @@ class GameRounds(GameCards):
                     else GameRoundStatus.CANCELLED
                 )
                 ended_reason = (
-                    "已超时结束" if is_past_expiry else "服务重启，本局已自动结束"
+                    "已超时结束" if is_past_expiry else "BOT服务重启，本局已自动结束"
                 )
                 await self._finalize_round_locked(
                     round_obj,
