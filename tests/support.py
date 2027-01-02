@@ -526,6 +526,8 @@ class AppEnv:
         """等待全部后台任务结束。"""
         while task_utils._background_tasks:
             await asyncio.gather(*task_utils._background_tasks)
+            # 刚结束的任务稍后才会移出集合；全部已结束时 gather 立即返回，不让出执行权会一直空转
+            await asyncio.sleep(0)
 
     def notified(self, name: str) -> list[SentNotification]:
         return [item for item in self.notifications if item.name == name]

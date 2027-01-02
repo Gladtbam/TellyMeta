@@ -46,6 +46,9 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra"
 log_level = "WARNING"
+# 单个用例卡住时结束测试并输出停在哪一行，否则只能等到工作流超时，且看不出原因
+faulthandler_timeout = 300
+faulthandler_exit_on_timeout = true
 
 [tool.pyright]
 venvPath = "."
