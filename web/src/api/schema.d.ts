@@ -135,6 +135,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/system/join_welcome": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Update Join Welcome Config Endpoint
+         * @description 更新新成员的欢迎消息与禁言时长
+         */
+        post: operations["update_join_welcome_config_endpoint_api_settings_system_join_welcome_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/system/join_notice": {
         parameters: {
             query?: never;
@@ -3461,6 +3481,20 @@ export interface components {
             message: string;
         };
         /**
+         * JoinWelcomeConfigUpdateDto
+         * @description 欢迎消息与新成员禁言的更新请求；时长以分钟计，0 分别表示一直保留与不禁言
+         */
+        JoinWelcomeConfigUpdateDto: {
+            /** Join Welcome Enabled */
+            join_welcome_enabled: boolean;
+            /** Join Welcome Text */
+            join_welcome_text: string;
+            /** Welcome Message Keep Minutes */
+            welcome_message_keep_minutes: number;
+            /** Join Mute Minutes */
+            join_mute_minutes: number;
+        };
+        /**
          * LeaderboardConfigUpdateDto
          * @description 观看时长榜发布时间更新请求；星期从 0（周一）到 6（周日）
          */
@@ -4845,11 +4879,6 @@ export interface components {
              */
             verification_max_failures: number;
             /**
-             * Welcome Message Keep Minutes
-             * @default 5
-             */
-            welcome_message_keep_minutes: number;
-            /**
              * Account Delete Grace Days
              * @default 7
              */
@@ -6090,10 +6119,25 @@ export interface components {
              */
             verification_max_failures: number;
             /**
+             * Join Welcome Enabled
+             * @default true
+             */
+            join_welcome_enabled: boolean;
+            /**
+             * Join Welcome Text
+             * @default
+             */
+            join_welcome_text: string;
+            /**
              * Welcome Message Keep Minutes
              * @default 5
              */
             welcome_message_keep_minutes: number;
+            /**
+             * Join Mute Minutes
+             * @default 0
+             */
+            join_mute_minutes: number;
             /**
              * Join Notice Enabled
              * @default false
@@ -7300,6 +7344,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["GroupFilterConfigUpdateDto"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToggleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_join_welcome_config_endpoint_api_settings_system_join_welcome_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-telegram-init-data": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JoinWelcomeConfigUpdateDto"];
             };
         };
         responses: {

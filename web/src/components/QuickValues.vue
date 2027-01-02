@@ -1,7 +1,12 @@
 <script setup lang="ts">
-defineProps<{ values: number[]; unit?: string }>()
+const props = defineProps<{
+  values: number[]
+  unit?: string
+  /** 缺省时显示带正负号的数字。 */
+  format?: (value: number) => string
+}>()
 const model = defineModel<number | null>({ required: true })
-const text = (value: number) => (value > 0 ? `+${value}` : String(value))
+const text = (value: number) => props.format?.(value) ?? (value > 0 ? `+${value}` : String(value))
 </script>
 
 <template>

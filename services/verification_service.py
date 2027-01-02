@@ -4,7 +4,7 @@ import hmac
 import io
 from datetime import datetime, timedelta
 from random import Random
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -29,6 +29,7 @@ from repositories.verification_repo import VerificationMessages, VerificationRep
 from services.captcha import generate_captcha
 from services.group_members import display_name_or_id
 from services.join_notice import JoinNotice, get_join_page_url
+from services.join_welcome import JoinWelcome, describe_minutes
 from services.notification_renderer import VerificationRejectAuditPayload
 from services.result import Result
 from services.user_service import UserService
@@ -397,15 +398,35 @@ class VerificationService:
                 _recently_admitted.pop(user_id, None)
         return is_admitted
 
-    async def _lift_leftover_mute(self, user_id: int) -> None:
-        """解除入群后验证时留下的临时禁言；管理员施加的禁言保留。"""
+    async def _allow_speaking(self, user_id: int, mute_minutes: int) -> None:
+        """允许新成员发言；设有禁言时长时，由 Telegram 到期后自动解除。"""
+        if mute_minutes:
+            until = utc_now() + timedelta(minutes=mute_minutes)
+            await self.client.ban_user(user_id, until)
+        else:
+            await self.client.unban_user(user_id)
+
+    async def receive_newcomer(self, user_id: int) -> int:
+        """接待不在群内验证的新成员：按设置暂时禁言，并发送欢迎消息。
+
+        管理员施加的禁言保留；上次验证留下的临时禁言会被解除或改为新的时长。
+
+        Returns:
+            禁言的分钟数，没有禁言时为 0。
+        """
+        minutes = JoinWelcome.load().mute_minutes
         try:
-            if await self.client.get_mute_source(
-                user_id
-            ) == "bot" and not await self.verification_repo.is_marked_muted(user_id):
-                await self.client.unban_user(user_id)
-        except (errors.RPCError, ConnectionError, ValueError) as exc:
-            logger.warning("检查用户 {} 的禁言状态失败: {}", user_id, exc)
+            source = await self._get_mute_source(user_id)
+            if source == "admin":
+                minutes = 0
+            elif minutes or source == "bot":
+                await self._allow_speaking(user_id, minutes)
+        except (errors.RPCError, ConnectionError, TimeoutError, ValueError) as exc:
+            # 无法确认现状时不作改动，以免把管理员的禁言改为临时禁言
+            logger.warning("设置新成员 {} 的发言权限失败: {}", user_id, exc)
+            minutes = 0
+        await self._send_welcome(user_id, minutes)
+        return minutes
 
     async def _ban_applicant(self, user_id: int) -> bool:
         """封禁尚未入群的申请者，使其不能再次申请；返回是否成功。"""
@@ -517,29 +538,36 @@ class VerificationService:
         await VerificationRepository(session).mark_muted(user_id)
         await client.ban_user(user_id)
 
-    async def _is_muted_by_admin(self, user_id: int) -> bool:
-        """成员当前是否被管理员禁言；Bot 在入群验证时施加的临时禁言不算。
+    async def _get_mute_source(self, user_id: int) -> Literal["bot", "admin"] | None:
+        """成员当前的禁言由谁施加，管理员通过 Bot 禁言的也算作管理员。
 
         以 Telegram 中的实际状态为准：管理员可能已在 Telegram 中解除禁言，或直接在 Telegram 中禁言。
         """
         is_marked = await self.verification_repo.is_marked_muted(user_id)
-        try:
-            source = await self.client.get_mute_source(user_id)
-        except (errors.RPCError, ConnectionError, TimeoutError, ValueError) as exc:
-            logger.warning("无法读取用户 {} 的禁言状态: {}", user_id, exc)
-            return is_marked
+        source = await self.client.get_mute_source(user_id)
         if source is None and is_marked:
             await self.verification_repo.clear_muted(user_id)
-        return source == "admin" or (source == "bot" and is_marked)
+        return "admin" if source == "bot" and is_marked else source
 
-    async def _welcome(self, user_id: int, prompt_id: int) -> None:
-        """把群内验证提示改为欢迎消息，并按设置安排删除。"""
+    async def _is_muted_by_admin(self, user_id: int) -> bool:
+        """成员当前是否被管理员禁言；Bot 对新成员施加的临时禁言不算。"""
+        try:
+            return await self._get_mute_source(user_id) == "admin"
+        except (errors.RPCError, ConnectionError, TimeoutError, ValueError) as exc:
+            logger.warning("无法读取用户 {} 的禁言状态: {}", user_id, exc)
+            return await self.verification_repo.is_marked_muted(user_id)
+
+    async def _turn_into_welcome(
+        self, user_id: int, prompt_id: int, mute_minutes: int
+    ) -> None:
+        """把群内验证提示改为欢迎消息，并按设置安排删除；没有欢迎消息时删除提示。"""
+        text = await self._build_welcome(user_id, mute_minutes)
+        if not text:
+            _schedule_welcome_removal(self.scheduler, prompt_id, timedelta())
+            return
         try:
             await self.client.edit_message(
-                settings.telegram_chat_id,
-                prompt_id,
-                await self._build_group_welcome_message(user_id),
-                clear_buttons=True,
+                settings.telegram_chat_id, prompt_id, text, clear_buttons=True
             )
         except (errors.RPCError, ConnectionError, ValueError) as exc:
             # 不能留下仍带有踢出、封禁按钮的验证提示
@@ -548,13 +576,13 @@ class VerificationService:
         else:
             await self._keep_welcome(prompt_id)
 
-    async def _welcome_applicant(self, user_id: int) -> None:
-        """为获批入群的申请者发送欢迎消息，并按设置安排删除。"""
+    async def _send_welcome(self, user_id: int, mute_minutes: int) -> None:
+        """在群内发送欢迎消息，并按设置安排删除。"""
+        text = await self._build_welcome(user_id, mute_minutes)
+        if not text:
+            return
         try:
-            message = await self.client.send_message(
-                settings.telegram_chat_id,
-                await self._build_group_welcome_message(user_id),
-            )
+            message = await self.client.send_message(settings.telegram_chat_id, text)
         except (errors.RPCError, ConnectionError, ValueError) as exc:
             logger.warning("发送群组欢迎消息失败: {}", exc)
         else:
@@ -562,27 +590,22 @@ class VerificationService:
 
     async def _keep_welcome(self, message_id: int) -> None:
         """按设置的时长保留欢迎消息。"""
-        policy_cfg = self.config_repo.get_policy_config()
-        if keep_minutes := policy_cfg["welcome_message_keep_minutes"]:
+        if keep_minutes := JoinWelcome.load().keep_minutes:
             _schedule_welcome_removal(
                 self.scheduler, message_id, timedelta(minutes=keep_minutes)
             )
 
-    async def _build_group_welcome_message(self, user_id: int) -> str:
-        """构造新成员通过入群验证后的群组欢迎文案。
-
-        Args:
-            user_id: 已通过人机验证的用户 Telegram ID。
-
-        Returns:
-            渲染后的 Markdown 欢迎文案（包含成员可点击提及链接）。
-        """
-        display_name = await display_name_or_id(self.client, user_id)
-        return TelegramMessage.render_markdown(t"""\
-            🎉 欢迎新成员 [{display_name}](tg://user?id={user_id}) 加入本群！
-
-            已通过人机验证，可以在群组中发言了。
-        """)
+    async def _build_welcome(self, user_id: int, mute_minutes: int) -> str:
+        """按管理员填写的内容生成欢迎消息；不需要发送时返回空字符串。"""
+        welcome = JoinWelcome.load()
+        if not welcome.text:
+            return ""
+        return welcome.render(
+            user_id,
+            await display_name_or_id(self.client, user_id),
+            await self.get_chat_title() if welcome.needs_chat_title else "",
+            mute_minutes,
+        )
 
     async def issue_captcha(
         self, challenge: PendingVerification
@@ -692,7 +715,8 @@ class VerificationService:
         if messages is None:
             advice = Rejection(True).advice(is_join_request=is_join_request)
             return Result(success=False, message=f"验证已超时，{advice}")
-        action = "批准入群" if is_join_request else "解除禁言"
+        mute_minutes = JoinWelcome.load().mute_minutes
+        action = "批准入群" if is_join_request else "更新发言权限"
         is_admitted = True
         try:
             if is_join_request:
@@ -700,7 +724,7 @@ class VerificationService:
                     user_id, messages.join_query_id
                 )
             else:
-                await self.client.unban_user(user_id)
+                await self._allow_speaking(user_id, mute_minutes)
         except (errors.RPCError, ConnectionError, ValueError) as exc:
             # 恢复记录并保留超时任务，用户可再次点选答案重试
             logger.error("用户 {} 验证通过但{}失败: {}", user_id, action, exc)
@@ -719,12 +743,17 @@ class VerificationService:
             )
         await self.verification_repo.clear_failures(user_id)
         if is_join_request:
-            await self._lift_leftover_mute(user_id)
-            await self._welcome_applicant(user_id)
-            return Result(success=True, message="验证成功！已批准您加入群组。")
-        if messages.prompt_id is not None:
-            await self._welcome(user_id, messages.prompt_id)
-        return Result(success=True, message="验证成功！您现在可以在群组中发言了。")
+            mute_minutes = await self.receive_newcomer(user_id)
+        elif messages.prompt_id is not None:
+            await self._turn_into_welcome(user_id, messages.prompt_id, mute_minutes)
+        outcome = "已批准您加入群组。" if is_join_request else ""
+        if mute_minutes:
+            length = describe_minutes(mute_minutes)
+            outcome += f"入群后 {length}内不能发言，到时会自动恢复。"
+        return Result(
+            success=True,
+            message=f"验证成功！{outcome or '您现在可以在群组中发言了。'}",
+        )
 
     async def reject_verification(
         self, user_id: int, is_ban: bool = False, prompt_id: int | None = None

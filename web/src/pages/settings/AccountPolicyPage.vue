@@ -6,6 +6,7 @@ import AppSection from '@/components/AppSection.vue'
 import NumberField from '@/components/NumberField.vue'
 import SystemSwitch from '@/components/SystemSwitch.vue'
 import { describeJoinNotice } from '@/lib/joinNotice'
+import { describeJoinWelcome } from '@/lib/joinWelcome'
 import { useSystem, useSystemForm } from '@/stores/settings'
 
 const system = useSystem()
@@ -13,7 +14,6 @@ const state = useSystemForm(
   (s) => ({
     verification_timeout_minutes: s.verification_timeout_minutes,
     verification_max_failures: s.verification_max_failures,
-    welcome_message_keep_minutes: s.welcome_message_keep_minutes,
     account_delete_grace_days: s.account_delete_grace_days,
     account_renew_advance_days: s.account_renew_advance_days,
     request_expire_days: s.request_expire_days,
@@ -55,14 +55,10 @@ const state = useSystemForm(
         :min="0"
         :max="100"
       />
-      <NumberField
-        v-if="system.enable_verification"
-        v-model="state.form.welcome_message_keep_minutes"
-        label="欢迎消息保留"
-        note="通过验证后，群里的欢迎消息多久后删除；填 0 则一直保留"
-        unit="分钟"
-        :min="0"
-        :max="1440"
+      <AppCell
+        to="/settings/join-welcome"
+        title="欢迎与新成员禁言"
+        :subtitle="describeJoinWelcome(system)"
       />
       <SystemSwitch
         setting="enable_cleanup_inactive_users"

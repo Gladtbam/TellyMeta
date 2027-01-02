@@ -1,6 +1,6 @@
 """入群验证与群内禁言。"""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -47,6 +47,7 @@ class Group(FakeTelegram):
     def __init__(self, app: Any) -> None:
         super().__init__(app)
         self.muted_by: dict[int, int] = {}
+        self.muted_until: dict[int, datetime | None] = {}
         self.kicked: list[int] = []
         self.kick_error: Exception | None = None
         self.mute_error: Exception | None = None
@@ -96,16 +97,17 @@ class Group(FakeTelegram):
                 PeerUser(user_id),
                 self.muted_by[user_id],
                 None,
-                ChatBannedRights(None, send_messages=True),
+                ChatBannedRights(self.muted_until.get(user_id), send_messages=True),
             )
         )
 
     get_mute_source = TelethonClientWarper.get_mute_source
 
-    async def ban_user(self, user_id: int, _until: Any = None) -> None:
+    async def ban_user(self, user_id: int, until: datetime | None = None) -> None:
         if self.mute_error:
             raise self.mute_error
         self.muted_by[user_id] = BOT
+        self.muted_until[user_id] = until
 
     async def unban_user(self, user_id: int) -> None:
         self.muted_by.pop(user_id, None)

@@ -15,6 +15,8 @@ MAX_INTERVAL_HOURS = 720
 MAX_INTERVAL_MINUTES = 10080
 MAX_VERIFICATION_FAILURES = 100
 MAX_WELCOME_KEEP_MINUTES = 1440
+# Telegram 把超过 366 天的禁言视为永久
+MAX_JOIN_MUTE_MINUTES = 43200
 MAX_JOIN_NOTICE_SECONDS = 300
 
 SUBTITLE_FORMATS = ("ass", "srt", "vtt", "sub", "sup")
@@ -290,9 +292,6 @@ POLICY: SettingGroup = {
     "verification_max_failures": _integer(
         "policy:verification_max_failures", 3, 0, MAX_VERIFICATION_FAILURES
     ),
-    "welcome_message_keep_minutes": _integer(
-        "policy:welcome_message_keep_minutes", 5, 0, MAX_WELCOME_KEEP_MINUTES
-    ),
     "account_delete_grace_days": _integer(
         "policy:account_delete_grace_days", 7, 0, MAX_DAYS
     ),
@@ -300,6 +299,21 @@ POLICY: SettingGroup = {
         "policy:account_renew_advance_days", 7, 0, MAX_DAYS
     ),
     "request_expire_days": _integer("policy:request_expire_days", 7, 1, MAX_DAYS),
+}
+
+# 新成员入群后的欢迎消息，以及暂时不能发言的时长（0 表示不禁言）
+JOIN_WELCOME: SettingGroup = {
+    "join_welcome_enabled": _switch("join_welcome:enabled", True),
+    "join_welcome_text": _text(
+        "join_welcome:text",
+        "🎉 欢迎新成员 {昵称} 加入本群！\n\n新成员 {禁言时长}后可以发言。",
+    ),
+    "welcome_message_keep_minutes": _integer(
+        "policy:welcome_message_keep_minutes", 5, 0, MAX_WELCOME_KEEP_MINUTES
+    ),
+    "join_mute_minutes": _integer(
+        "join_welcome:mute_minutes", 0, 0, MAX_JOIN_MUTE_MINUTES
+    ),
 }
 
 # 新成员通过入群验证前必须阅读的须知；错误答案每行一条
@@ -426,6 +440,7 @@ STORED_GROUPS = (
     DISCOUNT_PIN,
     GROUP_FILTER,
     POLICY,
+    JOIN_WELCOME,
     JOIN_NOTICE,
     SUBTITLES,
     GIVEAWAYS,

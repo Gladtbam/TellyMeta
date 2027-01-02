@@ -232,9 +232,10 @@ async def _handle_join(
     if is_exempt:
         logger.info("用户 {} 由管理员邀请或批准入群，已跳过验证。", user_id)
         return
-    if not _is_verification_enabled():
-        return
     logger.info("用户 {} 加入", user_id)
+    if not _is_verification_enabled():
+        await verification_service.receive_newcomer(user_id)
+        return
     result = await verification_service.start_verification(user_id, notice_id)
     if not result.success:
         return

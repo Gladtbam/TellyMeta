@@ -114,10 +114,14 @@ def is_in_chat(member: Any) -> bool:
 
 
 def is_muted(member: Any) -> bool:
-    """成员是否被禁止在群里发言。"""
-    return isinstance(member, ChannelParticipantBanned) and bool(
-        member.banned_rights.send_messages
-    )
+    """成员是否被禁止在群里发言；限时禁言到期后，记录不一定会立即消失。"""
+    if not isinstance(member, ChannelParticipantBanned):
+        return False
+    rights = member.banned_rights
+    until = rights.until_date
+    # Telegram 以时间戳 0 表示永久
+    is_expired = until is not None and 0 < until.timestamp() <= time.time()
+    return bool(rights.send_messages) and not is_expired
 
 
 class TelethonClientWarper:

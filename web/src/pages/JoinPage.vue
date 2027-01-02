@@ -19,7 +19,7 @@ const result = ref<{ success: boolean; message: string } | null>(null)
 /** 每次重新阅读须知时递增，使倒计时和选项从头开始。 */
 const attempt = ref(0)
 
-const goal = computed(() => (page.value?.is_join_request ? '自动批准入群' : '可以在群内发言'))
+const goal = computed(() => (page.value?.is_join_request ? '自动批准入群' : '就能留在群里'))
 const lead = computed(() =>
   page.value?.step === 'notice'
     ? `请在 ${page.value.timeout_minutes} 分钟内读完须知并完成验证，通过后${goal.value}。`

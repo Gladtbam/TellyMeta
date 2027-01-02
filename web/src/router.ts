@@ -182,6 +182,11 @@ export const router = createRouter({
           component: () => import('@/pages/settings/JoinNoticePage.vue'),
           meta: { title: '入群须知', parent: () => '/settings/accounts' },
         },
+        {
+          path: 'join-welcome',
+          component: () => import('@/pages/settings/JoinWelcomePage.vue'),
+          meta: { title: '欢迎与新成员禁言', parent: () => '/settings/accounts' },
+        },
         ...(
           [
             ['admins', 'Bot 管理员', () => import('@/pages/settings/AdminsPage.vue')],

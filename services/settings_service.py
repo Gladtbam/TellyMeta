@@ -24,6 +24,7 @@ from models.schemas import (
     ChatDropGamesConfigUpdateDto,
     GroupFilterConfigUpdateDto,
     JoinNoticeConfigUpdateDto,
+    JoinWelcomeConfigUpdateDto,
     LeaderboardConfigUpdateDto,
     LlmConfigUpdateDto,
     MetadataConfigUpdateDto,
@@ -44,6 +45,7 @@ from services.group_filter import parse_commands, parse_keywords, parse_messages
 from services.group_members import resolve_tg_display_names
 from services.job_schedule import apply_ops_schedules
 from services.join_notice import normalize_join_notice
+from services.join_welcome import normalize_join_welcome
 from services.points_discount_announcement_service import (
     sync_points_discount_announcement,
 )
@@ -435,10 +437,6 @@ class SettingsServices:
         if payload.verification_timeout_minutes > schema.MAX_INTERVAL_MINUTES:
             return Result(success=False, message="入群验证超时时间不能超过 7 天")
         if not (
-            0 <= payload.welcome_message_keep_minutes <= schema.MAX_WELCOME_KEEP_MINUTES
-        ):
-            return Result(success=False, message="欢迎消息最多保留 1440 分钟")
-        if not (
             0 <= payload.verification_max_failures <= schema.MAX_VERIFICATION_FAILURES
         ):
             return Result(success=False, message="验证失败次数上限应为 0 到 100")
@@ -519,6 +517,17 @@ class SettingsServices:
             | {"command_filter_mode": payload.command_filter_mode},
         )
         return Result(success=True, message="名单已保存并生效")
+
+    async def update_join_welcome_config(
+        self, payload: JoinWelcomeConfigUpdateDto
+    ) -> Result:
+        """保存欢迎消息与禁言时长，对之后入群的人生效。"""
+        try:
+            items = normalize_join_welcome(payload)
+        except ValueError as exc:
+            return Result(success=False, message=str(exc))
+        await self.config_repo.save_group(schema.JOIN_WELCOME, items)
+        return Result(success=True, message="欢迎消息与新成员禁言已保存并生效")
 
     async def update_join_notice_config(
         self, payload: JoinNoticeConfigUpdateDto

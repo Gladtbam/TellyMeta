@@ -392,7 +392,10 @@ class SystemConfigResponse(BaseModel):
     blocked_keywords: str = ""
     verification_timeout_minutes: int = 5
     verification_max_failures: int = 3
+    join_welcome_enabled: bool = True
+    join_welcome_text: str = ""
     welcome_message_keep_minutes: int = 5
+    join_mute_minutes: int = 0
     join_notice_enabled: bool = False
     join_notice_text: str = ""
     join_notice_url: str = ""
@@ -490,10 +493,18 @@ class PolicyConfigUpdateDto(BaseModel):
 
     verification_timeout_minutes: int = 5
     verification_max_failures: int = 3
-    welcome_message_keep_minutes: int = 5
     account_delete_grace_days: int = 7
     account_renew_advance_days: int = 7
     request_expire_days: int = 7
+
+
+class JoinWelcomeConfigUpdateDto(BaseModel):
+    """欢迎消息与新成员禁言的更新请求；时长以分钟计，0 分别表示一直保留与不禁言"""
+
+    join_welcome_enabled: bool
+    join_welcome_text: str
+    welcome_message_keep_minutes: int
+    join_mute_minutes: int
 
 
 class JoinNoticeConfigUpdateDto(BaseModel):

@@ -30,6 +30,7 @@ from models.schemas import (
     GroupFilterConfigUpdateDto,
     JoinGuardDto,
     JoinNoticeConfigUpdateDto,
+    JoinWelcomeConfigUpdateDto,
     LeaderboardConfigUpdateDto,
     LlmConfigUpdateDto,
     MetadataConfigUpdateDto,
@@ -115,6 +116,7 @@ async def get_system_config(request: Request, session: AsyncSession = Depends(ge
         "points_discount_label": discount.label,
         **repo.get_points_config(),
         **repo.get_group_filter_config(),
+        **repo.get_join_welcome_config(),
         **repo.get_join_notice_config(),
         **repo.get_subtitle_config(),
         "giveaways": repo.get_giveaway_config(),
@@ -217,6 +219,19 @@ async def update_group_filter_config_endpoint(
     """更新主群的指令黑白名单与消息黑名单"""
     result = await service.update_group_filter_config(payload)
     return to_response(result, key="group_filter")
+
+
+@router.post(
+    "/system/join_welcome",
+    dependencies=[Depends(validate_admin_access)],
+    response_model=ToggleResponse,
+)
+async def update_join_welcome_config_endpoint(
+    payload: JoinWelcomeConfigUpdateDto, service: Settings
+):
+    """更新新成员的欢迎消息与禁言时长"""
+    result = await service.update_join_welcome_config(payload)
+    return to_response(result, key="join_welcome")
 
 
 @router.post(

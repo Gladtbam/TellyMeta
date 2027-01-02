@@ -26,10 +26,15 @@ from tests.support import AppEnv, FakeTelegram, login
 POLICY = {
     "verification_timeout_minutes": 5,
     "verification_max_failures": 3,
-    "welcome_message_keep_minutes": 5,
     "account_delete_grace_days": 7,
     "account_renew_advance_days": 7,
     "request_expire_days": 7,
+}
+WELCOME = {
+    "join_welcome_enabled": True,
+    "join_welcome_text": "欢迎",
+    "welcome_message_keep_minutes": 5,
+    "join_mute_minutes": 0,
 }
 OPS = schema.SCHEDULES
 BAD_SETTINGS = [
@@ -49,8 +54,12 @@ BAD_SETTINGS = [
     ("policy", {**POLICY, "verification_timeout_minutes": 10**12}),
     ("policy", {**POLICY, "verification_max_failures": 101}),
     ("policy", {**POLICY, "verification_max_failures": -1}),
-    ("policy", {**POLICY, "welcome_message_keep_minutes": 1441}),
-    ("policy", {**POLICY, "welcome_message_keep_minutes": -1}),
+    ("join_welcome", {**WELCOME, "welcome_message_keep_minutes": 1441}),
+    ("join_welcome", {**WELCOME, "welcome_message_keep_minutes": -1}),
+    ("join_welcome", {**WELCOME, "join_mute_minutes": 43201}),
+    ("join_welcome", {**WELCOME, "join_mute_minutes": -1}),
+    ("join_welcome", {**WELCOME, "join_welcome_text": " \n "}),
+    ("join_welcome", {**WELCOME, "join_welcome_text": "字" * 1001}),
 ]
 
 
@@ -270,6 +279,9 @@ PUBLISHED_KEYS = {
     """,
     "join_notice": """
         answer enabled min_seconds question text url wrong_answers
+    """,
+    "join_welcome": """
+        enabled mute_minutes text
     """,
     "leaderboard": """
         enable enable_watch_time

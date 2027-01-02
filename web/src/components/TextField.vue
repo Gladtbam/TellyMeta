@@ -25,6 +25,17 @@ const control = ref<HTMLInputElement | HTMLTextAreaElement | null>(null)
 watchPostEffect(() => {
   control.value?.setCustomValidity(props.validate?.(model.value) ?? '')
 })
+
+/** 在光标处插入文字，插入后可以继续输入。 */
+function insert(text: string) {
+  const input = control.value
+  if (!input) return
+  input.setRangeText(text, input.selectionStart ?? 0, input.selectionEnd ?? 0, 'end')
+  model.value = input.value
+  clearError()
+  input.focus()
+}
+defineExpose({ insert })
 </script>
 
 <template>
