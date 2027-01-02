@@ -394,15 +394,17 @@ class DbBackupFailedPayload:
 
 @dataclass(frozen=True, slots=True)
 class CleanupInactiveSummaryPayload:
-    """定时清理离群非活跃用户非零变更摘要载荷（CLEANUP_INACTIVE_SUMMARY）。"""
+    """清理已退群用户的结果（CLEANUP_INACTIVE_SUMMARY）。"""
 
     event: ClassVar[NotificationEvent] = NotificationEvent.CLEANUP_INACTIVE_SUMMARY
 
     checked_count: int = 0
-    cleaned_count: int = 0
-    failed_count: int = 0
     cleaned_users: Sequence[str] = ()
     failed_users: Sequence[str] = ()
+    # 首次出现的无法核实的用户；``unverified_count`` 还包含以前提示过的
+    unverified_users: Sequence[str] = ()
+    unverified_count: int = 0
+    unverified_note: str = ""
     action_url: str | None = None
 
 
@@ -1092,20 +1094,38 @@ def _render_db_backup_failed(payload: DbBackupFailedPayload) -> RenderedNotifica
 def _render_cleanup_inactive_summary(
     payload: CleanupInactiveSummaryPayload,
 ) -> RenderedNotification:
-    """渲染 CLEANUP_INACTIVE_SUMMARY 非群成员清理汇总摘要。"""
-    cleaned_block = _format_bullet_preview(payload.cleaned_users, label="已清理名单")
-    failed_block = _format_bullet_preview(payload.failed_users, label="清理失败名单")
+    """渲染 CLEANUP_INACTIVE_SUMMARY 已退群用户的清理结果。"""
+    unverified = str(payload.unverified_count or "")
+    if known := payload.unverified_count - len(payload.unverified_users):
+        unverified += f"（其中 {known} 人以前提示过）"
+    unverified_block = _format_bullet_preview(
+        payload.unverified_users, label="无法核实，没有处理"
+    )
+    if unverified_block:
+        hint = (
+            f"按 ID 查不到这些人，且{payload.unverified_note}，不能确定是否已退群。"
+            "可以在小程序「查找用户」中输入 ID 核对；同一个人不会重复提示。"
+        )
+        unverified_block += "\n" + TelegramMessage.render_html(t"{hint}")
+    title = f"退群清理：已清理 {len(payload.cleaned_users)} 人"
+    if payload.unverified_users:
+        title += f"，{len(payload.unverified_users)} 人无法核实"
     return _render_ops_card(
         NotificationEvent.CLEANUP_INACTIVE_SUMMARY,
         emoji="🧹",
-        header="离群非活跃成员清理摘要",
-        title=f"离群清理完成：清理 {payload.cleaned_count} 名",
+        header="已退群用户清理结果",
+        title=title,
         fields=[
-            ("检查总数", payload.checked_count),
-            ("成功清理", payload.cleaned_count),
-            ("失败数量", payload.failed_count),
+            ("检查人数", payload.checked_count),
+            ("已清理", len(payload.cleaned_users)),
+            ("清理失败", len(payload.failed_users)),
+            ("无法核实", unverified),
         ],
-        blocks=[cleaned_block, failed_block],
+        blocks=[
+            _format_bullet_preview(payload.cleaned_users, label="已清理"),
+            _format_bullet_preview(payload.failed_users, label="清理失败，下次重试"),
+            unverified_block,
+        ],
         hashtag="#运维摘要 #成员清理",
         action_url=payload.action_url,
     )

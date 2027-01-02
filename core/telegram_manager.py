@@ -106,6 +106,25 @@ class JoinGuard(NamedTuple):
     is_assigned: bool
 
 
+class MemberList(NamedTuple):
+    """主群的成员列表。"""
+
+    # 仍在群内的成员 ID，以及对应的账号是否已注销
+    deleted_by_id: dict[int, bool]
+    # Telegram 记录的成员总数
+    total: int
+
+    @property
+    def is_complete(self) -> bool:
+        """是否取到了全部成员；成员过多时 Telegram 只提供其中一部分。"""
+        return 0 < self.total <= len(self.deleted_by_id)
+
+
+def is_account_deleted(result: Any, user_id: int) -> bool:
+    """查到的成员是否已注销 Telegram 账号；注销后仍可能留在成员列表中。"""
+    return any(user.id == user_id and user.deleted for user in result.users)
+
+
 def is_in_chat(member: Any) -> bool:
     """成员记录是否表示仍在群内；曾被限制或封禁的人离群后，Telegram 仍会保留其记录。"""
     if isinstance(member, ChannelParticipantBanned):
@@ -379,6 +398,20 @@ class TelethonClientWarper:
         except errors.PeerIdInvalidError as e:
             logger.error("无法获取 {} 的管理员：{}", self.chat_id, e)
         return sorted(admins, key=lambda admin: not admin.is_creator)
+
+    async def get_all_members(self) -> MemberList:
+        """获取主群的成员列表；隐藏了成员的群，只有管理员 Bot 能取到完整列表。"""
+        await self._wait_until_online()
+        deleted_by_id = {
+            user.id: bool(user.deleted)
+            async for user in self.client.iter_participants(self.chat_id)
+            if is_in_chat(user.participant)
+        }
+        # 在取完列表之后查询总数：期间有人加入时视为不完整
+        full = await self.client(
+            functions.channels.GetFullChannelRequest(self.chat_id)  # type: ignore
+        )
+        return MemberList(deleted_by_id, full.full_chat.participants_count or 0)
 
     async def find_users(self, text: str, *, by_username: bool = False) -> set[int]:
         """按昵称或用户名查找主群成员的 ID；``by_username`` 时也查找已退群的用户。"""

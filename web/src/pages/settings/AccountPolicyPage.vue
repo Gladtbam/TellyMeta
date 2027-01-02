@@ -63,7 +63,7 @@ const state = useSystemForm(
       <SystemSwitch
         setting="enable_cleanup_inactive_users"
         title="清理已退群的用户"
-        subtitle="定时删除已不在群内的用户的媒体账号和数据"
+        subtitle="定时删除已退群或已注销 Telegram 的用户的媒体账号和数据"
       />
     </AppSection>
 

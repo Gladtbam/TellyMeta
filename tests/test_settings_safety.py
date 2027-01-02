@@ -324,7 +324,7 @@ PUBLISHED_KEYS = {
         enable_cleanup_inactive_users enable_llm_translate
         enable_mkv_process enable_points enable_verification
         mkv_exclude_keywords pending_nsfw_revokes secret_purge_pending
-        tmdb_api_key trash_guides_unsupported tvdb_api_key
+        tmdb_api_key trash_guides_unsupported tvdb_api_key unverified_members
     """,
     "traffic": """
         enable flush_interval_seconds udp_host udp_port

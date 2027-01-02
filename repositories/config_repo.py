@@ -32,6 +32,8 @@ class ConfigRepository:
     KEY_TRASH_GUIDES_UNSUPPORTED = "system:trash_guides_unsupported"
     # 当前公告（JSON），空字符串表示没有公告
     KEY_ANNOUNCEMENT = "community:announcement"
+    # 已提示过管理员、无法核实是否在群内的用户（JSON）
+    KEY_UNVERIFIED_MEMBERS = "system:unverified_members"
     # 停机前尚未结算的发言条数（JSON）
     KEY_MESSAGE_COUNTS = "community:message_counts"
     # 盲盒的全部设置，JSON 格式

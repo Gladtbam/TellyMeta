@@ -3,26 +3,22 @@
 from __future__ import annotations
 
 from loguru import logger
-from telethon.errors import FloodWaitError, RPCError
 
 from core.app_context import get_current_app
-from core.telegram_manager import TelethonClientWarper
 from jobs.registry import scheduled_job
 from jobs.session import job_session
 from repositories.config_repo import ConfigRepository
 from repositories.media_repo import MediaRepository
 from repositories.server_repo import ServerRepository
-from repositories.telegram_repo import TelegramRepository
 from services.account_service import AccountService
 from services.job_schedule import schedule_account_lifecycle_jobs
+from services.member_cleanup import cleanup_departed_members
 from services.notification_renderer import (
-    CleanupInactiveSummaryPayload,
     NsfwRevokeRetryAlertPayload,
     OrphanSessionsSummaryPayload,
 )
 from services.notification_service import emit_notification_safely
 from services.security_lock_service import enforce_pending_security_locks
-from services.user_service import UserService
 from services.watch_time_service import WatchTimeService
 
 
@@ -220,57 +216,9 @@ async def retry_pending_security_locks() -> None:
     "cron", hour=1, minute=0, id="cleanup_inactive_users", replace_existing=True
 )
 async def cleanup_inactive_users() -> None:
-    """清理不在群组内的成员账户和数据"""
+    """清理已退群或已注销的用户的媒体账号和数据"""
     if not ConfigRepository.is_on(ConfigRepository.KEY_ENABLE_CLEANUP_INACTIVE_USERS):
         return
 
-    app = get_current_app()
-
     async with job_session("清理已退群成员") as session:
-        telegram_repo = TelegramRepository(session)
-        user_service = UserService(app, session)
-        client: TelethonClientWarper = app.state.telethon_client
-
-        users = await telegram_repo.get_all_users()
-        logger.debug("开始检查非群组成员清理任务，当前总用户数: {}", len(users))
-        # 循环内的删号可能回滚会话并使 ORM 对象过期，提前取出标量
-        member_ids = [int(user.id) for user in users if not user.is_admin]
-
-        checked_count = 0
-        cleaned_users: list[str] = []
-        failed_users: list[str] = []
-
-        for uid in member_ids:
-            checked_count += 1
-            try:
-                participant = await client.get_participant(uid)
-            except FloodWaitError:
-                raise
-            except (RPCError, ValueError) as exc:
-                # 单个无法解析的用户不应中断整批巡检
-                logger.warning("无法核验用户 {} 的群成员身份，已跳过: {}", uid, exc)
-                failed_users.append(f"{uid}: 无法核验成员身份")
-                continue
-            if not participant:
-                logger.debug("用户 {} 不在群组中，开始清理...", uid)
-                result = await user_service.delete_account(uid, "both")
-                if result.success:
-                    logger.info("用户 {} 清理成功: {}", uid, result.message)
-                    cleaned_users.append(str(uid))
-                else:
-                    logger.error("用户 {} 清理失败: {}", uid, result.message)
-                    failed_users.append(f"{uid}: {result.message}")
-
-        # 清理或失败任一非零时均发射汇总，避免全量清理失败被静默吞掉
-        if cleaned_users or failed_users:
-            await emit_notification_safely(
-                app,
-                CleanupInactiveSummaryPayload(
-                    checked_count=checked_count,
-                    cleaned_count=len(cleaned_users),
-                    failed_count=len(failed_users),
-                    cleaned_users=cleaned_users,
-                    failed_users=failed_users,
-                ),
-                session=session,
-            )
+        await cleanup_departed_members(get_current_app(), session)
